@@ -40,10 +40,13 @@ impl Step {
         self.code = i.bytecode.opcode();
         self.height = i.stack.len();
         self.gas = i.gas.remaining();
-        let Some((_, args)) = memory_op(self.code) else { return };
+        let Some((_, args)) = memory_op(self.code) else {
+            return;
+        };
         self.memory = i.memory.len();
         let stack = i.stack.data();
-        for (slot, value) in self.args[..args].iter_mut().zip(stack.iter().rev()) {
+        for (slot, value) in self.args[..args].iter_mut().zip(stack.iter().rev())
+        {
             *slot = *value;
         }
         if is_call(self.code) && self.height > 1 {
@@ -57,7 +60,8 @@ impl Step {
             Some(o) if !is_later(self.code) => o,
             _ => return undefined(self.code),
         };
-        let (needs, leaves) = (usize::from(opcode.inputs()), usize::from(opcode.outputs()));
+        let (needs, leaves) =
+            (usize::from(opcode.inputs()), usize::from(opcode.outputs()));
         if self.height < needs {
             return format!("stack underflow ({} <=> {needs})", self.height);
         }
@@ -71,20 +75,28 @@ impl Step {
             }
         }
         if self.code == op::SSTORE && self.gas <= 2_300 {
-            return format!("{OUT_OF_GAS}: not enough gas for reentrancy sentry");
+            return format!(
+                "{OUT_OF_GAS}: not enough gas for reentrancy sentry"
+            );
         }
         match result {
             R::InvalidJump => "invalid jump destination",
             R::OutOfOffset => "return data out of bounds",
-            R::StateChangeDuringStaticCall | R::CallNotAllowedInsideStatic => "write protection",
+            R::StateChangeDuringStaticCall | R::CallNotAllowedInsideStatic => {
+                "write protection"
+            }
             _ => OUT_OF_GAS,
         }
         .into()
     }
 
     fn memory_failure(&self, constant: u64) -> Option<String> {
-        let Some(gas) = self.gas.checked_sub(constant) else { return Some(OUT_OF_GAS.into()) };
-        let Some(size) = self.memory_size() else { return Some(OVERFLOW.into()) };
+        let Some(gas) = self.gas.checked_sub(constant) else {
+            return Some(OUT_OF_GAS.into());
+        };
+        let Some(size) = self.memory_size() else {
+            return Some(OVERFLOW.into());
+        };
         if is_call(self.code) && self.cold && gas < COLD_SURCHARGE {
             return Some(format!("{OUT_OF_GAS}: {OUT_OF_GAS}"));
         }
@@ -94,7 +106,9 @@ impl Step {
         if matches!(self.code, op::CREATE | op::CREATE2) {
             let size = self.args[2].saturating_to::<u64>();
             if size > MAX_INITCODE {
-                return Some(format!("{OUT_OF_GAS}: max initcode size exceeded: size {size}"));
+                return Some(format!(
+                    "{OUT_OF_GAS}: max initcode size exceeded: size {size}"
+                ));
             }
         }
         if self.code == op::RETURNDATACOPY {
@@ -122,11 +136,17 @@ impl Step {
         let size = match self.code {
             op::MLOAD | op::MSTORE => end(a[0], U256::from(32)),
             op::MSTORE8 => end(a[0], U256::from(1)),
-            op::CALLDATACOPY | op::CODECOPY | op::RETURNDATACOPY => end(a[0], a[2]),
+            op::CALLDATACOPY | op::CODECOPY | op::RETURNDATACOPY => {
+                end(a[0], a[2])
+            }
             op::EXTCODECOPY => end(a[1], a[3]),
             op::CREATE | op::CREATE2 => end(a[1], a[2]),
-            op::CALL | op::CALLCODE => Some(end(a[5], a[6])?.max(end(a[3], a[4])?)),
-            op::DELEGATECALL | op::STATICCALL => Some(end(a[4], a[5])?.max(end(a[2], a[3])?)),
+            op::CALL | op::CALLCODE => {
+                Some(end(a[5], a[6])?.max(end(a[3], a[4])?))
+            }
+            op::DELEGATECALL | op::STATICCALL => {
+                Some(end(a[4], a[5])?.max(end(a[2], a[3])?))
+            }
             _ => end(a[0], a[1]),
         }?;
         // geth rounds up to words and checks that this fits, too.
@@ -142,7 +162,9 @@ pub(crate) fn describe(result: R) -> &'static str {
         R::OutOfFunds => "insufficient balance for transfer",
         R::CreateCollision => "contract address collision",
         R::CreateContractSizeLimit => "max code size exceeded",
-        R::CreateContractStartingWithEF => "invalid code: must not begin with 0xef",
+        R::CreateContractStartingWithEF => {
+            "invalid code: must not begin with 0xef"
+        }
         _ => OUT_OF_GAS,
     }
 }
@@ -205,5 +227,8 @@ fn undefined(code: u8) -> String {
 }
 
 fn is_call(code: u8) -> bool {
-    matches!(code, op::CALL | op::CALLCODE | op::DELEGATECALL | op::STATICCALL)
+    matches!(
+        code,
+        op::CALL | op::CALLCODE | op::DELEGATECALL | op::STATICCALL
+    )
 }

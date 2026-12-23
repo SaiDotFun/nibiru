@@ -11,22 +11,30 @@ use crate::journal::{BlockHashes, Sdb, StateError, EVM_MODULE};
 use crate::precompile::{self, Precompile, PrecompileCall, PrecompileOutput};
 use nibiru_node_fees::{Bank, TxGas};
 use nibiru_node_store::Overlay;
-use nibiru_node_types::{Batch, BlockCtx, Error, Event, GasMeter, KvRead, Result};
+use nibiru_node_types::{
+    Batch, BlockCtx, Error, Event, GasMeter, KvRead, Result,
+};
 use revm::bytecode::Bytecode;
 use revm::context::{BlockEnv, CfgEnv, Context, LocalContext, TxEnv};
 use revm::context_interface::context::ContextError;
-use revm::context_interface::{ContextTr, CreateScheme, JournalTr, LocalContextTr};
+use revm::context_interface::{
+    ContextTr, CreateScheme, JournalTr, LocalContextTr,
+};
 use revm::handler::instructions::EthInstructions;
-use revm::handler::{CallFrame, CreateFrame, EthFrame, FrameData, FrameResult, ItemOrResult};
+use revm::handler::{
+    CallFrame, CreateFrame, EthFrame, FrameData, FrameResult, ItemOrResult,
+};
 use revm::interpreter::interpreter::{EthInterpreter, ExtBytecode, InputsImpl};
 use revm::interpreter::interpreter_action::FrameInit;
 use revm::interpreter::interpreter_types::{LoopControl, RuntimeFlag};
 use revm::interpreter::{
-    CallInput, CallInputs, CallOutcome, CallScheme, CallValue, CreateInputs, CreateOutcome,
-    FrameInput, Gas, InstructionResult, InterpreterAction, InterpreterResult, SharedMemory,
+    CallInput, CallInputs, CallOutcome, CallScheme, CallValue, CreateInputs,
+    CreateOutcome, FrameInput, Gas, InstructionResult, InterpreterAction,
+    InterpreterResult, SharedMemory,
 };
 use revm::primitives::{
-    constants::CALL_STACK_LIMIT, hardfork::SpecId, Address, Bytes, Log, B256, KECCAK_EMPTY, U256,
+    constants::CALL_STACK_LIMIT, hardfork::SpecId, Address, Bytes, Log, B256,
+    KECCAK_EMPTY, U256,
 };
 use std::collections::HashMap;
 
@@ -107,7 +115,12 @@ pub fn transact(
 ) -> std::result::Result<TxOutcome, MessageError> {
     let mut evm = Evm::new(state, block, msg)?;
     let (receipt, logs, events) = evm.finish(msg)?;
-    Ok(TxOutcome { receipt, logs, events, writes: evm.into_store().into_batch() })
+    Ok(TxOutcome {
+        receipt,
+        logs,
+        events,
+        writes: evm.into_store().into_batch(),
+    })
 }
 
 struct Frame {
@@ -149,7 +162,11 @@ pub struct Evm<'a> {
 }
 
 impl<'a> Evm<'a> {
-    pub fn new(state: &'a dyn KvRead, block: &'a BlockConfig<'_>, msg: &Message) -> Result<Self> {
+    pub fn new(
+        state: &'a dyn KvRead,
+        block: &'a BlockConfig<'_>,
+        msg: &Message,
+    ) -> Result<Self> {
         let mut sdb = Sdb::open(state, block.bank, block.block_hash)?;
         sdb.limit_logs = block.limit_logs;
         let mut cfg = CfgEnv::new_with_spec(SPEC);
@@ -158,21 +175,29 @@ impl<'a> Evm<'a> {
             block: BlockEnv {
                 number: U256::from(block.ctx.height),
                 beneficiary: block.coinbase,
-                timestamp: U256::from(block.ctx.time_unix_nanos.div_euclid(1_000_000_000).max(0)),
+                timestamp: U256::from(
+                    block.ctx.time_unix_nanos.div_euclid(1_000_000_000).max(0),
+                ),
                 gas_limit: block.gas_limit,
                 basefee: block.base_fee_wei,
                 prevrandao: Some(block.prevrandao),
                 ..Default::default()
             },
             // The interpreter reads only the origin and gas price from here.
-            tx: TxEnv { caller: msg.from, gas_price: msg.gas_price, ..Default::default() },
+            tx: TxEnv {
+                caller: msg.from,
+                gas_price: msg.gas_price,
+                ..Default::default()
+            },
             cfg,
             journaled_state: sdb,
             chain: (),
             local: LocalContext::default(),
             error: Ok(()),
         };
-        let memory = SharedMemory::new_with_buffer(ctx.local.shared_memory_buffer().clone());
+        let memory = SharedMemory::new_with_buffer(
+            ctx.local.shared_memory_buffer().clone(),
+        );
         Ok(Self {
             ctx,
             block: &block.ctx,
@@ -180,8 +205,17 @@ impl<'a> Evm<'a> {
             limit_abi: block.limit_abi,
             inner_gas: TxGas::finite(msg.gas_limit),
             instructions: EthInstructions::new_mainnet_with_spec(SPEC),
-            custom: block.precompiles.iter().map(|p| (p.address(), *p)).collect(),
-            outer: Outer { depth: 0, memory, is_static: false, refunds: 0 },
+            custom: block
+                .precompiles
+                .iter()
+                .map(|p| (p.address(), *p))
+                .collect(),
+            outer: Outer {
+                depth: 0,
+                memory,
+                is_static: false,
+                refunds: 0,
+            },
             halt: None,
         })
     }
@@ -218,7 +252,14 @@ impl<'a> Evm<'a> {
         let was = self.module_is_caller;
         self.module_is_caller |= from == EVM_MODULE;
         let nonce = self.state().nonce(from)?;
-        let msg = Message { from, to: Some(to), nonce, gas_limit, data, ..Default::default() };
+        let msg = Message {
+            from,
+            to: Some(to),
+            nonce,
+            gas_limit,
+            data,
+            ..Default::default()
+        };
         let receipt = self.apply(&msg);
         self.module_is_caller = was;
         let receipt = receipt?;
@@ -229,12 +270,17 @@ impl<'a> Evm<'a> {
     }
 
     /// `ApplyEvmMsg` without the commit.
-    fn apply(&mut self, msg: &Message) -> std::result::Result<Receipt, MessageError> {
+    fn apply(
+        &mut self,
+        msg: &Message,
+    ) -> std::result::Result<Receipt, MessageError> {
         let cost = intrinsic_gas(msg);
-        let gas = msg
-            .gas_limit
-            .checked_sub(cost)
-            .ok_or(MessageError::IntrinsicGas { limit: msg.gas_limit, cost })?;
+        let gas = msg.gas_limit.checked_sub(cost).ok_or(
+            MessageError::IntrinsicGas {
+                limit: msg.gas_limit,
+                cost,
+            },
+        )?;
 
         self.warm(msg);
         let sdb = self.state();
@@ -250,12 +296,17 @@ impl<'a> Evm<'a> {
             left = 0;
         }
         let mut output = outcome.output.clone();
-        let mut vm_error = if ok { String::new() } else {
-            self.halt.take().unwrap_or_else(|| describe(outcome.result).into())
+        let mut vm_error = if ok {
+            String::new()
+        } else {
+            self.halt
+                .take()
+                .unwrap_or_else(|| describe(outcome.result).into())
         };
         if ok {
             // Refunds outlive the call: they join the transaction's counter.
-            self.outer.refunds = refunds.saturating_add_signed(result.gas().refunded());
+            self.outer.refunds =
+                refunds.saturating_add_signed(result.gas().refunded());
         }
 
         let limit_error = self.state().log_limit.clone();
@@ -275,7 +326,11 @@ impl<'a> Evm<'a> {
         sdb.take_fault()?;
         // geth returns the deployed code of a successful creation, and no
         // address.
-        Ok(Receipt { gas_used: msg.gas_limit - left, vm_error, output })
+        Ok(Receipt {
+            gas_used: msg.gas_limit - left,
+            vm_error,
+            output,
+        })
     }
 
     /// EIP-2929, EIP-2930 and EIP-3651.
@@ -325,7 +380,11 @@ impl<'a> Evm<'a> {
             ))),
         };
         let memory = self.outer.memory.new_child_context();
-        let result = self.run_frames(FrameInit { depth: self.outer.depth, memory, frame_input });
+        let result = self.run_frames(FrameInit {
+            depth: self.outer.depth,
+            memory,
+            frame_input,
+        });
         self.outer.memory.free_child_context();
         result
     }
@@ -348,14 +407,20 @@ impl<'a> Evm<'a> {
         };
         loop {
             let bottom = stack.len() == 1;
-            let top = stack.last_mut().expect("the loop returns with the last frame");
-            let (table, gas_table) =
-                (self.instructions.instruction_table(), self.instructions.gas_table());
+            let top = stack
+                .last_mut()
+                .expect("the loop returns with the last frame");
+            let (table, gas_table) = (
+                self.instructions.instruction_table(),
+                self.instructions.gas_table(),
+            );
             let action = if bottom {
                 // Only this frame's failure reaches the receipt.
                 let halted = loop {
                     step.record(&top.eth, &self.ctx.journaled_state);
-                    if let Err(e) = top.eth.interpreter.step(table, gas_table, &mut self.ctx) {
+                    if let Err(e) =
+                        top.eth.interpreter.step(table, gas_table, &mut self.ctx)
+                    {
                         break e;
                     }
                 };
@@ -367,38 +432,51 @@ impl<'a> Evm<'a> {
                 }
                 top.eth.interpreter.take_next_action()
             } else {
-                top.eth.interpreter.run_plain(table, gas_table, &mut self.ctx)
+                top.eth
+                    .interpreter
+                    .run_plain(table, gas_table, &mut self.ctx)
             };
             self.check()?;
             let returned = matches!(&action, InterpreterAction::Return(r) if r.result.is_ok());
-            let next = top.eth.process_next_action::<_, ContextError<StateError>>(
-                &mut self.ctx,
-                action,
-            );
+            let next =
+                top.eth.process_next_action::<_, ContextError<StateError>>(
+                    &mut self.ctx,
+                    action,
+                );
             let result = match next.map_err(node_error)? {
-                ItemOrResult::Item(init) => match self.init_frame(init, Some(&stack))? {
-                    ItemOrResult::Item(frame) => {
-                        stack.push(frame);
-                        continue;
+                ItemOrResult::Item(init) => {
+                    match self.init_frame(init, Some(&stack))? {
+                        ItemOrResult::Item(frame) => {
+                            stack.push(frame);
+                            continue;
+                        }
+                        ItemOrResult::Result(result) => result,
                     }
-                    ItemOrResult::Result(result) => result,
-                },
+                }
                 ItemOrResult::Result(result) => {
                     if bottom
                         && returned
-                        && result.interpreter_result().result == InstructionResult::OutOfGas
+                        && result.interpreter_result().result
+                            == InstructionResult::OutOfGas
                     {
-                        self.halt = Some("contract creation code storage out of gas".into());
+                        self.halt = Some(
+                            "contract creation code storage out of gas".into(),
+                        );
                     }
                     stack.pop();
                     result
                 }
             };
             self.check()?;
-            let Some(caller) = stack.last_mut() else { return Ok(result) };
+            let Some(caller) = stack.last_mut() else {
+                return Ok(result);
+            };
             caller
                 .eth
-                .return_result::<_, ContextError<StateError>>(&mut self.ctx, result)
+                .return_result::<_, ContextError<StateError>>(
+                    &mut self.ctx,
+                    result,
+                )
                 .map_err(node_error)?;
         }
     }
@@ -414,10 +492,18 @@ impl<'a> Evm<'a> {
         init: FrameInit,
         callers: Option<&[Frame]>,
     ) -> Result<ItemOrResult<Frame, FrameResult>> {
-        let FrameInit { depth, memory, frame_input } = init;
+        let FrameInit {
+            depth,
+            memory,
+            frame_input,
+        } = init;
         match frame_input {
-            FrameInput::Call(inputs) => self.init_call(depth, memory, inputs, callers),
-            FrameInput::Create(inputs) => self.init_create(depth, memory, inputs),
+            FrameInput::Call(inputs) => {
+                self.init_call(depth, memory, inputs, callers)
+            }
+            FrameInput::Create(inputs) => {
+                self.init_create(depth, memory, inputs)
+            }
             FrameInput::Empty => Err(Error::Invalid("empty frame input".into())),
         }
     }
@@ -431,19 +517,24 @@ impl<'a> Evm<'a> {
     ) -> Result<ItemOrResult<Frame, FrameResult>> {
         let done = |result, gas, output| {
             Ok(ItemOrResult::Result(FrameResult::Call(CallOutcome::new(
-                InterpreterResult { result, gas, output },
+                InterpreterResult {
+                    result,
+                    gas,
+                    output,
+                },
                 inputs.return_memory_offset.clone(),
             ))))
         };
-        let end = |result| done(result, Gas::new(inputs.gas_limit), Bytes::new());
+        let end =
+            |result| done(result, Gas::new(inputs.gas_limit), Bytes::new());
 
         if depth > CALL_STACK_LIMIT as usize {
             return end(InstructionResult::CallTooDeep);
         }
         let value = inputs.value.transfer().unwrap_or_default();
         let custom = self.custom.get(&inputs.bytecode_address).copied();
-        let is_precompile =
-            custom.is_some() || precompile::is_standard(&inputs.bytecode_address);
+        let is_precompile = custom.is_some()
+            || precompile::is_standard(&inputs.bytecode_address);
         let sdb = &mut self.ctx.journaled_state;
         if !value.is_zero() && sdb.balance(inputs.caller)? < value {
             return end(InstructionResult::OutOfFunds);
@@ -464,7 +555,9 @@ impl<'a> Evm<'a> {
 
         let caller = callers.and_then(|c| c.last());
         let true_caller = match inputs.scheme {
-            CallScheme::DelegateCall => caller.map_or(inputs.caller, |f| f.true_caller),
+            CallScheme::DelegateCall => {
+                caller.map_or(inputs.caller, |f| f.true_caller)
+            }
             CallScheme::Call if depth == 0 => inputs.caller,
             _ => inputs.target_address,
         };
@@ -473,26 +566,38 @@ impl<'a> Evm<'a> {
             let input = inputs.input.bytes_local(&self.ctx.local);
             let mut gas = Gas::new(inputs.gas_limit);
             let out = match custom {
-                None => precompile::run_standard(&inputs.bytecode_address, &input, inputs.gas_limit)?,
+                None => precompile::run_standard(
+                    &inputs.bytecode_address,
+                    &input,
+                    inputs.gas_limit,
+                )?,
                 Some(p) => {
                     let delegated = inputs.scheme == CallScheme::DelegateCall;
                     let call = PrecompileCall {
-                        true_caller: if delegated { true_caller } else { inputs.caller },
+                        true_caller: if delegated {
+                            true_caller
+                        } else {
+                            inputs.caller
+                        },
                         value: if delegated { U256::ZERO } else { value },
                         input,
                         gas_limit: inputs.gas_limit,
                         read_only: inputs.scheme == CallScheme::StaticCall,
                     };
                     let waiting = callers.unwrap_or_default();
-                    let refunds: i64 =
-                        waiting.iter().map(|f| f.eth.interpreter.gas.refunded()).sum();
-                    let refunds = self.outer.refunds.saturating_add_signed(refunds);
+                    let refunds: i64 = waiting
+                        .iter()
+                        .map(|f| f.eth.interpreter.gas.refunded())
+                        .sum();
+                    let refunds =
+                        self.outer.refunds.saturating_add_signed(refunds);
                     let inner = Outer {
                         depth,
                         memory,
                         is_static: caller.is_some_and(|f| {
                             f.eth.interpreter.runtime_flag.is_static()
-                        }) || (caller.is_none() && self.outer.is_static),
+                        }) || (caller.is_none()
+                            && self.outer.is_static),
                         refunds,
                     };
                     let outer = std::mem::replace(&mut self.outer, inner);
@@ -503,7 +608,11 @@ impl<'a> Evm<'a> {
                 }
             };
             let sdb = self.state();
-            let PrecompileOutput { output, gas_used, error } = out;
+            let PrecompileOutput {
+                output,
+                gas_used,
+                error,
+            } = out;
             if error.is_none() && gas.record_regular_cost(gas_used) {
                 sdb.checkpoint_commit();
                 return done(InstructionResult::Return, gas, output);
@@ -514,7 +623,11 @@ impl<'a> Evm<'a> {
             }
             // Every failure takes all the gas, yet its output stays readable
             // as return data.
-            return done(InstructionResult::PrecompileError, Gas::new(inputs.gas_limit), output);
+            return done(
+                InstructionResult::PrecompileError,
+                Gas::new(inputs.gas_limit),
+                output,
+            );
         }
 
         let (hash, code) = inputs.known_bytecode.clone();
@@ -533,7 +646,9 @@ impl<'a> Evm<'a> {
         };
         let (is_static, gas_limit) = (inputs.is_static, inputs.gas_limit);
         eth.clear(
-            FrameData::Call(CallFrame { return_memory_range: inputs.return_memory_offset.clone() }),
+            FrameData::Call(CallFrame {
+                return_memory_range: inputs.return_memory_offset.clone(),
+            }),
             FrameInput::Call(inputs),
             depth,
             memory,
@@ -555,14 +670,16 @@ impl<'a> Evm<'a> {
         inputs: Box<CreateInputs>,
     ) -> Result<ItemOrResult<Frame, FrameResult>> {
         let end = |result| {
-            Ok(ItemOrResult::Result(FrameResult::Create(CreateOutcome::new(
-                InterpreterResult {
-                    result,
-                    gas: Gas::new(inputs.gas_limit()),
-                    output: Bytes::new(),
-                },
-                None,
-            ))))
+            Ok(ItemOrResult::Result(FrameResult::Create(
+                CreateOutcome::new(
+                    InterpreterResult {
+                        result,
+                        gas: Gas::new(inputs.gas_limit()),
+                        output: Bytes::new(),
+                    },
+                    None,
+                ),
+            )))
         };
         if depth > CALL_STACK_LIMIT as usize {
             return end(InstructionResult::CallTooDeep);
@@ -573,15 +690,18 @@ impl<'a> Evm<'a> {
             return end(InstructionResult::OutOfFunds);
         }
         let nonce = sdb.nonce(caller)?;
-        let Some(next) = nonce.checked_add(1) else { return end(InstructionResult::Return) };
+        let Some(next) = nonce.checked_add(1) else {
+            return end(InstructionResult::Return);
+        };
         sdb.set_nonce(caller, next)?;
         let address = inputs.created_address(nonce);
         // Stays warm even if the creation reverts.
         sdb.warm_address(address);
-        let checkpoint = match sdb.create_account_checkpoint(caller, address, value, SPEC) {
-            Ok(c) => c,
-            Err(e) => return end(e.into()),
-        };
+        let checkpoint =
+            match sdb.create_account_checkpoint(caller, address, value, SPEC) {
+                Ok(c) => c,
+                Err(e) => return end(e.into()),
+            };
         sdb.take_fault()?;
 
         let hash = matches!(inputs.scheme(), CreateScheme::Create2 { .. })
@@ -590,7 +710,9 @@ impl<'a> Evm<'a> {
         let gas_limit = inputs.gas_limit();
         let mut eth = EthFrame::invalid();
         eth.clear(
-            FrameData::Create(CreateFrame { created_address: address }),
+            FrameData::Create(CreateFrame {
+                created_address: address,
+            }),
             FrameInput::Create(inputs),
             depth,
             memory,
@@ -609,7 +731,10 @@ impl<'a> Evm<'a> {
             0,
             checkpoint,
         );
-        Ok(ItemOrResult::Item(Frame { eth, true_caller: address }))
+        Ok(ItemOrResult::Item(Frame {
+            eth,
+            true_caller: address,
+        }))
     }
 }
 
@@ -630,5 +755,8 @@ pub fn intrinsic_gas(msg: &Message) -> u64 {
         Some(_) => 21_000,
         None => 53_000,
     };
-    base + zeros * 4 + (len - zeros) * 16 + msg.access_list.len() as u64 * 2_400 + slots * 1_900
+    base + zeros * 4
+        + (len - zeros) * 16
+        + msg.access_list.len() as u64 * 2_400
+        + slots * 1_900
 }

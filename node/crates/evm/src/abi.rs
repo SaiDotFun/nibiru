@@ -22,7 +22,10 @@ impl Type {
     /// Whether the argument is an offset to data after the heads. No method
     /// takes a tuple of static fields only.
     fn is_dynamic(self) -> bool {
-        matches!(self, Type::String | Type::Bytes | Type::Slice(_) | Type::Tuple(_))
+        matches!(
+            self,
+            Type::String | Type::Bytes | Type::Slice(_) | Type::Tuple(_)
+        )
     }
 }
 
@@ -37,20 +40,40 @@ pub(crate) enum Value {
 
 impl Value {
     pub fn address(self) -> Address {
-        if let Value::Address(a) = self { a } else { Address::ZERO }
+        if let Value::Address(a) = self {
+            a
+        } else {
+            Address::ZERO
+        }
     }
     pub fn uint(self) -> U256 {
-        if let Value::Uint(u) = self { u } else { U256::ZERO }
+        if let Value::Uint(u) = self {
+            u
+        } else {
+            U256::ZERO
+        }
     }
     pub fn string(self) -> String {
-        if let Value::String(s) = self { s } else { String::new() }
+        if let Value::String(s) = self {
+            s
+        } else {
+            String::new()
+        }
     }
     pub fn bytes(self) -> Vec<u8> {
-        if let Value::Bytes(b) = self { b } else { Vec::new() }
+        if let Value::Bytes(b) = self {
+            b
+        } else {
+            Vec::new()
+        }
     }
     /// The elements of an array or the fields of a tuple.
     pub fn list(self) -> Vec<Value> {
-        if let Value::List(l) = self { l } else { Vec::new() }
+        if let Value::List(l) = self {
+            l
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -67,7 +90,11 @@ pub(crate) fn decode(types: &[Type], data: &[u8]) -> Result<Vec<Value>, String> 
     if data.is_empty() && !types.is_empty() {
         return Err("abi: attempting to unmarshal an empty string while arguments are expected".into());
     }
-    types.iter().enumerate().map(|(i, t)| decode_one(*t, data, i * WORD)).collect()
+    types
+        .iter()
+        .enumerate()
+        .map(|(i, t)| decode_one(*t, data, i * WORD))
+        .collect()
 }
 
 fn decode_one(t: Type, data: &[u8], at: usize) -> Result<Value, String> {
@@ -95,7 +122,9 @@ fn decode_one(t: Type, data: &[u8], at: usize) -> Result<Value, String> {
         // No valid address or denom has them, so only the text can differ.
         Type::String => {
             let (start, size) = tail(data, head)?;
-            Value::String(String::from_utf8_lossy(&data[start..start + size]).into_owned())
+            Value::String(
+                String::from_utf8_lossy(&data[start..start + size]).into_owned(),
+            )
         }
         Type::Bytes => {
             let (start, size) = tail(data, head)?;
@@ -121,7 +150,10 @@ fn decode_one(t: Type, data: &[u8], at: usize) -> Result<Value, String> {
                 ));
             }
             let data = &data[head.to::<usize>()..];
-            let fields = fields.iter().enumerate().map(|(i, t)| decode_one(*t, data, i * WORD));
+            let fields = fields
+                .iter()
+                .enumerate()
+                .map(|(i, t)| decode_one(*t, data, i * WORD));
             Value::List(fields.collect::<Result<_, _>>()?)
         }
     })
@@ -133,7 +165,11 @@ fn tail(data: &[u8], offset: U256) -> Result<(usize, usize), String> {
     let (start, wraps) = offset.overflowing_add(U256::from(WORD));
     if wraps || start > U256::from(len) {
         // Go adds without a width limit: 2^256 plus what is left here.
-        let start = if wraps { wrapped(start) } else { start.to_string() };
+        let start = if wraps {
+            wrapped(start)
+        } else {
+            start.to_string()
+        };
         return Err(format!(
             "abi: cannot marshal in to go slice: offset {start} would go over slice boundary (len={len})"
         ));
@@ -165,7 +201,10 @@ fn wrapped(rest: U256) -> String {
 /// that repeated offsets cannot make decoding cost more than the input.
 pub(crate) fn check_budget(types: &[Type], data: &[u8]) -> Result<(), String> {
     let mut budget = Budget(data.len());
-    let ok = types.iter().enumerate().try_for_each(|(i, t)| budget.head(*t, data, i * WORD));
+    let ok = types
+        .iter()
+        .enumerate()
+        .try_for_each(|(i, t)| budget.head(*t, data, i * WORD));
     ok.ok_or_else(|| "ABI arguments exceed the encoded input budget".into())
 }
 
@@ -195,7 +234,9 @@ impl Budget {
         let rest = &tail[WORD..];
         rest.get(..size)?;
         self.charge(WORD)?;
-        let Type::Slice(element) = t else { return self.charge(size) };
+        let Type::Slice(element) = t else {
+            return self.charge(size);
+        };
         if size > rest.len() / WORD || size > self.0 / WORD {
             return None;
         }
@@ -206,7 +247,8 @@ impl Budget {
 /// Encodes a call.
 pub(crate) fn call(signature: &str, args: &[U256]) -> Vec<u8> {
     let mut out = selector(signature).to_vec();
-    args.iter().for_each(|a| out.extend(a.to_be_bytes::<WORD>()));
+    args.iter()
+        .for_each(|a| out.extend(a.to_be_bytes::<WORD>()));
     out
 }
 
@@ -228,7 +270,12 @@ pub(crate) fn bytes_tail(s: &[u8]) -> Vec<u8> {
 
 /// A tuple `(address, string)`, without the offset word.
 pub(crate) fn pair_tail(a: Address, s: &str) -> Vec<u8> {
-    [uint(addr(a)), uint(U256::from(2 * WORD)), bytes_tail(s.as_bytes())].concat()
+    [
+        uint(addr(a)),
+        uint(U256::from(2 * WORD)),
+        bytes_tail(s.as_bytes()),
+    ]
+    .concat()
 }
 
 /// Arguments whose tails follow the heads. `None` marks a tail.
@@ -249,7 +296,11 @@ pub(crate) fn encode(heads: &[Option<U256>], tails: &[Vec<u8>]) -> Vec<u8> {
 
 /// `Error(string)`, what Solidity's `require` reverts with.
 pub(crate) fn revert(reason: &str) -> Vec<u8> {
-    [selector("Error(string)").to_vec(), encode(&[None], &[bytes_tail(reason.as_bytes())])].concat()
+    [
+        selector("Error(string)").to_vec(),
+        encode(&[None], &[bytes_tail(reason.as_bytes())]),
+    ]
+    .concat()
 }
 
 /// `evm.NewRevertError`.
@@ -269,7 +320,10 @@ pub(crate) fn describe_revert(data: &[u8]) -> String {
                 Ok(0x12) => "division or modulo by zero".into(),
                 Ok(0x21) => "enum overflow".into(),
                 Ok(0x22) => "invalid encoded storage byte array accessed".into(),
-                Ok(0x31) => "out-of-bounds array access; popping on an empty array".into(),
+                Ok(0x31) => {
+                    "out-of-bounds array access; popping on an empty array"
+                        .into()
+                }
                 Ok(0x32) => "out-of-bounds access of an array or bytesN".into(),
                 Ok(0x41) => "out of memory".into(),
                 Ok(0x51) => "uninitialized function".into(),

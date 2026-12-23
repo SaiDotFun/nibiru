@@ -11,7 +11,9 @@ use crate::method::{self, take, Context, Fail, Method, Outcome, Run};
 use crate::precompile::{Precompile, PrecompileCall, PrecompileOutput, WASM};
 use nibiru_node_fees::{bech32_address, parse_bech32_address, Coin};
 use nibiru_node_store::store_key;
-use nibiru_node_types::{BlockCtx, Error, Event, GasMeter, KvRead, KvWrite, Result};
+use nibiru_node_types::{
+    BlockCtx, Error, Event, GasMeter, KvRead, KvWrite, Result,
+};
 use revm::primitives::{Address, U256};
 
 /// What a Wasm call may change. `store` does not charge gas; the callee does,
@@ -49,7 +51,10 @@ pub trait WasmContracts {
     /// `RawContractMessage.ValidateBasic`.
     fn check_json(&self, msg: &[u8]) -> std::result::Result<(), String>;
     /// `MsgInstantiateContract.ValidateBasic`.
-    fn check_instantiate(&self, msg: &Instantiate<'_>) -> std::result::Result<(), String>;
+    fn check_instantiate(
+        &self,
+        msg: &Instantiate<'_>,
+    ) -> std::result::Result<(), String>;
     fn execute(
         &self,
         state: WasmState<'_>,
@@ -98,7 +103,11 @@ impl Precompile for WasmPrecompile<'_> {
         WASM
     }
 
-    fn run(&self, evm: &mut Evm<'_>, call: &PrecompileCall) -> Result<PrecompileOutput> {
+    fn run(
+        &self,
+        evm: &mut Evm<'_>,
+        call: &PrecompileCall,
+    ) -> Result<PrecompileOutput> {
         use Type::{Bytes as B, String as S, Uint64};
         let methods: [Method<Self>; 5] = [
             Method {
@@ -114,7 +123,8 @@ impl Precompile for WasmPrecompile<'_> {
                 run: |r, a| r.execute_multi(a),
             },
             Method {
-                signature: "instantiate(string,uint64,bytes,string,(string,uint256)[])",
+                signature:
+                    "instantiate(string,uint64,bytes,string,(string,uint256)[])",
                 args: &[S, Uint64, B, S, FUNDS],
                 mutates: true,
                 run: |r, a| r.instantiate(a),
@@ -165,7 +175,12 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
     fn state(&mut self) -> WasmState<'_> {
         let block = self.evm.block;
         let sdb = &mut self.evm.ctx.journaled_state;
-        WasmState { block, store: &mut sdb.store, gas: &mut self.gas, events: &mut sdb.events }
+        WasmState {
+            block,
+            store: &mut sdb.store,
+            gas: &mut self.gas,
+            events: &mut sdb.events,
+        }
     }
 
     fn execute(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {
@@ -175,10 +190,19 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
         let contract = contract_address(&contract.string()).context(invalid)?;
         contracts.check_json(&msg).map_err(|e| {
             let msg = String::from_utf8_lossy(&msg);
-            format!("{}: type validation failed for ({e}) argument: {msg}", invalid())
+            format!(
+                "{}: type validation failed for ({e}) argument: {msg}",
+                invalid()
+            )
         })?;
         let caller = self.call.true_caller;
-        Ok(single(&contracts.execute(self.state(), &contract, &caller[..], &msg, &funds)?))
+        Ok(single(&contracts.execute(
+            self.state(),
+            &contract,
+            &caller[..],
+            &msg,
+            &funds,
+        )?))
     }
 
     fn execute_multi(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {
@@ -239,7 +263,10 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
     fn query_raw(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {
         let [contract, key] = take(args);
         let contract = contract_address(&contract.string())?;
-        let key = store_key(STORE, &[&[3], contract.as_slice(), &key.bytes()].concat());
+        let key = store_key(
+            STORE,
+            &[&[3], contract.as_slice(), &key.bytes()].concat(),
+        );
         Ok(single(&self.kv().get(&key)?.unwrap_or_default()))
     }
 }

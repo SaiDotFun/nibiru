@@ -57,7 +57,9 @@ pub enum EthereumTxError {
     AliasSender,
     #[error("EthereumTx error: consensus error in ethereum message: {0}")]
     Message(#[from] MessageError),
-    #[error("EthereumTx error: error refunding leftover gas to sender {0}: {1}")]
+    #[error(
+        "EthereumTx error: error refunding leftover gas to sender {0}: {1}"
+    )]
     Refund(Address, fees::Error),
 }
 
@@ -99,7 +101,12 @@ pub fn execute_ethereum_tx(
             }
             proto::Log {
                 address: log.address.to_string(),
-                topics: log.data.topics().iter().map(hex::encode_prefixed).collect(),
+                topics: log
+                    .data
+                    .topics()
+                    .iter()
+                    .map(hex::encode_prefixed)
+                    .collect(),
                 data: log.data.data.0.clone(),
                 block_number: block.ctx.height,
                 tx_hash: hex::encode_prefixed(tx.hash),
@@ -113,7 +120,8 @@ pub fn execute_ethereum_tx(
 
     if let Some(price) = tx.paid_per_gas {
         let left = msg.gas_limit.saturating_sub(receipt.gas_used);
-        let refund = refund_gas(block.bank, &mut store, &msg.from[..], left, price);
+        let refund =
+            refund_gas(block.bank, &mut store, &msg.from[..], left, price);
         events.extend(refund.map_err(|e| match e {
             fees::Error::Node(e) => e.into(),
             e => EthereumTxError::Refund(msg.from, e),
@@ -185,7 +193,10 @@ fn tx_events(
     let contract = |name, address: &str| {
         typed(
             name,
-            vec![("contract_addr", json_string(address)), ("sender", json_string(&from))],
+            vec![
+                ("contract_addr", json_string(address)),
+                ("sender", json_string(&from)),
+            ],
         )
     };
     if msg.to.is_none() {
@@ -208,22 +219,34 @@ fn tx_events(
 
 /// Publishes the block's bloom filter, and records any wei that the block's
 /// transactions created or destroyed.
-pub fn end_block(store: &mut dyn KvWrite, bloom: &Bloom) -> fees::Result<Vec<Event>> {
-    let mut events =
-        vec![typed("EventBlockBloom", vec![("bloom", json_string(&hex::encode(bloom)))])];
+pub fn end_block(
+    store: &mut dyn KvWrite,
+    bloom: &Bloom,
+) -> fees::Result<Vec<Event>> {
+    let mut events = vec![typed(
+        "EventBlockBloom",
+        vec![("bloom", json_string(&hex::encode(bloom)))],
+    )];
     let (negative, delta) = take_wei_block_delta(store)?;
     if !delta.is_zero() {
         let key = store_key(EVM, &[&[8][..], &0u64.to_be_bytes()].concat());
         let old = store.get(&key)?.unwrap_or_default();
-        let old = std::str::from_utf8(&old).map_err(|_| layout::corrupt("wei delta"))?;
+        let old = std::str::from_utf8(&old)
+            .map_err(|_| layout::corrupt("wei delta"))?;
         let (old_negative, old) = match old.strip_prefix('-') {
             Some(o) => (true, o),
             None => (false, old),
         };
-        let old = if old.is_empty() { Ok(U256::ZERO) } else { U256::from_str_radix(old, 10) };
+        let old = if old.is_empty() {
+            Ok(U256::ZERO)
+        } else {
+            U256::from_str_radix(old, 10)
+        };
         let old = old.map_err(|_| layout::corrupt("wei delta"))?;
         let (net_negative, net) = if old_negative == negative {
-            let net = old.checked_add(delta).ok_or_else(|| layout::corrupt("wei delta"))?;
+            let net = old
+                .checked_add(delta)
+                .ok_or_else(|| layout::corrupt("wei delta"))?;
             (negative, net)
         } else if old >= delta {
             (old_negative, old - delta)
@@ -231,7 +254,11 @@ pub fn end_block(store: &mut dyn KvWrite, bloom: &Bloom) -> fees::Result<Vec<Eve
             (negative, delta - old)
         };
         let show = |negative: bool, n: U256| {
-            if negative && !n.is_zero() { format!("-{n}") } else { n.to_string() }
+            if negative && !n.is_zero() {
+                format!("-{n}")
+            } else {
+                n.to_string()
+            }
         };
         let (net, delta) = (show(net_negative, net), show(negative, delta));
         store.set(&key, net.as_bytes())?;
@@ -251,7 +278,10 @@ pub fn end_block(store: &mut dyn KvWrite, bloom: &Bloom) -> fees::Result<Vec<Eve
 fn typed(name: &str, fields: Vec<(&str, String)>) -> Event {
     Event {
         kind: format!("eth.evm.v1.{name}"),
-        attributes: fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        attributes: fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
     }
 }
 
@@ -280,11 +310,14 @@ fn json_string(s: &str) -> String {
 
 fn json_logs(logs: &[proto::Log]) -> String {
     let log = |l: &proto::Log| {
-        let topics: Vec<String> = l.topics.iter().map(|t| json_string(t)).collect();
+        let topics: Vec<String> =
+            l.topics.iter().map(|t| json_string(t)).collect();
         let data = if l.data.is_empty() {
             "null".to_string()
         } else {
-            json_string(&base64::engine::general_purpose::STANDARD.encode(&l.data))
+            json_string(
+                &base64::engine::general_purpose::STANDARD.encode(&l.data),
+            )
         };
         format!(
             "{{\"address\":{},\"topics\":[{}],\"data\":{data},\"block_number\":\"{}\",\"tx_hash\":{},\"tx_index\":\"{}\",\"block_hash\":{},\"index\":\"{}\",\"removed\":false}}",

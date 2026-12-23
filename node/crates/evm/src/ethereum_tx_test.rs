@@ -1,9 +1,12 @@
 //! Replays `MsgEthereumTx` messages and an end block recorded from the Go
 //! keeper, and compares response bytes, events and state.
 
-use crate::vectors_test::{batch, config, show, vectors, Block, Event, Records, Tx};
+use crate::vectors_test::{
+    batch, config, show, vectors, Block, Event, Records, Tx,
+};
 use crate::{
-    end_block, execute_ethereum_tx, BlockProgress, EthereumTx, EthereumTxError, Message,
+    end_block, execute_ethereum_tx, BlockProgress, EthereumTx, EthereumTxError,
+    Message,
 };
 use nibiru_node_fees::Accounts;
 use nibiru_node_store::{apply, store_key, Overlay};
@@ -34,7 +37,13 @@ struct EthTx {
 }
 
 fn events(events: Vec<nibiru_node_types::Event>) -> Vec<Event> {
-    events.into_iter().map(|e| Event { kind: e.kind, attributes: e.attributes }).collect()
+    events
+        .into_iter()
+        .map(|e| Event {
+            kind: e.kind,
+            attributes: e.attributes,
+        })
+        .collect()
 }
 
 #[test]
@@ -64,17 +73,23 @@ pub(crate) fn assert_replays(text: &str) {
             hash: t.eth_hash.parse().unwrap(),
             tx_type: t.tx_type,
             paid_per_gas: Some(U256::from(t.tx.gas_price)),
-            cosmos_hash: hex::decode(&t.cosmos_hash).unwrap().try_into().unwrap(),
+            cosmos_hash: hex::decode(&t.cosmos_hash)
+                .unwrap()
+                .try_into()
+                .unwrap(),
             block_hash: file.block_hash.parse().unwrap(),
             ante_events: t.ante_events,
         };
-        let out = execute_ethereum_tx(&state, &block, &mut progress, &tx).unwrap();
+        let out =
+            execute_ethereum_tx(&state, &block, &mut progress, &tx).unwrap();
         assert_eq!(out.vm_error, t.tx.vm_error, "{name}");
         assert_eq!(out.gas_used, t.tx.gas_used, "{name}");
         assert_eq!(events(out.events), t.tx.events, "{name}");
         assert_eq!(hex::encode_prefixed(&out.response), t.response, "{name}");
         let mut writes = out.writes.clone();
-        writes.retain(|k, v| !k.starts_with(b"transient_") && state.get(k).unwrap() != *v);
+        writes.retain(|k, v| {
+            !k.starts_with(b"transient_") && state.get(k).unwrap() != *v
+        });
         assert_eq!(show(&writes), show(&batch(&t.tx.diff)), "{name}");
         apply(out.writes, &mut state).unwrap();
     }
@@ -110,7 +125,11 @@ fn a_failed_refund_leaves_the_block_progress_alone() {
         block_hash: B256::ZERO,
         ante_events: 0,
     };
-    let start = BlockProgress { tx_index: 3, log_count: 5, ..Default::default() };
+    let start = BlockProgress {
+        tx_index: 3,
+        log_count: 5,
+        ..Default::default()
+    };
     let mut progress = start.clone();
     // The fee collector holds nothing to refund from.
     let failed = execute_ethereum_tx(&state, &block, &mut progress, &tx);

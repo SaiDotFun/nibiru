@@ -80,7 +80,12 @@ pub(crate) fn addr(s: &str) -> Address {
 pub(crate) fn batch(records: &Records) -> Batch {
     records
         .iter()
-        .map(|(k, v)| (hex::decode(k).unwrap(), v.as_ref().map(|v| hex::decode(v).unwrap())))
+        .map(|(k, v)| {
+            (
+                hex::decode(k).unwrap(),
+                v.as_ref().map(|v| hex::decode(v).unwrap()),
+            )
+        })
         .collect()
 }
 
@@ -123,7 +128,9 @@ impl Tx {
             access_list: self
                 .access_list
                 .iter()
-                .map(|a| (addr(&a.address), a.storage_keys.iter().map(slot).collect()))
+                .map(|a| {
+                    (addr(&a.address), a.storage_keys.iter().map(slot).collect())
+                })
                 .collect(),
         }
     }
@@ -161,15 +168,28 @@ fn replay(text: &str) -> Vec<String> {
                 wrong.push(format!("  {what}\n    rust {got}\n    go   {want}"));
             }
         };
-        check("gas", out.receipt.gas_used.to_string(), tx.gas_used.to_string());
+        check(
+            "gas",
+            out.receipt.gas_used.to_string(),
+            tx.gas_used.to_string(),
+        );
         check("error", out.receipt.vm_error, tx.vm_error.clone());
-        check("output", hex::encode_prefixed(&out.receipt.output), tx.ret.clone());
+        check(
+            "output",
+            hex::encode_prefixed(&out.receipt.output),
+            tx.ret.clone(),
+        );
         let logs: Vec<Log> = out
             .logs
             .iter()
             .map(|l| Log {
                 address: hex::encode_prefixed(l.address),
-                topics: l.data.topics().iter().map(hex::encode_prefixed).collect(),
+                topics: l
+                    .data
+                    .topics()
+                    .iter()
+                    .map(hex::encode_prefixed)
+                    .collect(),
                 data: hex::encode_prefixed(&l.data.data),
             })
             .collect();
@@ -177,7 +197,10 @@ fn replay(text: &str) -> Vec<String> {
         let events: Vec<Event> = out
             .events
             .into_iter()
-            .map(|e| Event { kind: e.kind, attributes: e.attributes })
+            .map(|e| Event {
+                kind: e.kind,
+                attributes: e.attributes,
+            })
             .collect();
         check("events", format!("{events:?}"), format!("{:?}", tx.events));
         let mut writes = out.writes;
@@ -214,7 +237,12 @@ pub(crate) fn vectors(file: &str) -> String {
 fn assert_replays(text: &str) {
     let failures = replay(text);
     let first: Vec<_> = failures.iter().take(5).map(String::as_str).collect();
-    assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), first.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} differ:\n{}",
+        failures.len(),
+        first.join("\n")
+    );
 }
 
 #[test]

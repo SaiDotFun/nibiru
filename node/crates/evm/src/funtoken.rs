@@ -10,9 +10,12 @@ use crate::exec::{Evm, MessageError};
 use crate::journal::{EVM_MODULE, EVM_READONLY};
 use crate::layout::{self, EVM};
 use crate::method::{self, take, Context, Fail, Method, Outcome, Run};
-use crate::precompile::{Precompile, PrecompileCall, PrecompileOutput, FUNTOKEN};
+use crate::precompile::{
+    Precompile, PrecompileCall, PrecompileOutput, FUNTOKEN,
+};
 use nibiru_node_fees::{
-    self as fees, bech32_address, check_recipient, check_send_enabled, parse_bech32_address, validate_denom, Accounts, Bank, Coin,
+    self as fees, bech32_address, check_recipient, check_send_enabled,
+    parse_bech32_address, validate_denom, Accounts, Bank, Coin,
 };
 use nibiru_node_store::store_key;
 use nibiru_node_types::{GasMeter, KvRead, Result};
@@ -38,7 +41,8 @@ struct Mapping {
 
 impl Mapping {
     fn erc20(&self) -> Result<Address> {
-        Address::try_from(self.erc20.as_slice()).map_err(|_| layout::corrupt("FunToken"))
+        Address::try_from(self.erc20.as_slice())
+            .map_err(|_| layout::corrupt("FunToken"))
     }
 }
 
@@ -47,7 +51,11 @@ impl Precompile for FunToken {
         FUNTOKEN
     }
 
-    fn run(&self, evm: &mut Evm<'_>, call: &PrecompileCall) -> Result<PrecompileOutput> {
+    fn run(
+        &self,
+        evm: &mut Evm<'_>,
+        call: &PrecompileCall,
+    ) -> Result<PrecompileOutput> {
         use Type::{Address as A, String as S, Uint as U};
         let methods: [Method<Self>; 7] = [
             Method {
@@ -93,7 +101,15 @@ impl Precompile for FunToken {
                 run: |r, a| r.erc20_address(a),
             },
         ];
-        method::run(evm, call, self, FUNTOKEN, "precompileFunToken", false, &methods)
+        method::run(
+            evm,
+            call,
+            self,
+            FUNTOKEN,
+            "precompileFunToken",
+            false,
+            &methods,
+        )
     }
 }
 
@@ -110,7 +126,10 @@ fn parse_address(text: &str) -> std::result::Result<Vec<u8>, String> {
 
 /// `common.IsHexAddress`: the prefix is optional, and any case is fine.
 fn parse_hex(text: &str) -> Option<Address> {
-    let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
     let raw = revm::primitives::hex::decode(digits).ok()?;
     (digits.len() == 40).then(|| Address::from_slice(&raw))
 }
@@ -126,14 +145,25 @@ impl<'e> Run<'_, 'e, FunToken> {
             return Ok(Address::from_slice(addr));
         }
         if addr.len() != 32 {
-            return Err(Fail::Reason(format!("invalid address length: {}", addr.len())));
+            return Err(Fail::Reason(format!(
+                "invalid address length: {}",
+                addr.len()
+            )));
         }
-        let missing = || Fail::Reason("Wasm address has no registered EVM alias".into());
+        let missing =
+            || Fail::Reason("Wasm address has no registered EVM alias".into());
         let invalid = || Fail::Reason("invalid Wasm alias registry".into());
-        let registry =
-            self.evm.ctx.journaled_state.alias_registry.clone().ok_or_else(missing)?;
+        let registry = self
+            .evm
+            .ctx
+            .journaled_state
+            .alias_registry
+            .clone()
+            .ok_or_else(missing)?;
         let kv = self.kv();
-        let record = kv.get(&layout::alias_key(&registry, 1, addr))?.unwrap_or_default();
+        let record = kv
+            .get(&layout::alias_key(&registry, 1, addr))?
+            .unwrap_or_default();
         match record.len() {
             0 => return Err(missing()),
             28 => {}
@@ -180,13 +210,21 @@ impl<'e> Run<'_, 'e, FunToken> {
 
     /// Calls a token contract. The caller of the precompile does not pay for
     /// this gas, but its remaining gas limits the call.
-    fn contract(&mut self, from: Address, to: Address, data: Vec<u8>, cap: u64) -> Outcome<Vec<u8>> {
+    fn contract(
+        &mut self,
+        from: Address,
+        to: Address,
+        data: Vec<u8>,
+        cap: u64,
+    ) -> Outcome<Vec<u8>> {
         let left = self.gas.limit().saturating_sub(self.gas.used());
         let limit = (left - left / 64).min(cap);
-        let receipt = self.evm.call(from, to, data.into(), limit).map_err(|e| match e {
-            MessageError::Node(e) => Fail::Node(e),
-            e => Fail::Reason(e.to_string()),
-        })?;
+        let receipt = self.evm.call(from, to, data.into(), limit).map_err(
+            |e| match e {
+                MessageError::Node(e) => Fail::Node(e),
+                e => Fail::Reason(e.to_string()),
+            },
+        )?;
         let e = &receipt.vm_error;
         Err(Fail::Reason(if e.is_empty() {
             return Ok(receipt.output.to_vec());
@@ -207,7 +245,10 @@ impl<'e> Run<'_, 'e, FunToken> {
                 format!("{output:?}").replace(',', "")
             )));
         }
-        Ok(take::<1>(abi::decode(&[t], output)?).into_iter().next().expect("one value"))
+        Ok(take::<1>(abi::decode(&[t], output)?)
+            .into_iter()
+            .next()
+            .expect("one value"))
     }
 
     fn balance_of(&mut self, erc20: Address, who: Address) -> Outcome<U256> {
@@ -218,17 +259,30 @@ impl<'e> Run<'_, 'e, FunToken> {
 
     /// Transfers and returns what the recipient gained, which a token with
     /// fees makes less than `amount`.
-    fn transfer(&mut self, erc20: Address, from: Address, to: Address, amount: U256) -> Outcome<U256> {
+    fn transfer(
+        &mut self,
+        erc20: Address,
+        from: Address,
+        to: Address,
+        amount: U256,
+    ) -> Outcome<U256> {
         let prefix = || "failed to retrieve recipient balance".to_string();
         let before = self.balance_of(erc20, to).context(prefix)?;
-        let data = abi::call("transfer(address,uint256)", &[abi::addr(to), amount]);
+        let data =
+            abi::call("transfer(address,uint256)", &[abi::addr(to), amount]);
         let output = self.contract(from, erc20, data, CALL_GAS)?;
         if !matches!(Self::unpack(Type::Bool, &output)?, Value::Bool(true)) {
-            return Err(Fail::Reason("transfer executed but returned success=false".into()));
+            return Err(Fail::Reason(
+                "transfer executed but returned success=false".into(),
+            ));
         }
         let after = self.balance_of(erc20, to).context(prefix)?;
         if after <= before {
-            let change = if after == before { "0".into() } else { format!("-{}", before - after) };
+            let change = if after == before {
+                "0".into()
+            } else {
+                format!("-{}", before - after)
+            };
             return Err(Fail::Reason(format!(
                 "amount of ERC20 tokens received MUST be positive: the balance of recipient {to} would've changed by {change} for token {erc20}"
             )));
@@ -267,11 +321,14 @@ impl<'e> Run<'_, 'e, FunToken> {
         let [erc20, amount, to] = take(args);
         let (erc20, amount, to) = (erc20.address(), amount.uint(), to.string());
         let caller = self.call.true_caller;
-        let recipient = parse_address(&to).context(|| format!("recipient address invalid ({to})"))?;
+        let recipient = parse_address(&to)
+            .context(|| format!("recipient address invalid ({to})"))?;
         let recipient = self.bank_address(&recipient)?;
         let mut found = self.mappings(6, &erc20[..])?;
         let (Some(mapping), true) = (found.pop(), found.is_empty()) else {
-            return Err(Fail::Reason(format!("no FunToken mapping exists for ERC20 \"{erc20}\"")));
+            return Err(Fail::Reason(format!(
+                "no FunToken mapping exists for ERC20 \"{erc20}\""
+            )));
         };
         if amount.is_zero() {
             return Err(Fail::Reason("transfer amount must be positive".into()));
@@ -283,7 +340,8 @@ impl<'e> Run<'_, 'e, FunToken> {
         if mapping.from_coin {
             // The chain minted these tokens for escrowed coins.
             let data = abi::call("burn(uint256)", &[got]);
-            self.contract(EVM_MODULE, erc20, data, CALL_GAS).context(|| "ERC20.Burn".into())?;
+            self.contract(EVM_MODULE, erc20, data, CALL_GAS)
+                .context(|| "ERC20.Burn".into())?;
         } else {
             self.mint(&coins).context(|| {
                 format!("mint failed for module \"evm\" ({EVM_MODULE}): contract caller {caller}")
@@ -301,13 +359,17 @@ impl<'e> Run<'_, 'e, FunToken> {
     fn send_to_evm(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {
         let [denom, amount, to] = take(args);
         let (denom, amount, to) = (denom.string(), amount.uint(), to.string());
-        let mapping = self.by_denom(&denom)?.into_iter().next().ok_or_else(|| {
-            Fail::Reason(format!("no funtoken found for bank denom \"{denom}\""))
-        })?;
+        let mapping =
+            self.by_denom(&denom)?.into_iter().next().ok_or_else(|| {
+                Fail::Reason(format!(
+                    "no funtoken found for bank denom \"{denom}\""
+                ))
+            })?;
         if amount.is_zero() {
             return Err(Fail::Reason("transfer amount must be positive".into()));
         }
-        let recipient = parse_address(&to).context(|| "recipient address invalid".into())?;
+        let recipient =
+            parse_address(&to).context(|| "recipient address invalid".into())?;
         let recipient = self.evm_address(&recipient)?;
         let (erc20, caller) = (mapping.erc20()?, self.call.true_caller);
         let coins = [Coin::new(mapping.denom, amount)];
@@ -315,7 +377,10 @@ impl<'e> Run<'_, 'e, FunToken> {
         self.send(&caller[..], &EVM_MODULE[..], &coins)
             .context(|| "failed to send coins to module".into())?;
         if mapping.from_coin {
-            let data = abi::call("mint(address,uint256)", &[abi::addr(recipient), amount]);
+            let data = abi::call(
+                "mint(address,uint256)",
+                &[abi::addr(recipient), amount],
+            );
             self.contract(EVM_MODULE, erc20, data, CALL_GAS)
                 .context(|| "mint erc20 error".into())?;
             return Ok(abi::uint(amount));
@@ -323,7 +388,8 @@ impl<'e> Run<'_, 'e, FunToken> {
         let got = self
             .transfer(erc20, EVM_MODULE, recipient, amount)
             .context(|| "erc20.transfer from module to user".into())?;
-        self.burn(&coins).context(|| "failed to burn coins".into())?;
+        self.burn(&coins)
+            .context(|| "failed to burn coins".into())?;
         Ok(abi::uint(got))
     }
 
@@ -332,8 +398,9 @@ impl<'e> Run<'_, 'e, FunToken> {
         let (to, denom, amount) = (to.string(), denom.string(), amount.uint());
         let to = parse_address(&to)?;
         let to = self.bank_address(&to)?;
-        validate_denom(&denom)
-            .map_err(|e| Fail::Silent(format!("unexpected panic in precompile: {e}")))?;
+        validate_denom(&denom).map_err(|e| {
+            Fail::Silent(format!("unexpected panic in precompile: {e}"))
+        })?;
         if amount.is_zero() {
             return Err(fees::sdk::invalid_coins("").into());
         }
@@ -369,7 +436,10 @@ impl<'e> Run<'_, 'e, FunToken> {
         let coins = bank.balance(&self.kv(), &account, &mapping.denom)?;
         Ok(abi::encode(
             &[Some(tokens), Some(coins), None, None],
-            &[abi::pair_tail(erc20, &mapping.denom), abi::pair_tail(who, &bech32_address(&account))],
+            &[
+                abi::pair_tail(erc20, &mapping.denom),
+                abi::pair_tail(who, &bech32_address(&account)),
+            ],
         ))
     }
 
@@ -401,15 +471,19 @@ impl<'e> Run<'_, 'e, FunToken> {
         };
         let evm = self.evm_address(&given).context(invalid)?;
         let account = self.bank_address(&given).context(invalid)?;
-        Ok(abi::encode(&[None], &[abi::pair_tail(evm, &bech32_address(&account))]))
+        Ok(abi::encode(
+            &[None],
+            &[abi::pair_tail(evm, &bech32_address(&account))],
+        ))
     }
 
     fn erc20_address(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {
         let [denom] = take(args);
         let denom = denom.string();
         if validate_denom(&denom).is_err() {
-            check_factory_denom(&denom)
-                .context(|| "invalid method args: invalid bank denomination format".into())?;
+            check_factory_denom(&denom).context(|| {
+                "invalid method args: invalid bank denomination format".into()
+            })?;
         }
         let found = self.by_denom(&denom)?;
         match found.as_slice() {
@@ -432,7 +506,10 @@ fn check_factory_denom(denom: &str) -> std::result::Result<(), String> {
         ["tf", _, _] => return Ok(()),
         [_, _, _] => "missing denom prefix \"tf\"",
         _ => {
-            return Err(format_error("denom has invalid number of sections separated by '/'", &[]))
+            return Err(format_error(
+                "denom has invalid number of sections separated by '/'",
+                &[],
+            ))
         }
     };
     Err(format_error(denom, &[problem]))

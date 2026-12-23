@@ -9,7 +9,9 @@ pub(crate) fn bech32_error(text: &str) -> String {
     }
     match decode_error(text) {
         Err(e) => format!("decoding bech32 failed: {e}"),
-        Ok(prefix) => format!("invalid Bech32 prefix; expected nibi, got {prefix}"),
+        Ok(prefix) => {
+            format!("invalid Bech32 prefix; expected nibi, got {prefix}")
+        }
     }
 }
 
@@ -21,7 +23,10 @@ fn decode_error(text: &str) -> Result<String, String> {
     let (mut lower, mut upper) = (false, false);
     for b in text.bytes() {
         if !(33..=126).contains(&b) {
-            return Err(format!("invalid character in string: '{}'", char::from(b)));
+            return Err(format!(
+                "invalid character in string: '{}'",
+                char::from(b)
+            ));
         }
         lower |= b.is_ascii_lowercase();
         upper |= b.is_ascii_uppercase();
@@ -48,7 +53,9 @@ fn decode_error(text: &str) -> Result<String, String> {
     let expected = checksum(prefix, payload);
     let actual = &text[text.len() - 6..];
     if expected != actual {
-        return Err(format!("invalid checksum (expected {expected} got {actual})"));
+        return Err(format!(
+            "invalid checksum (expected {expected} got {actual})"
+        ));
     }
     // Five-bit groups must fill bytes, with at most four zero bits left over.
     let spare = payload.len() * 5 % 8;
@@ -62,17 +69,29 @@ fn decode_error(text: &str) -> Result<String, String> {
 fn checksum(prefix: &str, payload: &[u32]) -> String {
     let high = prefix.bytes().map(|b| u32::from(b >> 5));
     let low = prefix.bytes().map(|b| u32::from(b & 31));
-    let all = high.chain([0]).chain(low).chain(payload.iter().copied()).chain([0; 6]);
+    let all = high
+        .chain([0])
+        .chain(low)
+        .chain(payload.iter().copied())
+        .chain([0; 6]);
     let sum = all.fold(1u32, |sum, value| {
         let top = sum >> 25;
         let sum = (sum & 0x1ff_ffff) << 5 ^ value;
-        [0x3b6a_57b2, 0x2650_8e6d, 0x1ea1_19fa, 0x3d42_33dd, 0x2a14_62b3]
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| top >> i & 1 == 1)
-            .fold(sum, |sum, (_, g)| sum ^ g)
+        [
+            0x3b6a_57b2,
+            0x2650_8e6d,
+            0x1ea1_19fa,
+            0x3d42_33dd,
+            0x2a14_62b3,
+        ]
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| top >> i & 1 == 1)
+        .fold(sum, |sum, (_, g)| sum ^ g)
     }) ^ 1;
-    (0..6).map(|i| char::from(CHARSET[(sum >> (5 * (5 - i)) & 31) as usize])).collect()
+    (0..6)
+        .map(|i| char::from(CHARSET[(sum >> (5 * (5 - i)) & 31) as usize]))
+        .collect()
 }
 
 #[cfg(test)]

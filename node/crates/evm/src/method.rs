@@ -37,7 +37,9 @@ impl From<fees::Error> for Fail {
         match e {
             fees::Error::Node(e) => e.into(),
             // The code of a recovered panic, such as a balance over 256 bits.
-            fees::Error::Abci { code: 111_222, log, .. } => {
+            fees::Error::Abci {
+                code: 111_222, log, ..
+            } => {
                 let text = log.strip_suffix(": panic").unwrap_or(&log);
                 Fail::Silent(format!("unexpected panic in precompile: {text}"))
             }
@@ -96,7 +98,9 @@ pub(crate) fn run<P>(
         Ok(PrecompileOutput {
             output: output.into(),
             gas_used: 0,
-            error: Some(format!("precompile error: failed to run {go_name}: {e}")),
+            error: Some(format!(
+                "precompile error: failed to run {go_name}: {e}"
+            )),
         })
     };
     let (method, args) = match parse(methods, &call.input, evm.limit_abi) {
@@ -104,15 +108,26 @@ pub(crate) fn run<P>(
         Err(e) => return failed(vec![], e),
     };
     let first_event = evm.state().events.len();
-    let mut run = Run { evm, call, gas: TxGas::finite(call.gas_limit), with };
-    let result = run.guard(method.name(), method.mutates).and_then(|()| (method.run)(&mut run, args));
+    let mut run = Run {
+        evm,
+        call,
+        gas: TxGas::finite(call.gas_limit),
+        with,
+    };
+    let result = run
+        .guard(method.name(), method.mutates)
+        .and_then(|()| (method.run)(&mut run, args));
     let gas_used = run.gas.used();
     match result {
         Ok(output) => {
             if method.mutates {
                 log_events(evm, first_event, address);
             }
-            Ok(PrecompileOutput { output: output.into(), gas_used, error: None })
+            Ok(PrecompileOutput {
+                output: output.into(),
+                gas_used,
+                error: None,
+            })
         }
         Err(Fail::Reason(e)) => {
             let e = if method.mutates && !name_all {
@@ -155,7 +170,10 @@ fn parse<'m, P>(
 /// Repeats Cosmos events as EVM logs, for tools that read only those.
 fn log_events(evm: &mut Evm<'_>, first: usize, address: Address) {
     let sdb = evm.state();
-    let logs: Vec<Log> = sdb.events[first..].iter().map(|e| abci_log(e, address)).collect();
+    let logs: Vec<Log> = sdb.events[first..]
+        .iter()
+        .map(|e| abci_log(e, address))
+        .collect();
     logs.into_iter().for_each(|l| sdb.log(l));
 }
 
@@ -169,14 +187,20 @@ fn abci_log(event: &Event, address: Address) -> Log {
         }
     }
     json.push('}');
-    let topics: Vec<B256> =
-        vec![keccak256("AbciEvent(string,string)"), keccak256(event.kind.as_bytes())];
+    let topics: Vec<B256> = vec![
+        keccak256("AbciEvent(string,string)"),
+        keccak256(event.kind.as_bytes()),
+    ];
     let data = abi::encode(&[None], &[abi::bytes_tail(json.as_bytes())]);
-    Log { address, data: LogData::new_unchecked(topics, data.into()) }
+    Log {
+        address,
+        data: LogData::new_unchecked(topics, data.into()),
+    }
 }
 
 pub(crate) fn take<const N: usize>(args: Vec<Value>) -> [Value; N] {
-    args.try_into().unwrap_or_else(|_| unreachable!("decoded from this method's types"))
+    args.try_into()
+        .unwrap_or_else(|_| unreachable!("decoded from this method's types"))
 }
 
 impl<P> Run<'_, '_, P> {
@@ -213,6 +237,10 @@ impl<P> Run<'_, '_, P> {
             return Ok(addr.to_vec());
         }
         let registry = self.evm.ctx.journaled_state.alias_registry.clone();
-        Ok(layout::bank_address(&self.kv(), registry.as_deref(), Address::from_slice(addr))?)
+        Ok(layout::bank_address(
+            &self.kv(),
+            registry.as_deref(),
+            Address::from_slice(addr),
+        )?)
     }
 }

@@ -10,24 +10,29 @@ use crate::layout::{self, corrupt, EVM};
 use nibiru_node_fees::{Account as AuthAccount, Accounts, Bank, NativeBank};
 use nibiru_node_store::{store_key, Checkpoint, Overlay};
 use nibiru_node_types::{Error, Event, KvRead, KvWrite, Result};
-use revm::context_interface::context::{SStoreResult, SelfDestructResult, StateLoad};
+use revm::context_interface::context::{
+    SStoreResult, SelfDestructResult, StateLoad,
+};
 use revm::context_interface::journaled_state::account::JournaledAccount;
 use revm::context_interface::journaled_state::{
-    AccountInfoLoad, AccountLoad, JournalCheckpoint, JournalLoadError, JournalTr, TransferError,
+    AccountInfoLoad, AccountLoad, JournalCheckpoint, JournalLoadError,
+    JournalTr, TransferError,
 };
 use revm::database_interface::{DBErrorMarker, Database};
 use revm::primitives::{
-    address, hardfork::SpecId, Address, AddressMap, AddressSet, Bytes, HashSet, Log, B256,
-    KECCAK_EMPTY, U256,
+    address, hardfork::SpecId, Address, AddressMap, AddressSet, Bytes, HashSet,
+    Log, B256, KECCAK_EMPTY, U256,
 };
 use revm::state::{Account, AccountInfo, Bytecode};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 /// Module address of `evm`.
-pub const EVM_MODULE: Address = address!("603871c2ddd41c26ee77495e2e31e6de7f9957e0");
+pub const EVM_MODULE: Address =
+    address!("603871c2ddd41c26ee77495e2e31e6de7f9957e0");
 /// Caller of read-only ERC-20 queries made by the chain itself.
-pub const EVM_READONLY: Address = address!("f9326317c0cc8bde88c2342da4ee8999bb918080");
+pub const EVM_READONLY: Address =
+    address!("f9326317c0cc8bde88c2342da4ee8999bb918080");
 
 const MAX_LOGS: usize = 65_536;
 const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
@@ -42,7 +47,8 @@ impl From<Error> for StateError {
         Self(e)
     }
 }
-type LoadResult<T> = std::result::Result<StateLoad<T>, JournalLoadError<StateError>>;
+type LoadResult<T> =
+    std::result::Result<StateLoad<T>, JournalLoadError<StateError>>;
 type DbResult<T> = std::result::Result<T, StateError>;
 
 /// revm's `Database`. The journal answers every state read, so the only
@@ -136,7 +142,11 @@ impl<'a> Sdb<'a> {
         })
     }
 
-    fn bare(base: &'a dyn KvRead, bank: &'a dyn Bank, db: BlockHashes<'a>) -> Self {
+    fn bare(
+        base: &'a dyn KvRead,
+        bank: &'a dyn Bank,
+        db: BlockHashes<'a>,
+    ) -> Self {
         Self {
             store: Overlay::new(base),
             base,
@@ -174,7 +184,9 @@ impl<'a> Sdb<'a> {
     }
 
     pub fn balance(&self, addr: Address) -> Result<U256> {
-        Ok(self.bank.wei_balance(&self.store, &self.bank_address(addr)?)?)
+        Ok(self
+            .bank
+            .wei_balance(&self.store, &self.bank_address(addr)?)?)
     }
 
     pub fn nonce(&self, addr: Address) -> Result<u64> {
@@ -191,7 +203,8 @@ impl<'a> Sdb<'a> {
     }
 
     pub fn exists(&self, addr: Address) -> Result<bool> {
-        Ok(self.account(addr)?.is_some() || self.status.get(&addr) == Some(&Status::Destroyed))
+        Ok(self.account(addr)?.is_some()
+            || self.status.get(&addr) == Some(&Status::Destroyed))
     }
 
     /// EIP-161 emptiness. A bank balance without an auth account is empty.
@@ -213,7 +226,10 @@ impl<'a> Sdb<'a> {
         if let Some(code) = self.code.get(&hash) {
             return Ok(code.clone());
         }
-        let raw = self.store.get(&layout::code_key(&hash))?.unwrap_or_default();
+        let raw = self
+            .store
+            .get(&layout::code_key(&hash))?
+            .unwrap_or_default();
         let code = Bytecode::new_legacy(raw.into());
         self.code.insert(hash, code.clone());
         Ok(code)
@@ -235,7 +251,8 @@ impl<'a> Sdb<'a> {
             return Ok(());
         }
         let account = self.bank_address(addr)?;
-        self.events.extend(self.bank.add_wei(&mut self.store, &account, wei)?);
+        self.events
+            .extend(self.bank.add_wei(&mut self.store, &account, wei)?);
         Ok(())
     }
 
@@ -244,11 +261,17 @@ impl<'a> Sdb<'a> {
             return Ok(());
         }
         let account = self.bank_address(addr)?;
-        self.events.extend(self.bank.sub_wei(&mut self.store, &account, wei)?);
+        self.events
+            .extend(self.bank.sub_wei(&mut self.store, &account, wei)?);
         Ok(())
     }
 
-    pub fn move_balance(&mut self, from: Address, to: Address, wei: U256) -> Result<()> {
+    pub fn move_balance(
+        &mut self,
+        from: Address,
+        to: Address,
+        wei: U256,
+    ) -> Result<()> {
         self.sub_balance(from, wei)?;
         self.add_balance(to, wei)
     }
@@ -303,7 +326,11 @@ impl<'a> Sdb<'a> {
         Ok(())
     }
 
-    fn info(&mut self, addr: Address, with_code: bool) -> Result<(AccountInfo, bool)> {
+    fn info(
+        &mut self,
+        addr: Address,
+        with_code: bool,
+    ) -> Result<(AccountInfo, bool)> {
         let acc = self.account(addr)?;
         let balance = self.balance(addr)?;
         let (nonce, code_hash) = match &acc {
@@ -312,10 +339,23 @@ impl<'a> Sdb<'a> {
             // address holds coins but has no account.
             None => (0, B256::ZERO),
         };
-        let empty =
-            acc.is_none() || (nonce == 0 && code_hash == KECCAK_EMPTY && balance.is_zero());
-        let code = if with_code { Some(self.code(code_hash)?) } else { None };
-        Ok((AccountInfo { balance, nonce, code_hash, account_id: None, code }, empty))
+        let empty = acc.is_none()
+            || (nonce == 0 && code_hash == KECCAK_EMPTY && balance.is_zero());
+        let code = if with_code {
+            Some(self.code(code_hash)?)
+        } else {
+            None
+        };
+        Ok((
+            AccountInfo {
+                balance,
+                nonce,
+                code_hash,
+                account_id: None,
+                code,
+            },
+            empty,
+        ))
     }
 
     fn note<T: Default>(&mut self, result: Result<T>) -> T {
@@ -351,7 +391,12 @@ impl<'a> JournalTr for Sdb<'a> {
         (&mut self.db, &mut self.no_state)
     }
 
-    fn sload_skip_cold_load(&mut self, addr: Address, key: U256, skip: bool) -> LoadResult<U256> {
+    fn sload_skip_cold_load(
+        &mut self,
+        addr: Address,
+        key: U256,
+        skip: bool,
+    ) -> LoadResult<U256> {
         if skip && self.slot_is_cold(addr, key) {
             return Err(JournalLoadError::ColdLoadSkipped);
         }
@@ -373,17 +418,33 @@ impl<'a> JournalTr for Sdb<'a> {
         let cold = self.warm_slot(addr, key);
         // The value before this transaction. It ignores account creation, so
         // slots left by a destroyed contract still count.
-        let original_value = layout::load_slot(self.base, &addr, key).map_err(fail)?;
-        let present_value = layout::load_slot(&self.store, &addr, key).map_err(fail)?;
-        layout::store_slot(&mut self.store, &addr, key, new_value).map_err(fail)?;
-        Ok(StateLoad::new(SStoreResult { original_value, present_value, new_value }, cold))
+        let original_value =
+            layout::load_slot(self.base, &addr, key).map_err(fail)?;
+        let present_value =
+            layout::load_slot(&self.store, &addr, key).map_err(fail)?;
+        layout::store_slot(&mut self.store, &addr, key, new_value)
+            .map_err(fail)?;
+        Ok(StateLoad::new(
+            SStoreResult {
+                original_value,
+                present_value,
+                new_value,
+            },
+            cold,
+        ))
     }
 
     fn tload(&mut self, addr: Address, key: U256) -> U256 {
-        self.transient.get(&(addr, key)).copied().unwrap_or_default()
+        self.transient
+            .get(&(addr, key))
+            .copied()
+            .unwrap_or_default()
     }
     fn tstore(&mut self, addr: Address, key: U256, value: U256) {
-        let old = self.transient.insert((addr, key), value).unwrap_or_default();
+        let old = self
+            .transient
+            .insert((addr, key), value)
+            .unwrap_or_default();
         self.undo.push(Undo::Transient(addr, key, old));
     }
 
@@ -428,7 +489,8 @@ impl<'a> JournalTr for Sdb<'a> {
         let cold = self.warm_address(target);
         let mut run = || -> Result<SelfDestructResult> {
             let target_exists = !self.is_empty(target)?;
-            let previously_destroyed = self.status.get(&addr) == Some(&Status::Destroyed);
+            let previously_destroyed =
+                self.status.get(&addr) == Some(&Status::Destroyed);
             let value = self.balance(addr)?;
             // Credit first, then clear: naming itself as target burns the value.
             self.add_balance(target, value)?;
@@ -470,20 +532,31 @@ impl<'a> JournalTr for Sdb<'a> {
     /// Empty accounts are never cleared, so touching one has no effect.
     fn touch_account(&mut self, _: Address) {}
 
-    fn transfer(&mut self, from: Address, to: Address, wei: U256) -> DbResult<Option<TransferError>> {
+    fn transfer(
+        &mut self,
+        from: Address,
+        to: Address,
+        wei: U256,
+    ) -> DbResult<Option<TransferError>> {
         if self.balance(from)? < wei {
             return Ok(Some(TransferError::OutOfFunds));
         }
         self.move_balance(from, to, wei)?;
         Ok(None)
     }
-    fn transfer_loaded(&mut self, from: Address, to: Address, wei: U256) -> Option<TransferError> {
+    fn transfer_loaded(
+        &mut self,
+        from: Address,
+        to: Address,
+        wei: U256,
+    ) -> Option<TransferError> {
         self.transfer(from, to, wei).unwrap_or_else(|e| {
             self.fault.get_or_insert(e.0);
             None
         })
     }
-    fn caller_accounting_journal_entry(&mut self, _: Address, _: U256, _: bool) {}
+    fn caller_accounting_journal_entry(&mut self, _: Address, _: U256, _: bool) {
+    }
     fn balance_incr(&mut self, addr: Address, wei: U256) -> DbResult<()> {
         Ok(self.add_balance(addr, wei)?)
     }
@@ -492,15 +565,27 @@ impl<'a> JournalTr for Sdb<'a> {
     fn load_account(&mut self, addr: Address) -> DbResult<StateLoad<&Account>> {
         self.load_account_with_code(addr)
     }
-    fn load_account_with_code(&mut self, addr: Address) -> DbResult<StateLoad<&Account>> {
+    fn load_account_with_code(
+        &mut self,
+        addr: Address,
+    ) -> DbResult<StateLoad<&Account>> {
         let cold = self.warm_address(addr);
         self.scratch = Account::from(self.info(addr, true)?.0);
         Ok(StateLoad::new(&self.scratch, cold))
     }
-    fn load_account_delegated(&mut self, addr: Address) -> DbResult<StateLoad<AccountLoad>> {
+    fn load_account_delegated(
+        &mut self,
+        addr: Address,
+    ) -> DbResult<StateLoad<AccountLoad>> {
         let cold = self.warm_address(addr);
         let is_empty = self.is_empty(addr)?;
-        Ok(StateLoad::new(AccountLoad { is_delegate_account_cold: None, is_empty }, cold))
+        Ok(StateLoad::new(
+            AccountLoad {
+                is_delegate_account_cold: None,
+                is_empty,
+            },
+            cold,
+        ))
     }
     // Only revm's own transaction handler and frame setup edit accounts this
     // way, and `exec` replaces both.
@@ -509,7 +594,9 @@ impl<'a> JournalTr for Sdb<'a> {
         _: Address,
         _: bool,
     ) -> LoadResult<Self::JournaledAccount<'_>> {
-        Err(JournalLoadError::DBError(unsupported("a journaled account")))
+        Err(JournalLoadError::DBError(unsupported(
+            "a journaled account",
+        )))
     }
     fn load_account_mut_optional_code(
         &mut self,
@@ -552,11 +639,17 @@ impl<'a> JournalTr for Sdb<'a> {
         }
     }
     fn checkpoint_commit(&mut self) {
-        let mark = self.marks.pop().expect("a commit closes an open checkpoint");
+        let mark = self
+            .marks
+            .pop()
+            .expect("a commit closes an open checkpoint");
         self.store.commit(mark.store);
     }
     fn checkpoint_revert(&mut self, checkpoint: JournalCheckpoint) {
-        assert!(checkpoint.journal_i < self.marks.len(), "checkpoint is already closed");
+        assert!(
+            checkpoint.journal_i < self.marks.len(),
+            "checkpoint is already closed"
+        );
         self.marks.truncate(checkpoint.journal_i + 1);
         let mark = self.marks.pop().expect("checked above");
         self.store.revert(mark.store);
@@ -595,7 +688,9 @@ impl<'a> JournalTr for Sdb<'a> {
         let acc = self.account(addr);
         if let Some(acc) = self.note(acc) {
             let hash = layout::code_hash(&acc);
-            if acc.base().sequence != 0 || (hash != KECCAK_EMPTY && !hash.is_zero()) {
+            if acc.base().sequence != 0
+                || (hash != KECCAK_EMPTY && !hash.is_zero())
+            {
                 return Err(TransferError::CreateCollision);
             }
         }
@@ -622,12 +717,17 @@ impl<'a> JournalTr for Sdb<'a> {
         addr: Address,
         with_code: bool,
         skip: bool,
-    ) -> std::result::Result<AccountInfoLoad<'_>, JournalLoadError<StateError>> {
+    ) -> std::result::Result<AccountInfoLoad<'_>, JournalLoadError<StateError>>
+    {
         if skip && !self.is_warm(addr) {
             return Err(JournalLoadError::ColdLoadSkipped);
         }
         let is_cold = self.warm_address(addr);
         let (info, is_empty) = self.info(addr, with_code).map_err(fail)?;
-        Ok(AccountInfoLoad { account: Cow::Owned(info), is_cold, is_empty })
+        Ok(AccountInfoLoad {
+            account: Cow::Owned(info),
+            is_cold,
+            is_empty,
+        })
     }
 }

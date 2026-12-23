@@ -14,11 +14,16 @@ pub mod precompile;
 mod wasm;
 
 pub use ethereum_tx::*;
-pub use exec::{intrinsic_gas, transact, BlockConfig, Evm, Message, MessageError, Receipt, TxOutcome};
+pub use exec::{
+    intrinsic_gas, transact, BlockConfig, Evm, Message, MessageError, Receipt,
+    TxOutcome,
+};
 pub use funtoken::FunToken;
 pub use journal::{Sdb, EVM_MODULE, EVM_READONLY};
 pub use precompile::{Precompile, PrecompileCall, PrecompileOutput};
-pub use wasm::{Instantiate, WasmContracts, WasmError, WasmPrecompile, WasmState};
+pub use wasm::{
+    Instantiate, WasmContracts, WasmError, WasmPrecompile, WasmState,
+};
 
 #[cfg(test)]
 mod ethereum_tx_test;
