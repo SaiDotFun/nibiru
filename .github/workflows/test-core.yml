@@ -562,8 +562,7 @@ jobs:
   # Main compiles the static WasmVM libraries when their inputs changed, and saves
   # them for the jobs that link one. No job waits for this one. The daily run
   # always compiles again, also when no Go or VM file changed. The builder is new
-  # and empty: pull requests can write to the kept ones, and other jobs trust what
-  # this one saves.
+  # and empty, so a saved library never depends on an earlier build.
   save-wasmvm-library:
     needs: changes-nibiru-go
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || needs.changes-nibiru-go.outputs.nibiru-go == 'true')

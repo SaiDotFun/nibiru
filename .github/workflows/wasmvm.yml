@@ -396,10 +396,11 @@ jobs:
           exit 1
 
   # cranelift-notify (job): The comparison of the two compilers runs on no pull
-  # request, so a failed daily run opens or updates a tracking issue.
+  # request, so a failed daily run opens or updates a tracking issue. A job that
+  # reaches its time limit counts as cancelled, and failure() leaves that out.
   cranelift-notify:
     needs: [changes-wasmvm, cranelift-tests]
-    if: failure() && github.event_name == 'schedule'
+    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
