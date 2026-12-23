@@ -561,6 +561,10 @@ fn heights_outside_coverage_are_errors() {
         "tx.height>=10",
         "tx.height>500",
         "tx.height>9 AND transfer.to='ann'",
+        // An upper bound above the chain is the same as none.
+        "tx.height>9 AND tx.height<=13",
+        "tx.height>12 AND tx.height<=13",
+        "tx.height>12 AND tx.height<5000",
     ] {
         assert_eq!(txs(poll).unwrap(), 0, "{poll}");
     }
@@ -570,6 +574,7 @@ fn heights_outside_coverage_are_errors() {
     assert_eq!(missing(txs("tx.height>9 AND tx.height<=11")), (10, 11));
     // The chain can have grown since `latest` was read.
     assert_eq!(missing(txs("tx.height=13")), (13, 13));
+    assert_eq!(missing(txs("tx.height>9 AND tx.height<=12")), (10, 12));
     assert_eq!(blocks("block.height<3 AND block.height>5").unwrap(), 0);
     assert_eq!(txs("tx.height<1").unwrap(), 0);
 
@@ -598,6 +603,9 @@ fn heights_outside_coverage_are_errors() {
     };
     let result = unknown
         .tx_search("tx.height>8 AND tx.height<20", PageRequest::default());
+    assert_eq!(missing(result.map(|page| page.total)), (10, 19));
+    let result = unknown
+        .tx_search("tx.height>9 AND tx.height<20", PageRequest::default());
     assert_eq!(missing(result.map(|page| page.total)), (10, 19));
 
     let empty = MemStore::default();

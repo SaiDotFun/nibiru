@@ -136,6 +136,7 @@ impl TxFilter {
             Heights {
                 lower: min.unsigned_abs(),
                 upper,
+                exact: false,
             },
             groups,
         ))
