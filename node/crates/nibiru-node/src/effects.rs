@@ -146,6 +146,12 @@ fn pays_rewards(hook: &RawValue) -> bool {
     })
 }
 
+/// Go passes the text of each hook on: the order of its keys costs gas.
+fn hooks_message(hooks: &[&RawValue]) -> String {
+    let hooks: Vec<_> = hooks.iter().map(|hook| hook.get()).collect();
+    format!(r#"{{"hooks":{{"hooks":[{}]}}}}"#, hooks.join(","))
+}
+
 /// Passes the staking contract's hooks on: all of them to distribution, then
 /// the ones that slashing acts on.
 fn run_hooks(
@@ -168,13 +174,8 @@ fn run_hooks(
         let (_, events) = sudo_text(host, store, ctx, &contract, gas, msg)?;
         Ok::<_, wasm::Error>((encode_address(&contract), events))
     };
-    // shortcut: the recorded contracts take one hook in each call. Send
-    // `{"hooks":{"hooks":[..]}}` once a trace has contracts that know it.
-    for hook in hooks {
-        // Go passes the text on: the order of its keys costs gas.
-        let msg = format!(r#"{{"hook":{}}}"#, hook.get());
-        events.extend(distribution_events(call("x/distribution", &msg)?.1));
-    }
+    let msg = hooks_message(hooks);
+    events.extend(distribution_events(call("x/distribution", &msg)?.1));
     for hook in hooks {
         let hook: Value = serde_json::from_str(hook.get())
             .map_err(|e| sdk::INVALID_REQUEST.wrap(e.to_string()))?;
@@ -358,6 +359,16 @@ mod tests {
         assert_eq!(batches(&[pays, "move", pays, silent]), [1, 0, 2]);
         assert_eq!(batches(&["move", silent, "move"]), [0, 1, 0]);
         assert_eq!(batches(&["move", "after_validator_removed"]), [0, 1]);
+    }
+
+    #[test]
+    fn distribution_gets_the_text_of_all_hooks_in_one_message() {
+        let hooks = [r#"{"b":{"z":"1","a":"2"}}"#, r#"{"a":{}}"#]
+            .map(|text| serde_json::from_str::<&RawValue>(text).unwrap());
+        assert_eq!(
+            hooks_message(&hooks),
+            r#"{"hooks":{"hooks":[{"b":{"z":"1","a":"2"}},{"a":{}}]}}"#
+        );
     }
 
     fn state() -> MemStore {
