@@ -1,7 +1,9 @@
-use nibiru_std::cw::{Binary, Coin, CustomMsg, Timestamp, Uint128};
+use nibiru_std::cw::{
+    Binary, Coin, CustomMsg, Int64, Timestamp, Uint128,
+};
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
-use crate::decimal::LegacyDec;
+use nibiru_std::legacy_dec::LegacyDec;
 use crate::types::{
     AccAddr, CommissionRates, ConsAddr, Delegation, Description, Params, Pool,
     ValAddr, Validator,
@@ -12,8 +14,8 @@ pub struct InstantiateMsg {
     pub params: Params,
 }
 
-/// Transactions. The sender is the delegator, or the operator's own account
-/// for the two validator messages.
+/// The sender is the delegator, or the operator's own account for the two
+/// validator messages. Only the x/slashing contract can slash and unjail.
 #[cw_serde]
 pub enum ExecuteMsg {
     CreateValidator {
@@ -49,6 +51,20 @@ pub enum ExecuteMsg {
         amount: Coin,
         creation_height: i64,
     },
+    /// Returns the burned amount as a JSON `Uint128`, zero if the validator is
+    /// gone.
+    Slash {
+        consensus_address: Binary,
+        /// Can be negative near genesis.
+        infraction_height: Int64,
+        power: Int64,
+        fraction: LegacyDec,
+        /// Jail the validator after the slash.
+        jail: bool,
+    },
+    Unjail {
+        consensus_address: Binary,
+    },
 }
 
 #[cw_serde]
@@ -58,30 +74,12 @@ pub struct CompletionResponse {
 }
 
 /// Calls only the host can make. It checks the gov authority for
-/// `update_params`, and that slashing calls come from the slashing role.
+/// `update_params`.
 #[cw_serde]
 pub enum SudoMsg {
     UpdateParams(Params),
     /// Returns the protobuf `cosmos.staking.v1beta1.ValidatorUpdates`.
     EndBlock {},
-    /// Returns [`SlashResponse`].
-    Slash {
-        cons_addr: ConsAddr,
-        infraction_height: i64,
-        power: i64,
-        slash_factor: LegacyDec,
-    },
-    Jail {
-        cons_addr: ConsAddr,
-    },
-    Unjail {
-        cons_addr: ConsAddr,
-    },
-}
-
-#[cw_serde]
-pub struct SlashResponse {
-    pub burned: Uint128,
 }
 
 /// The host can also serve every existing gRPC query from the contract's
@@ -93,8 +91,20 @@ pub enum QueryMsg {
     Params {},
     #[returns(Option<Validator>)]
     Validator { operator: ValAddr },
-    #[returns(Option<Validator>)]
-    ValidatorByConsAddr { cons_addr: ConsAddr },
+    /// In request order.
+    #[returns(Vec<Option<Validator>>)]
+    ValidatorsByConsAddr { cons_addrs: Vec<ConsAddr> },
+    /// What x/slashing needs for every vote in a block, in request order.
+    #[returns(Vec<ConsensusStatus>)]
+    ConsensusStatus { addresses: Vec<Binary> },
+    #[returns(Option<UnjailInfo>)]
+    UnjailInfo { operator: AccAddr },
+    /// The stake a gov tally counts.
+    #[returns(TallyValidators)]
+    TallyValidators {},
+    /// Per delegator, in request order.
+    #[returns(TallyDelegations)]
+    TallyDelegations { delegators: Vec<AccAddr> },
     /// The validator set of the last block, in operator order.
     #[returns(Vec<Validator>)]
     LastValidators {},
@@ -110,6 +120,43 @@ pub enum QueryMsg {
         start_after: Option<ValAddr>,
         limit: Option<u32>,
     },
+}
+
+#[cw_serde]
+#[derive(Default)]
+pub struct ConsensusStatus {
+    pub found: bool,
+    pub jailed: bool,
+    pub unbonded: bool,
+}
+
+#[cw_serde]
+pub struct UnjailInfo {
+    pub consensus_address: Binary,
+    pub jailed: bool,
+    pub min_self_delegation: Uint128,
+    /// Tokens behind the operator's own delegation, truncated.
+    pub self_delegation: Option<Uint128>,
+}
+
+#[cw_serde]
+pub struct TallyValidators {
+    /// Tokens of every bonded validator, which is what the bonded pool holds.
+    pub bonded_tokens: Uint128,
+    /// Bonded validators in the power index, strongest first.
+    pub validators: Vec<TallyValidator>,
+}
+
+#[cw_serde]
+pub struct TallyValidator {
+    pub operator: ValAddr,
+    pub tokens: Uint128,
+    pub shares: LegacyDec,
+}
+
+#[cw_serde]
+pub struct TallyDelegations {
+    pub delegations: Vec<Vec<(ValAddr, LegacyDec)>>,
 }
 
 /// The one message a call emits. The host applies the effects in order, and an
