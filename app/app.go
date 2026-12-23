@@ -58,8 +58,6 @@ import (
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
-	feegrantmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
@@ -158,7 +156,6 @@ var (
 		params.AppModuleBasic{},
 		CrisisModule{},
 		slashing.AppModuleBasic{},
-		feegrantmodule.AppModuleBasic{},
 		upgrade.AppModuleBasic{},
 		evidence.AppModuleBasic{},
 		// ibc 'AppModuleBasic's
@@ -294,7 +291,6 @@ func NewNibiruApp(
 			crisistypes.StoreKey,
 			capabilitytypes.StoreKey,
 			paramstypes.StoreKey,
-			feegrant.StoreKey,
 			evidencetypes.StoreKey,
 			govtypes.StoreKey,
 			upgradetypes.StoreKey,
@@ -455,7 +451,6 @@ func NewNibiruApp(
 		HandlerOptions: authante.HandlerOptions{
 			AccountKeeper:          app.AccountKeeper,
 			BankKeeper:             app.BankKeeper,
-			FeegrantKeeper:         app.FeeGrantKeeper,
 			SignModeHandler:        app.txConfig.SignModeHandler(),
 			SigGasConsumer:         authante.DefaultSigVerificationGasConsumer,
 			ExtensionOptionChecker: func(*codectypes.Any) bool { return true },
