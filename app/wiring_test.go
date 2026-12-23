@@ -57,6 +57,16 @@ func TestWiringGolden(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(want), string(bz))
 
+	// RunMigrations always uses the default order; pin it as of c49425922 so
+	// a change to that order cannot pass by regenerating the golden.
+	require.Equal(t, []string{
+		"08-wasm", "authz", "bank", "capability", "consensus", "crisis",
+		"devgas", "distribution", "epochs", "evidence", "evm", "feegrant",
+		"genmsg", "genutil", "gov", "ibc", "inflation", "interchainaccounts",
+		"oracle", "params", "slashing", "staking", "sudo", "tokenfactory",
+		"transfer", "upgrade", "wasm", "auth",
+	}, got.OrderMigrations)
+
 	// The chain run is deterministic, so a second run gives the same hashes.
 	again := buildWiringReport(t)
 	require.Equal(t, got.AppHashes, again.AppHashes)
