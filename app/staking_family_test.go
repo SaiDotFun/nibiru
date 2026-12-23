@@ -1,7 +1,10 @@
 package app_test
 
 import (
+	"bytes"
+	"encoding/hex"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -9,6 +12,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
@@ -65,4 +69,31 @@ func TestAllEightUpgrade(t *testing.T) {
 		_, ok := nibiru.WasmKeeper.XContract(ctx, role)
 		require.True(t, ok, role)
 	}
+}
+
+// TestActivationMovesEvidence: a mainnet-shaped Equivocation in x/evidence
+// moves into x-slashing, the native record is removed, and both evidence
+// queries return it unchanged from the contract.
+func TestActivationMovesEvidence(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	ek := nibiru.M4EvidenceKeeper()
+	ev := &evidencetypes.Equivocation{
+		Height: 12_345_678, Time: time.Unix(1_700_000_000, 123).UTC(), Power: 4_200_000,
+		ConsensusAddress: sdk.ConsAddress(bytes.Repeat([]byte{7}, 20)).String(),
+	}
+	ek.SetEvidence(ctx, ev)
+	require.NoError(t, nibiru.ActivateStakingFamily(ctx))
+	require.Empty(t, ek.GetAllEvidence(ctx), "native evidence store emptied")
+
+	hash := hex.EncodeToString(ev.Hash())
+	one, err := ek.Evidence(ctx, &evidencetypes.QueryEvidenceRequest{Hash: hash})
+	require.NoError(t, err)
+	var got evidencetypes.Equivocation
+	require.NoError(t, got.Unmarshal(one.Evidence.Value))
+	require.Equal(t, *ev, got)
+
+	all, err := ek.AllEvidence(ctx, &evidencetypes.QueryAllEvidenceRequest{})
+	require.NoError(t, err)
+	require.Len(t, all.Evidence, 1)
+	require.Equal(t, one.Evidence.Value, all.Evidence[0].Value)
 }
