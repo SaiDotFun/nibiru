@@ -307,15 +307,15 @@ func TestOpcodes(t *testing.T) {
 }
 
 func TestRandomPrograms(t *testing.T) {
-	random(t, "random", 120, func(r *runner, rng *rand.Rand, count int) {
+	random(t, "random", 1, 120, func(r *runner, rng *rand.Rand, count int) {
 		randomPrograms(r, rng, count)
 	})
 }
 
 // seeded returns the generator, count and file of a random run: a small one to
 // check in, or with VECTOR_DIR and VECTOR_SEED a large one elsewhere.
-func seeded(name string, small int) (rng *rand.Rand, count int, path string, large bool) {
-	dir, seed := os.Getenv("VECTOR_DIR"), int64(1)
+func seeded(name string, seed int64, small int) (rng *rand.Rand, count int, path string, large bool) {
+	dir := os.Getenv("VECTOR_DIR")
 	if dir == "" {
 		return rand.New(rand.NewSource(seed)), small, "../testdata/" + name + ".json", false
 	}
@@ -323,8 +323,8 @@ func seeded(name string, small int) (rng *rand.Rand, count int, path string, lar
 	return rand.New(rand.NewSource(seed)), 1_500, fmt.Sprintf("%s/%s-%d.json", dir, name, seed), true
 }
 
-func random(t *testing.T, name string, small int, record func(*runner, *rand.Rand, int)) {
-	rng, count, path, large := seeded(name, small)
+func random(t *testing.T, name string, seed int64, small int, record func(*runner, *rand.Rand, int)) {
+	rng, count, path, large := seeded(name, seed, small)
 	r := newRunner(t)
 	record(r, rng, count)
 	if large {

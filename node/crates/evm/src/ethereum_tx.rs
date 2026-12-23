@@ -22,6 +22,8 @@ pub struct BlockProgress {
     pub tx_index: u64,
     pub log_count: u64,
     pub bloom: Bloom,
+    /// See [`crate::transact`].
+    pub last_error: Option<String>,
 }
 
 pub struct EthereumTx {
@@ -71,7 +73,7 @@ impl From<nibiru_node_types::Error> for EthereumTxError {
 
 /// Runs a transaction on top of `state` without changing it. On success the
 /// caller applies `writes`, and `progress` has moved past the transaction. On
-/// an error `progress` is unchanged.
+/// an error only `progress.last_error` may have changed, as it is not state.
 pub fn execute_ethereum_tx(
     state: &dyn KvRead,
     block: &BlockConfig<'_>,
@@ -86,7 +88,10 @@ pub fn execute_ethereum_tx(
     if evm.state().bank_address(msg.from)?.len() == 32 {
         return Err(EthereumTxError::AliasSender);
     }
-    let (receipt, logs, mut events) = evm.finish(&msg)?;
+    evm.last_error = progress.last_error.take();
+    let result = evm.finish(&msg);
+    progress.last_error = evm.last_error.take();
+    let (receipt, logs, mut events) = result?;
     let mut store = evm.into_store();
     let failed = !receipt.vm_error.is_empty();
 
@@ -138,8 +143,14 @@ pub fn execute_ethereum_tx(
         tx_index: progress.tx_index + 1,
         log_count: progress.log_count + logs.len() as u64,
         bloom,
+        last_error: progress.last_error.take(),
     };
-    let (gas_used, vm_error) = (receipt.gas_used, receipt.vm_error);
+    let gas_used = receipt.gas_used;
+    let mut vm_error = receipt.vm_error;
+    if let (true, Some(last)) = (failed, &progress.last_error) {
+        // The response has it, the events do not.
+        vm_error = format!("{vm_error}: {last}");
+    }
     let response = proto::MsgEthereumTxResponse {
         hash,
         logs,

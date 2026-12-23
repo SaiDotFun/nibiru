@@ -158,10 +158,11 @@ fn replay(text: &str) -> Vec<String> {
     let precompiles: [&dyn Precompile; 1] = [&FunToken];
     let block = config(&file.block, &precompiles, file.limit_abi);
     let mut failures = vec![];
+    let mut last_error = None;
     for tx in &file.txs {
         apply(batch(&tx.before), &mut state).unwrap();
         let msg = tx.message();
-        let out = transact(&state, &block, &msg).unwrap();
+        let out = transact(&state, &block, &msg, &mut last_error).unwrap();
         let mut wrong = vec![];
         let mut check = |what: &str, got: String, want: String| {
             if got != want {

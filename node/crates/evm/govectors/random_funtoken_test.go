@@ -19,7 +19,7 @@ import (
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 )
 
-func TestRandomFunToken(t *testing.T) { random(t, "random_funtoken", 80, randomFunToken) }
+func TestRandomFunToken(t *testing.T) { random(t, "random_funtoken", 21, 80, randomFunToken) }
 
 // randomFunToken lets generated contracts call the FunToken precompile. Every
 // account that can act there holds coins and tokens of each kind.

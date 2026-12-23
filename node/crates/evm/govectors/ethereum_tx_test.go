@@ -210,7 +210,7 @@ func TestEthereumTx(t *testing.T) {
 }
 
 func TestRandomEthereumTx(t *testing.T) {
-	rng, count, path, large := seeded("random_ethereum_tx", 60)
+	rng, count, path, large := seeded("random_ethereum_tx", 1, 60)
 	e := newEthRecorder(t)
 	g := randomPool(e.runner, rng)
 	e.begin()
@@ -218,7 +218,8 @@ func TestRandomEthereumTx(t *testing.T) {
 		in := g.message()
 		in.name = fmt.Sprintf("random %d", i)
 		price := big.NewInt(1_000_000_000_000 + rng.Int63n(2_000_000_000_000))
-		e.send(in, uint8(rng.Intn(3)), rng.Intn(6), price, big.NewInt(rng.Int63n(1_500_000_000_000)))
+		tip := big.NewInt(rng.Int63n(price.Int64()))
+		e.send(in, uint8(rng.Intn(3)), rng.Intn(6), price, tip)
 	}
 	e.end(path, large)
 }

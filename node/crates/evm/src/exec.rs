@@ -108,13 +108,20 @@ pub struct TxOutcome {
 }
 
 /// Runs one message on top of `state` without changing it.
+///
+/// `last_error` starts empty in every block. It holds the last message that a
+/// precompile could not start, and later failures in the block mention it.
 pub fn transact(
     state: &dyn KvRead,
     block: &BlockConfig<'_>,
     msg: &Message,
+    last_error: &mut Option<String>,
 ) -> std::result::Result<TxOutcome, MessageError> {
     let mut evm = Evm::new(state, block, msg)?;
-    let (receipt, logs, events) = evm.finish(msg)?;
+    evm.last_error = last_error.take();
+    let result = evm.finish(msg);
+    *last_error = evm.last_error.take();
+    let (receipt, logs, events) = result?;
     Ok(TxOutcome {
         receipt,
         logs,
@@ -154,6 +161,8 @@ pub struct Evm<'a> {
     /// Gas of the calls precompiles make. The caller does not pay for it, but
     /// together it may not exceed the transaction's limit.
     inner_gas: TxGas,
+    /// See [`transact`].
+    pub(crate) last_error: Option<String>,
     instructions: EthInstructions<EthInterpreter, Ctx<'a>>,
     custom: HashMap<Address, &'a dyn Precompile>,
     outer: Outer,
@@ -204,6 +213,7 @@ impl<'a> Evm<'a> {
             module_is_caller: false,
             limit_abi: block.limit_abi,
             inner_gas: TxGas::finite(msg.gas_limit),
+            last_error: None,
             instructions: EthInstructions::new_mainnet_with_spec(SPEC),
             custom: block
                 .precompiles
@@ -262,9 +272,12 @@ impl<'a> Evm<'a> {
         };
         let receipt = self.apply(&msg);
         self.module_is_caller = was;
-        let receipt = receipt?;
+        let mut receipt = receipt?;
         if self.inner_gas.consume(receipt.gas_used).is_err() {
             return Err(MessageError::InnerGas(self.inner_gas.used()));
+        }
+        if let (false, Some(last)) = (receipt.vm_error.is_empty(), &self.last_error) {
+            receipt.vm_error = format!("{}: {last}", receipt.vm_error);
         }
         Ok(receipt)
     }
@@ -275,12 +288,11 @@ impl<'a> Evm<'a> {
         msg: &Message,
     ) -> std::result::Result<Receipt, MessageError> {
         let cost = intrinsic_gas(msg);
-        let gas = msg.gas_limit.checked_sub(cost).ok_or(
-            MessageError::IntrinsicGas {
-                limit: msg.gas_limit,
-                cost,
-            },
-        )?;
+        let Some(gas) = msg.gas_limit.checked_sub(cost) else {
+            let e = MessageError::IntrinsicGas { limit: msg.gas_limit, cost };
+            self.last_error = Some(e.to_string());
+            return Err(e);
+        };
 
         self.warm(msg);
         let sdb = self.state();
