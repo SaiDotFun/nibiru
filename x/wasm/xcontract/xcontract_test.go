@@ -124,11 +124,13 @@ func TestFailureLeavesNoState(t *testing.T) {
 		edit func(*app.NibiruApp, *xcontract.Contract[xcontract.None])
 		err  string
 	}{
-		"record collides with instantiate state": {
+		"duplicate record": {
 			edit: func(chain *app.NibiruApp, c *xcontract.Contract[xcontract.None]) {
-				// Reflect stores its config under "config" at instantiation.
 				c.Records = func(_ sdk.Context, emit xcontract.Emit) error {
-					return emit([]byte("config"), []byte("{}"))
+					if err := emit([]byte("rome/a"), []byte("1")); err != nil {
+						return err
+					}
+					return emit([]byte("rome/a"), []byte("1"))
 				}
 			},
 			err: "duplicate key",
@@ -142,11 +144,11 @@ func TestFailureLeavesNoState(t *testing.T) {
 			},
 			err: "check x-rome-test records",
 		},
-		"field missing from contract": {
+		"instantiate fails after upload": {
 			edit: func(chain *app.NibiruApp, c *xcontract.Contract[xcontract.None]) {
 				c.Fields = []xcontract.Field{{Key: "inflation_account", Value: "nibi1"}}
 			},
-			err: "read x-rome-test inflation account",
+			err: "instantiate x-rome-test",
 		},
 		"invalid role": {
 			edit: func(chain *app.NibiruApp, c *xcontract.Contract[xcontract.None]) { c.Role = "x/Bad" },
@@ -182,6 +184,71 @@ func TestFailureLeavesNoState(t *testing.T) {
 			_, active := c.Addr(ctx)
 			require.False(t, active)
 			require.Zero(t, contractCount(chain, ctx, creator))
+			require.Equal(t, codes, codeCount(chain, ctx))
+			require.Equal(t, 2, legacyCount(chain, ctx))
+		})
+	}
+}
+
+func reflectContract(chain *app.NibiruApp, name string) xcontract.Contract[xcontract.None] {
+	return xcontract.Contract[xcontract.None]{
+		Wasm:    &chain.WasmKeeper,
+		Role:    "x/rome_" + name,
+		Label:   "x-rome-" + name,
+		Creator: authtypes.NewModuleAddress("x-rome-" + name),
+		Code:    wasmtestdata.ReflectContractWasm,
+		Store:   chain.GetKey(mint.StoreKey),
+	}
+}
+
+func TestActivateAll(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	seedLegacy(chain, ctx)
+	a, b, c := reflectContract(chain, "a"), reflectContract(chain, "b"), reflectContract(chain, "c")
+	a.Records, a.LegacyPrefixes = legacyRecords(chain), [][]byte{legacyPrefix}
+
+	require.NoError(t, xcontract.ActivateAll(ctx, a, b, c))
+	for _, contract := range []xcontract.Contract[xcontract.None]{a, b, c} {
+		addr, active := contract.Addr(ctx)
+		require.True(t, active, contract.Role)
+		require.True(t, chain.WasmKeeper.IsPinnedCode(ctx, chain.WasmKeeper.GetContractInfo(ctx, addr).CodeID))
+	}
+	addr, _ := a.Addr(ctx)
+	require.Equal(t, []byte("1"), chain.WasmKeeper.QueryRaw(ctx, addr, []byte("rome/a")))
+	require.Zero(t, legacyCount(chain, ctx))
+	require.NoError(t, xcontract.ActivateAll(ctx, a, b, c), "a second activation only validates")
+}
+
+func TestActivateAllThirdFails(t *testing.T) {
+	for name, edit := range map[string]func(*xcontract.Contract[xcontract.None]){
+		"instantiate": func(c *xcontract.Contract[xcontract.None]) {
+			c.Fields = []xcontract.Field{{Key: "unknown", Value: "x"}}
+		},
+		// The first two contracts are staged before the third fails its check.
+		"record check": func(c *xcontract.Contract[xcontract.None]) {
+			calls := 0
+			c.Records = func(_ sdk.Context, emit xcontract.Emit) error {
+				calls++
+				return emit([]byte("rome/n"), []byte(fmt.Sprint(calls)))
+			}
+		},
+		// Two contracts claiming one role pass their checks; registration fails.
+		"registration": func(c *xcontract.Contract[xcontract.None]) { c.Role = "x/rome_a" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+			seedLegacy(chain, ctx)
+			a, b, c := reflectContract(chain, "a"), reflectContract(chain, "b"), reflectContract(chain, "c")
+			a.Records, a.LegacyPrefixes = legacyRecords(chain), [][]byte{legacyPrefix}
+			edit(&c)
+			codes := codeCount(chain, ctx)
+
+			require.Error(t, xcontract.ActivateAll(ctx, a, b, c))
+			for _, contract := range []xcontract.Contract[xcontract.None]{a, b, c} {
+				_, active := contract.Addr(ctx)
+				require.False(t, active, contract.Role)
+				require.Zero(t, contractCount(chain, ctx, contract.Creator))
+			}
 			require.Equal(t, codes, codeCount(chain, ctx))
 			require.Equal(t, 2, legacyCount(chain, ctx))
 		})
