@@ -2,14 +2,16 @@
 """Join a flat localnet with a second node by state sync.
 
 Node A runs IAVL to height H, imports H, goes on with --flat-store and takes
-snapshots. Node B starts empty. It gets SIGKILL twice while it restores, once
-while it stages the records and once while it stores the Wasm codes, and must
-then sync from the start. Both nodes must return the same app hashes and the
-same bank, Wasm and EVM state, also after B is killed while it follows. A failed
-check is recorded and the run goes on; the exit code is nonzero if any failed.
+snapshots. Node B starts empty, gets SIGKILL at several points of its restore,
+and must then sync from the start. Both nodes must return the same app hashes
+and the same bank, Wasm and EVM state, also after B is killed while it follows.
+A failed check is recorded and the run goes on; the exit code is nonzero if any
+failed.
 
-A listens on 127.0.0.30 and B on 127.0.0.31, which needs Linux. The p2p port is
-not the default one, because localnet.sh listens there on every address.
+--records N adds N EVM storage records to genesis, for a snapshot of many chunks.
+1.6 million give about 11 chunks. The last restore is measured and printed.
+
+A listens on 127.0.0.30 and B on 127.0.0.31, which needs Linux.
 
   contrib/flat-shadow/localnet_statesync.py --nibid BIN --flat-import BIN --home NEW_DIR
 """
@@ -18,21 +20,18 @@ import base64
 import glob
 import json
 import os
+import random
 import re
 import shutil
 import signal
-import socket
+import threading
 import time
 
-import localnet
-from localnet import OTHER, REPO, WNIBI, Failed, Localnet, attempt, check, finish, run
-from localnet4 import CHAIN_ID, block_id, edit, imported, returned
+from localnet import (OTHER, P2P_PORT, REPO, WNIBI, Failed, Localnet, attempt, check, edit, equal,
+                      finish, run, setup)
+from localnet4 import CHAIN_ID, block_id, imported, returned
 
 A_HOST, B_HOST = "127.0.0.30", "127.0.0.31"
-P2P_PORT = 36656
-# The node dials its own gRPC server at 127.0.0.1, whatever its address is. On a
-# shared port, node B would answer EVM calls from A's state.
-GRPC_PORTS = {A_HOST: 19130, B_HOST: 19131}
 TRIES = 5  # per kill: a small state restores in milliseconds
 
 
@@ -45,22 +44,87 @@ def first_block(net):
     return int(net.rpc("status")["sync_info"]["earliest_block_height"])
 
 
-def wait_for(ready, what, limit=90):
+def wait_for(ready, what, limit=300):
     end = time.time() + limit
     while time.time() < end:
         value = ready()
         if value:
             return value
-        time.sleep(0.2)
+        time.sleep(0.02)
     raise Failed(f"no {what} within {limit} s")
 
 
-def wait_evm(net):
-    """JSON-RPC opens some seconds after the RPC server."""
-    def is_open():
-        with socket.socket() as s:
-            return s.connect_ex((net.host, 8545)) == 0
-    wait_for(is_open, f"JSON-RPC on {net.host}")
+def small_genesis(a):
+    return f"{a.home}-genesis.json"
+
+
+def fill(net, records):
+    """Add random storage records to the WNIBI contract in genesis."""
+    path, mark = f"{net.home}/config/genesis.json", "@RECORDS@"
+    shutil.copy(path, small_genesis(net))
+    if not records:
+        return
+    with open(path) as f:
+        genesis = json.load(f)
+    contract = next(c for c in genesis["app_state"]["evm"]["accounts"] if c["address"] == WNIBI)
+    contract["storage"] = contract.get("storage", []) + [mark]
+    before, after = json.dumps(genesis).split(f'"{mark}"')
+    rand = random.Random(1)
+    with open(path, "w") as f:
+        f.write(before)
+        for i in range(records):
+            data = rand.randbytes(64).hex()
+            f.write(f'{"," if i else ""}{{"key":"0x{data[:64]}","value":"0x{data[64:]}"}}')
+        f.write(after)
+
+
+def disk(path):
+    """Bytes on disk below path. A file with two names counts once."""
+    files = {}
+    for folder, _, names in os.walk(path):
+        for name in names:
+            try:
+                st = os.lstat(os.path.join(folder, name))
+            except FileNotFoundError:
+                continue
+            files[st.st_ino] = st.st_blocks * 512
+    return sum(files.values())
+
+
+def memory(pid, field):
+    with open(f"/proc/{pid}/status") as f:
+        return next(int(line.split()[1]) * 1024 for line in f if line.startswith(field))
+
+
+def measured(b, chunks, records):
+    """Start b and measure its restore, from accepting the snapshot to the end."""
+    before = disk(b.home)
+    b.start_flat()
+    wait_for(lambda: "Snapshot accepted, restoring" in b.output(), "accepted snapshot")
+    start, idle = time.time(), memory(b.node.pid, "VmRSS")
+    with open(f"/proc/{b.node.pid}/clear_refs", "w") as f:
+        f.write("5")  # Resets the peak, VmHWM.
+    peak, done = [before], threading.Event()
+
+    def watch():
+        while not done.wait(0.05):
+            peak.append(disk(b.home))
+    thread = threading.Thread(target=watch)
+    thread.start()
+    try:
+        wait_for(lambda: "Snapshot restored" in b.output(), "restored snapshot", 1200)
+        seconds, hwm = time.time() - start, memory(b.node.pid, "VmHWM")
+    finally:
+        done.set()
+        thread.join()
+    print("MEASURED", json.dumps({
+        "added_records": records, "chunks": chunks(), "seconds": round(seconds, 1),
+        "flat_db_mb": disk(f"{b.home}/data/flat.db") >> 20,
+        "saved_snapshot_mb": disk(f"{b.home}/data/snapshots") >> 20,
+        "disk_before_mb": before >> 20, "disk_peak_mb": max(peak) >> 20,
+        "memory_before_mb": idle >> 20, "memory_peak_mb": hwm >> 20,
+        "left_by_kills_mb": sum(disk(d) for d in glob.glob(f"{b.home}/data/tm-statesync*")) >> 20,
+    }), flush=True)
 
 
 def codes(net):
@@ -76,26 +140,6 @@ def replace(path, old, new):
         f.write(text.replace(old, new))
 
 
-def listen(net, settings):
-    """Move every listener of net to its own address, or to its own port."""
-    config, app = f"{net.home}/config/config.toml", f"{net.home}/config/app.toml"
-    edit(config, net.host, {"allow_duplicate_ip": "true", "addr_book_strict": "false", **settings})
-    edit(app, net.host, {})
-    replace(config, f'laddr = "tcp://{net.host}:26656"', f'laddr = "tcp://{net.host}:{P2P_PORT}"')
-    replace(app, f'address = "{net.host}:9090"', f'address = "127.0.0.1:{GRPC_PORTS[net.host]}"')
-
-
-def create(net, localnet_sh):
-    """Let localnet.sh write the home, with a binary that does not start it."""
-    binary = f"{net.home}-init"
-    with open(binary, "w") as f:
-        f.write(f'#!/bin/sh\n[ "$1" = start ] || exec "{net.nibid}" "$@"\n')
-    os.chmod(binary, 0o755)
-    env = ["env", f"NIBIRU_LOCALNET_HOME={net.home}", f"BINARY={binary}"]
-    run(*env, "bash", localnet_sh, timeout=120)
-    listen(net, {})
-
-
 def join(nodes, home, trusted):
     """Write an empty home that state syncs from node a and trusts one header."""
     a, b = nodes[0], Localnet(nodes[0].nibid, home, B_HOST)
@@ -103,27 +147,45 @@ def join(nodes, home, trusted):
     b.flags = ["--json-rpc.enable", "--log_level", "info"]
     # A validator key of its own: with A's key both nodes would sign.
     run(b.nibid, "init", "b", "--chain-id", CHAIN_ID, "--home", home)
-    shutil.copy(f"{a.home}/config/genesis.json", f"{home}/config")
+    # B never runs genesis, so it does not need the added records.
+    shutil.copy(small_genesis(a), f"{home}/config/genesis.json")
     peer = run(a.nibid, "tendermint", "show-node-id", "--home", a.home)
     rpc = f"http://{a.host}:26657"
-    listen(b, {
+    edit(f"{home}/config/config.toml", b.host, {
         "persistent_peers": f'"{peer}@{a.host}:{P2P_PORT}"',
+        "allow_duplicate_ip": "true",
+        "addr_book_strict": "false",
         "enable": "true",  # [statesync] has the only key of this name.
         "rpc_servers": f'"{rpc},{rpc}"',
         "trust_height": trusted,
         "trust_hash": f'"{block_id(a, trusted)}"',
         "discovery_time": '"5s"',
+        "temp_dir": f'"{home}/data"',  # so that chunks count as disk use
     })
+    edit(f"{home}/config/app.toml", b.host, {})
     return b
+
+
+def staged(b):
+    """The tables that a restore has written, before the database has them."""
+    return glob.glob(f"{b.home}/data/snapshots/restore/*.sst")
+
+
+def installing(b):
+    """The final write links the staged tables into the database, then commits them."""
+    try:
+        return any(os.stat(path).st_nlink > 1 for path in staged(b))
+    except FileNotFoundError:
+        return False
 
 
 def killed_in(b, halfway, total):
     """Start b and send SIGKILL once halfway. False if the restore was faster."""
     b.start_flat()
-    end = time.time() + 90
+    end = time.time() + 300
     while not halfway():
         if b.node.poll() is not None or time.time() > end:
-            raise Failed(f"b started no restore, see {b.log}")
+            raise Failed(f"b stopped or did not restore in 300 s, see {b.log}")
         if codes(b) == total:  # the last thing a restore writes
             break
         time.sleep(0.0002)
@@ -131,11 +193,20 @@ def killed_in(b, halfway, total):
     return halfway()
 
 
-def interrupted(nodes, out, trusted):
-    """A home whose restore was killed in both phases."""
+def interrupted(nodes, out, trusted, chunks):
+    """A home whose restore was killed in every phase."""
     a, b, homes = nodes[0], None, 0
+
+    def applied():
+        return b.output().count("Applied snapshot chunk to ABCI app")
+    many = [
+        ("is between two chunks", lambda: 3 <= applied() < chunks() and not installing(b)),
+        ("has staged a table and writes the next", lambda: len(staged(b)) > 1 and not installing(b)),
+    ]
     phases = [
+        *(many if chunks() > 3 else []),
         ("stages the records", lambda: os.path.isdir(f"{b.home}/data/snapshots/restore")),
+        ("does the final write", lambda: installing(b)),
         # State is installed by now, and the marker for an unfinished one is set.
         ("stores the Wasm codes", lambda: 0 < codes(b) < codes(a)),
     ]
@@ -145,7 +216,8 @@ def interrupted(nodes, out, trusted):
                 homes += 1
                 b = join(nodes, f"{out}/b{homes}", trusted)
             if killed_in(b, halfway, codes(a)):
-                check(True, f"b is killed while it {what}, {codes(b)} of {codes(a)} codes stored")
+                check(True, f"b is killed while it {what}: {applied()} of {chunks()} chunks applied, "
+                      f"{len(staged(b))} tables staged, {codes(b)} of {codes(a)} codes stored")
                 break
             b = None
         else:
@@ -153,7 +225,7 @@ def interrupted(nodes, out, trusted):
     return b or join(nodes, f"{out}/b{homes + 1}", trusted)
 
 
-def milestone(nodes, flat_import, out):
+def milestone(nodes, flat_import, out, records):
     a = nodes[0]
     localnet_sh = f"{REPO}/x/cli/localnet.sh"
     with open(localnet_sh) as f:
@@ -162,10 +234,10 @@ def milestone(nodes, flat_import, out):
     eth_addr = run("cast", "wallet", "address", "--private-key", key)
 
     print("== IAVL")
-    create(a, localnet_sh)
-    a.start_node()
-    a.wait(2)
-    wait_evm(a)
+    setup(a, localnet_sh)
+    fill(a, records)
+    a.start_node(env={"GOGC": "50"} if records else None)  # Genesis needs the most memory.
+    a.wait(2, limit=900)
     addr = run(a.nibid, "keys", "show", "validator", "-a", "--home", a.home)
 
     def change():
@@ -195,9 +267,9 @@ def milestone(nodes, flat_import, out):
         check(not wrong, f"same app hash returned for heights {first} to {height}"
               + (f", except {wrong}" if wrong else ""))
         check(block_id(a, height + 1) == block_id(b, height + 1), f"same block {height + 1}")
-        wait_evm(b)
-        got = attempt(state, a, height), attempt(state, b, height)
-        check(got == (want, want), f"bank, Wasm and EVM state at {height}: {got}, expected {want}")
+        for net in (a, b):
+            equal(attempt(state, net, height), want, f"bank, Wasm and EVM state of {net.host} at {height}")
+            attempt(net.own_evm)
 
     for name in ("hello_world_counter", "counter"):  # Two, so that a kill can fall between them.
         a.tx("wasm", "store", f"{REPO}/evm/precompile/test/{name}.wasm")
@@ -217,29 +289,36 @@ def milestone(nodes, flat_import, out):
     H, iavl_hash, _ = imported(flat_import, a)
 
     print(f"== Flat, H = {H}")
-    # Keep every snapshot, so that none goes away while B fetches it.
-    a.flags = ["--state-sync.snapshot-interval", "5", "--state-sync.snapshot-keep-recent", "0"]
+    # Keep every snapshot, so that none goes away while B fetches it. A large one
+    # takes many blocks to write, and A should not write while B is measured.
+    interval = 40 if records else 5
+    a.flags = ["--state-sync.snapshot-interval", str(interval),
+               "--state-sync.snapshot-keep-recent", "0", "--log_level", "info"]
     a.start_flat()
-    a.wait(H + 2)
+    a.wait(H + 2, limit=300)
     check(a.app_hash(H + 1) == iavl_hash, "header H+1 carries the IAVL hash of H")
-    wait_evm(a)
     changed = change()
 
     # The light client also needs the two headers after a snapshot.
-    a.wait(changed + 5 + 3)
+    a.wait(changed + interval + 3, limit=300)
+    wait_for(lambda: a.output().count("completed state snapshot") == len(snapshots(a)),
+             "completed snapshot")
     taken = snapshots(a)
     check(taken and H < taken[0] and changed <= taken[-1], f"snapshots only above H: {taken}")
 
+    def chunks():
+        return len(glob.glob(f"{a.home}/data/snapshots/{taken[-1]}/4/*"))
+    check(chunks() >= (10 if records else 1), f"snapshot {taken[-1]} has {chunks()} chunks")
+
     print("== Join")
-    b = interrupted(nodes, out, H + 1)
-    b.start_flat()
+    b = interrupted(nodes, out, H + 1, chunks)
+    measured(b, chunks, records)
     b.wait(H + 2)
     first = first_block(b)
     S = first - 1
     check(S in snapshots(a), f"b's first block is {first}, right after a snapshot of a")
     check(codes(b) == codes(a), f"b has all {codes(a)} Wasm codes")
-    with open(b.log) as f:
-        check("discarded an unfinished snapshot restore" in f.read(), "b discarded the half-restored state")
+    check("discarded an unfinished snapshot restore" in b.output(), "b discarded the half-restored state")
     agree(b, S + 1, max(S + 1, a.height()), after(2))
     agree(b, S + 1, change(), after(3))
 
@@ -259,13 +338,13 @@ def main():
     ap.add_argument("--nibid", required=True)
     ap.add_argument("--flat-import", required=True)
     ap.add_argument("--home", required=True, help="new directory for the nodes")
+    ap.add_argument("--records", type=int, default=0, help="EVM storage records to add")
     args = ap.parse_args()
-    localnet.PORTS = [P2P_PORT if port == 26656 else port for port in localnet.PORTS]
     out = os.path.abspath(args.home)
     os.makedirs(out)
     nodes = [Localnet(os.path.abspath(args.nibid), f"{out}/a", A_HOST)]
     try:
-        attempt(milestone, nodes, os.path.abspath(args.flat_import), out)
+        attempt(milestone, nodes, os.path.abspath(args.flat_import), out, args.records)
     finally:
         for net in nodes:
             if net.node is not None and net.node.poll() is None:
