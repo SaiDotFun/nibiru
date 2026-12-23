@@ -73,6 +73,12 @@ func stakingHistory(t *testing.T, nibiru *app.NibiruApp) sdk.Context {
 			}
 		}
 	}
+	// Fresh rewards on every validator, so delegators have rewards to compare.
+	for i, v := range nibiru.StakingKeeper.GetAllValidators(ctx) {
+		reward := sdk.NewCoins(sdk.NewInt64Coin(sp.BondDenom, int64(7_000_003+i)))
+		require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx, "distribution", reward))
+		nibiru.DistrKeeper.AllocateTokensToValidator(ctx, v, sdk.NewDecCoinsFromCoins(reward...))
+	}
 	return ctx
 }
 
@@ -95,6 +101,8 @@ func recordValues(t *testing.T, ctx sdk.Context, records mapping.RecordsFunc, ke
 type familyCheck struct {
 	failures map[string]string
 	checked  map[string]int
+	logs     []string
+	nonzero  int // delegations with nonzero contract rewards
 }
 
 // expect records the first mismatch per contract and counts comparisons.
@@ -186,7 +194,8 @@ func TestStakingFamilyActivateAll(t *testing.T) {
 		compareDistribution(&check, nibiru, ctx, addr(distr))
 	}
 
-	results := map[string]any{"activate_all": fmt.Sprint(errAll), "failures": check.failures, "checked": check.checked}
+	results := map[string]any{"activate_all": fmt.Sprint(errAll), "failures": check.failures, "checked": check.checked,
+		"values": check.logs, "nonzero_delegation_rewards": check.nonzero}
 	if path := os.Getenv("M2_RESULTS"); path != "" {
 		bz, err := json.MarshalIndent(results, "", "  ")
 		require.NoError(t, err)
@@ -195,6 +204,17 @@ func TestStakingFamilyActivateAll(t *testing.T) {
 	t.Logf("results: %+v", results)
 	require.NoError(t, errAll)
 	require.Empty(t, check.failures)
+	require.Positive(t, check.nonzero, "rewards must be nonzero for the comparison to mean anything")
+
+	// Negative control: a Go value changed after activation must be caught.
+	vals := nibiru.StakingKeeper.GetAllValidators(ctx)
+	v := vals[len(vals)-1]
+	v.Tokens = v.Tokens.AddRaw(1)
+	nibiru.StakingKeeper.SetValidator(ctx, v)
+	control := familyCheck{failures: map[string]string{}, checked: map[string]int{}}
+	stakingAddr, _ := staking.Addr(ctx)
+	compareStaking(t, &control, nibiru, ctx, stakingAddr)
+	require.Contains(t, control.failures["x-staking"], "tokens")
 }
 
 func compareStaking(t *testing.T, f *familyCheck, nibiru *app.NibiruApp, ctx sdk.Context, addr sdk.AccAddress) {
@@ -266,6 +286,7 @@ func compareSlashing(f *familyCheck, nibiru *app.NibiruApp, ctx sdk.Context, add
 		if !f.query(nibiru, ctx, c, addr, fmt.Sprintf(`{"signing_info":{"address":%q}}`, cons.String()), &got) {
 			return false
 		}
+		f.logs = append(f.logs, fmt.Sprintf("slashing %s: contract %+v, Go missed %d offset %d", cons, got.Info, want.MissedBlocksCounter, want.IndexOffset))
 		f.expect(c, got.Info.MissedBlocksCounter == fmt.Sprint(want.MissedBlocksCounter),
 			"%s missed counter %s, Go %d", cons, got.Info.MissedBlocksCounter, want.MissedBlocksCounter)
 		f.expect(c, got.Info.IndexOffset == fmt.Sprint(want.IndexOffset), "%s index offset %s, Go %d", cons, got.Info.IndexOffset, want.IndexOffset)
@@ -299,6 +320,7 @@ func compareDistribution(f *familyCheck, nibiru *app.NibiruApp, ctx sdk.Context,
 		out := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, op).Rewards
 		com := nibiru.DistrKeeper.GetValidatorAccumulatedCommission(ctx, op).Commission
 		cur := nibiru.DistrKeeper.GetValidatorCurrentRewards(ctx, op)
+		f.logs = append(f.logs, fmt.Sprintf("distribution %s: outstanding %s commission %s current %s period %d", op, got.Outstanding, got.Commission, got.Current, got.Period))
 		f.expect(c, same(got.Outstanding, out), "%s outstanding %s, Go %s", op, got.Outstanding, out)
 		f.expect(c, same(got.Commission, com), "%s commission %s, Go %s", op, got.Commission, com)
 		f.expect(c, same(got.Current, cur.Rewards) && got.Period == cur.Period, "%s current %s period %d, Go %s period %d", op, got.Current, got.Period, cur.Rewards, cur.Period)
@@ -318,6 +340,9 @@ func compareDistribution(f *familyCheck, nibiru *app.NibiruApp, ctx sdk.Context,
 		cache, _ := ctx.CacheContext()
 		endingPeriod := nibiru.DistrKeeper.IncrementValidatorPeriod(cache, val)
 		want := nibiru.DistrKeeper.CalculateDelegationRewards(cache, val, d, endingPeriod)
+		if !got.IsZero() {
+			f.nonzero++
+		}
 		f.expect(c, same(got, want), "delegation rewards %s/%s %s, Go %s", d.DelegatorAddress, d.ValidatorAddress, got, want)
 	}
 }

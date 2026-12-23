@@ -281,6 +281,10 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		BankKeeper:       app.BankKeeper,
 		Unpacker:         app.appCodec,
 		PortSource:       app.ibcTransferKeeper,
+		XKeeper:          &app.WasmKeeper,
+		XBank:            app.BankKeeper,
+		XAccounts:        app.AccountKeeper,
+		XQueries:         map[string]wasmkeeper.CustomQuerier{"x/mint": app.InflationKeeper.HostQuery},
 	}
 	app.WasmMsgHandlerArgs = wmha
 	app.WasmKeeper = wasmkeeper.NewKeeper(
