@@ -135,6 +135,22 @@ func (b *AuxTxBuilder) SetSignature(sig []byte) {
 	b.auxSignerData.Sig = sig
 }
 
+// SetExtensionOptions sets the aux signer's extension options.
+func (b *AuxTxBuilder) SetExtensionOptions(extOpts ...*codectypes.Any) {
+	b.checkEmptyFields()
+
+	b.body.ExtensionOptions = extOpts
+	b.auxSignerData.SignDoc.BodyBytes = nil
+}
+
+// SetSignature sets the aux signer's signature.
+func (b *AuxTxBuilder) SetNonCriticalExtensionOptions(extOpts ...*codectypes.Any) {
+	b.checkEmptyFields()
+
+	b.body.NonCriticalExtensionOptions = extOpts
+	b.auxSignerData.SignDoc.BodyBytes = nil
+}
+
 // GetSignBytes returns the builder's sign bytes.
 func (b *AuxTxBuilder) GetSignBytes() ([]byte, error) {
 	auxTx := b.auxSignerData
