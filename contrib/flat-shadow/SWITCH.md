@@ -15,13 +15,16 @@ that the code in this repository does not prove.
 
 ## The Steps
 
-1. Choose `U` and start every validator with the flags below.
+1. Choose `U` and start every validator with the flags below. The node is down for
+   one restart.
 2. The node imports its state into `data/flat.db`, follows each block, and
    compares the copy with IAVL. It keeps running on IAVL.
 3. Run command `nibid flat-status` until it reports that the node is ready.
-4. The node stops after block `U-1` with exit code 75.
-5. The next start with the same flags finishes the switch and runs block `U` on
-   the flat store.
+4. The node stops after block `U-1` with exit code 75, and its supervisor starts it
+   again with the same flags.
+5. That start checks the copy, finishes the switch, and runs block `U` on the flat
+   store. The node is down for the check. It is down longer if the comparison was
+   not complete, and for a whole import if there is no usable copy.
 6. Keep `data/application.db` until you have read
    [When to Delete `application.db`](#when-to-delete-applicationdb).
 
@@ -185,10 +188,13 @@ Convert before you plan the switch, in one of two ways:
 - Stop the node and run command `nibid convert-db`.
 - Start it once with flag `--db-convert`. The node converts, then runs.
 
-Both convert all databases of the node, and the node is down meanwhile. The
-copies need about as much free disk space as the originals. The originals stay
-as `NAME.db.goleveldb-old`. The node removes them at a start that follows a clean
-stop, once it has committed a block on Pebble. RocksDB cannot be converted.
+Both convert all databases of the node, and the node is down meanwhile. The largest
+database decides how long that takes. In one measurement on a busy machine, 3.1 GiB
+took 51 s. The copies need about as much free disk space as the originals.
+
+The originals stay as `NAME.db.goleveldb-old`. The node removes them at a start that
+follows a clean stop, once it has committed a block on Pebble. RocksDB cannot be
+converted.
 
 ## Pruning and Old Heights
 
