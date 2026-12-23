@@ -48,12 +48,11 @@ node, and only for the returned page.
 - A numeric or time comparison works on event types with a slash, such as
   `wasm-sai/perp/trade.leverage > 5`. Go returns no matches for these.
 - A search ends after `--search-seconds`, and waits as long for one of
-  `--max-searches` places.
-  Over the whole chain, this limit can stop `EXISTS`, `CONTAINS`, number and time
-  comparisons, `tx.height` on its own, several `=` conditions that each match many
-  transactions, and pages far into a long result. A height range, such as
-  `tx.height >= A AND tx.height <= B`, avoids it, because only those heights are
-  read.
+  `--max-searches` places. Over the whole chain, this limit can stop `EXISTS`,
+  `CONTAINS`, number and time comparisons, `tx.height` on its own, several `=`
+  conditions that each match many transactions, and pages far into a long result.
+  A height range, such as `tx.height >= A AND tx.height <= B`, avoids it, because
+  only those heights are read.
 - `eth_getLogs` returns an error for heights that are not indexed, also above the
   newest block. Go returns an empty list there. `eth_getBlockReceipts` is new.
 - `latest` in `eth_getLogs` is the last height of the Ethereum index, which can be
