@@ -45,12 +45,12 @@ func collect(out *[]record) func(string) mapping.Sink {
 // own keeper unexported.
 func slashing(nibiru *app.NibiruApp) slashingkeeper.Keeper {
 	return slashingkeeper.NewKeeper(nibiru.AppCodec(), nibiru.LegacyAmino(),
-		nibiru.GetKey("slashing"), nibiru.StakingKeeper,
+		nibiru.UnsafeFindStoreKey("slashing"), nibiru.StakingKeeper,
 		authtypes.NewModuleAddress("gov").String())
 }
 
 func stores(nibiru *app.NibiruApp, ctx sdk.Context) mapping.Stores {
-	kv := func(name string) storetypes.KVStore { return ctx.KVStore(nibiru.GetKey(name)) }
+	kv := func(name string) storetypes.KVStore { return ctx.KVStore(nibiru.UnsafeFindStoreKey(name)) }
 	return mapping.Stores{
 		Bank: kv("bank"), Staking: kv("staking"), Slashing: kv("slashing"),
 		Distribution: kv("distribution"), Gov: kv("gov"), TokenFactory: kv("tokenfactory"),
@@ -123,7 +123,7 @@ func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context
 	require.NoError(t, err)
 
 	// Tokenfactory denom, minted so it has a supply.
-	_, err = nibiru.TokenFactoryKeeper.CreateDenom(ctx, &tftypes.MsgCreateDenom{Sender: del.String(), Subdenom: "apple"})
+	_, err = nibiru.TokenFactoryKeeper.CreateDenom(ctx, &tftypes.MsgCreateDenom{Sender: mapping.GovModuleAddr.String(), Subdenom: "apple"})
 	require.NoError(t, err)
 
 	// A wei remainder on the delegator.
@@ -166,7 +166,7 @@ func TestMapAll(t *testing.T) {
 	}
 
 	// Bank, staking and gov records keep their Go keys and bytes.
-	bankStore := ctx.KVStore(nibiru.GetKey("bank"))
+	bankStore := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 	balKey := banktypes.CreatePrefixedAccountStoreKey(del, []byte("unibi"))
 	require.Equal(t, bankStore.Get(balKey), byKey["bank/"+string(balKey)])
 	weiKey := append([]byte{15}, append([]byte(del.String()), 0)...)
@@ -176,7 +176,7 @@ func TestMapAll(t *testing.T) {
 	get("bank", mapping.ItemKey("policy"), &policy)
 	require.Equal(t, mapping.GovModuleAddr.String(), policy.Authority)
 
-	stakingStore := ctx.KVStore(nibiru.GetKey("staking"))
+	stakingStore := ctx.KVStore(nibiru.UnsafeFindStoreKey("staking"))
 	vals := nibiru.StakingKeeper.GetAllValidators(ctx)
 	for _, v := range vals {
 		key := stakingtypes.GetValidatorKey(v.GetOperator())
@@ -219,8 +219,9 @@ func TestMapAll(t *testing.T) {
 	require.Equal(t, []byte(sdk.MustAccAddressFromBech32(testutilAddr(t, 2))), w)
 
 	var admin string
-	get("tokenfactory", mapping.MapKey("admins", []byte("tf/"+del.String()+"/apple")), &admin)
-	require.Equal(t, del.String(), admin)
+	gov := mapping.GovModuleAddr.String()
+	get("tokenfactory", mapping.MapKey("admins", []byte("tf/"+gov+"/apple")), &admin)
+	require.Equal(t, gov, admin)
 }
 
 func testutilAddr(t *testing.T, i int) string {
@@ -253,13 +254,13 @@ func TestMapAllRejects(t *testing.T) {
 		want   string
 	}{
 		{"unknown bank key", func(ctx sdk.Context) {
-			ctx.KVStore(nibiru.GetKey("bank")).Set([]byte{0x7f, 1}, []byte{1})
+			ctx.KVStore(nibiru.UnsafeFindStoreKey("bank")).Set([]byte{0x7f, 1}, []byte{1})
 		}, "bank: unknown key 7f01"},
 		{"unknown staking key", func(ctx sdk.Context) {
-			ctx.KVStore(nibiru.GetKey("staking")).Set([]byte{0x99}, []byte{1})
+			ctx.KVStore(nibiru.UnsafeFindStoreKey("staking")).Set([]byte{0x99}, []byte{1})
 		}, "staking: unknown key 99"},
 		{"supply differs from balances", func(ctx sdk.Context) {
-			store := ctx.KVStore(nibiru.GetKey("bank"))
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			bz, err := sdkmath.NewInt(5).Marshal()
 			require.NoError(t, err)
 			store.Set(append(append([]byte{}, banktypes.SupplyKey...), "unibi"...), bz)
@@ -290,7 +291,7 @@ func TestMapAllRejects(t *testing.T) {
 			}
 		}, "missed slots, counter says"},
 		{"historical reference count off", func(ctx sdk.Context) {
-			store := ctx.KVStore(nibiru.GetKey("distribution"))
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("distribution"))
 			it := storetypes.KVStorePrefixIterator(store, []byte{0x05})
 			key, val := append([]byte{}, it.Key()...), it.Value()
 			it.Close()
@@ -302,7 +303,7 @@ func TestMapAllRejects(t *testing.T) {
 			store.Set(key, bz)
 		}, "reference count"},
 		{"wei remainder too large", func(ctx sdk.Context) {
-			store := ctx.KVStore(nibiru.GetKey("bank"))
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			key := append([]byte{15}, append([]byte(del.String()), 0)...)
 			bz := make([]byte, len(store.Get(key)))
 			bz[len(bz)-6] = 0xff // well above 10^12

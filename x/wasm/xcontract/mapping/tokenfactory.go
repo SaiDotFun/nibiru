@@ -41,13 +41,16 @@ func MapTokenFactory(store, bank storetypes.KVStore, out Sink) (TFTotals, error)
 
 func ns(n collections.Namespace) []byte { return n.Prefix() }
 
+// itemKey is where an x/collections Item lives: its namespace, then u64 0.
+func itemKey(n collections.Namespace) []byte { return append(n.Prefix(), make([]byte, 8)...) }
+
 func (m *tfMapper) prefixes() []Prefix {
 	return []Prefix{
 		{Key: ns(tftypes.KeyPrefixDenom), Name: "denom|0x00", Action: Check,
 			Meaning: "creator and subdenom of each denom (TFDenom); the denom text holds both", handle: m.denom},
 		{Key: ns(tftypes.KeyPrefixCreator), Name: "creator|0x00", Action: Check,
 			Meaning: "set of creators; each must own a denom", handle: m.creator},
-		{Key: ns(tftypes.KeyPrefixModuleParams), Exact: true, Action: Move, Target: "params",
+		{Key: itemKey(tftypes.KeyPrefixModuleParams), Exact: true, Action: Move, Target: "params",
 			Meaning: "tokenfactory ModuleParams", handle: m.params},
 		{Key: ns(tftypes.KeyPrefixDenomAdmin), Name: "denom|0x00", Action: Move, Target: "admins",
 			Meaning: "admin of each denom (DenomAuthorityMetadata)", handle: m.admin},
