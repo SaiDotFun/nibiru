@@ -161,6 +161,8 @@ func TestSwitchWithAnImportOfTheLastBlock(t *testing.T) {
 			flat, err := choose(n.dir, switchAt)
 			require.NoError(t, err)
 			require.True(t, flat)
+			// "comparing" comes between them if the node stopped before it was done.
+			steps = slices.DeleteFunc(steps, func(step string) bool { return step == "comparing" })
 			require.Equal(t, []string{"finishing", "finished"}, steps)
 			require.Equal(t, want, n.runFlat())
 		})

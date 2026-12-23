@@ -229,6 +229,9 @@ func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
 	if recorded, err := flatswitch.Recorded(raw); err != nil || recorded != 0 {
 		return err // a finished switch
 	}
+	if err := s.refuseDiffers(); err != nil {
+		return err
+	}
 	// A copy that followed the node reports a flat hash for its last height,
 	// where the next header carries the IAVL hash.
 	res, err := live.Completed(db)
