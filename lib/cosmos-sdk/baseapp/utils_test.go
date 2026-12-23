@@ -14,47 +14,29 @@ import (
 	"testing"
 	"unsafe"
 
-	runtimev1alpha1 "cosmossdk.io/api/cosmos/app/runtime/v1alpha1"
-	appv1alpha1 "cosmossdk.io/api/cosmos/app/v1alpha1"
-	authmodulev1 "cosmossdk.io/api/cosmos/auth/module/v1"
-	bankmodulev1 "cosmossdk.io/api/cosmos/bank/module/v1"
-	consensusmodulev1 "cosmossdk.io/api/cosmos/consensus/module/v1"
-	paramsmodulev1 "cosmossdk.io/api/cosmos/params/module/v1"
-	stakingmodulev1 "cosmossdk.io/api/cosmos/staking/module/v1"
-	txconfigv1 "cosmossdk.io/api/cosmos/tx/config/v1"
-	"cosmossdk.io/core/appconfig"
-	"cosmossdk.io/depinject"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
+
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	baseapptestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/mock"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/mempool"
 	signingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config"
-	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
-	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
-	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
-	"github.com/NibiruChain/nibiru/v2/x/mint"
 )
 
 var (
@@ -69,123 +51,17 @@ func defaultLogger() log.Logger {
 	return log.NewNopLogger()
 }
 
-// GenesisStateWithSingleValidator initializes GenesisState with a single validator and genesis accounts
-// that also act as delegators.
-func GenesisStateWithSingleValidator(t *testing.T, codec codec.Codec, builder *runtime.AppBuilder) map[string]json.RawMessage {
+// newMinimalApp returns a BaseApp with a sender-nonce mempool and an interface
+// registry holding the standard types, as tests of routing need nothing more.
+func newMinimalApp(t *testing.T) (*baseapp.BaseApp, moduletestutil.TestEncodingConfig) {
 	t.Helper()
-
-	privVal := mock.NewPV()
-	pubKey, err := privVal.GetPubKey()
-	require.NoError(t, err)
-
-	// create validator set with single validator
-	validator := cmttypes.NewValidator(pubKey, 1)
-	valSet := cmttypes.NewValidatorSet([]*cmttypes.Validator{validator})
-
-	// generate genesis account
-	senderPrivKey := secp256k1.GenPrivKey()
-	acc := authtypes.NewBaseAccount(senderPrivKey.PubKey().Address().Bytes(), senderPrivKey.PubKey(), 0, 0)
-	balances := []banktypes.Balance{
-		{
-			Address: acc.GetAddress().String(),
-			Coins:   sdk.NewCoins(sdk.NewCoin(sdk.DefaultBondDenom, sdk.NewInt(100000000000000))),
-		},
-	}
-
-	genesisState := builder.DefaultGenesis()
-	// sus
-	genesisState, err = simtestutil.GenesisStateWithValSet(codec, genesisState, valSet, []authtypes.GenesisAccount{acc}, balances...)
-	require.NoError(t, err)
-
-	return genesisState
-}
-
-func makeTestConfig() depinject.Config {
-	return appconfig.Compose(&appv1alpha1.Config{
-		Modules: []*appv1alpha1.ModuleConfig{
-			{
-				Name: "runtime",
-				Config: appconfig.WrapAny(&runtimev1alpha1.Module{
-					AppName: "BaseAppApp",
-					BeginBlockers: []string{
-						"staking",
-						"auth",
-						"bank",
-						"params",
-						"consensus",
-					},
-					EndBlockers: []string{
-						"staking",
-						"auth",
-						"bank",
-						"params",
-						"consensus",
-					},
-					OverrideStoreKeys: []*runtimev1alpha1.StoreKeyConfig{
-						{
-							ModuleName: "auth",
-							KvStoreKey: "acc",
-						},
-					},
-					InitGenesis: []string{
-						"auth",
-						"bank",
-						"staking",
-						"params",
-						"consensus",
-					},
-				}),
-			},
-			{
-				Name: "auth",
-				Config: appconfig.WrapAny(&authmodulev1.Module{
-					Bech32Prefix: "cosmos",
-					ModuleAccountPermissions: []*authmodulev1.ModuleAccountPermission{
-						{Account: authtypes.FeeCollectorName},
-						{Account: mint.ModuleName, Permissions: []string{authtypes.Minter}},
-						{Account: stakingtypes.BondedPoolName, Permissions: []string{authtypes.Burner, stakingtypes.ModuleName}},
-						{Account: stakingtypes.NotBondedPoolName, Permissions: []string{authtypes.Burner, stakingtypes.ModuleName}},
-					},
-				}),
-			},
-			{
-				Name:   "bank",
-				Config: appconfig.WrapAny(&bankmodulev1.Module{}),
-			},
-			{
-				Name:   "params",
-				Config: appconfig.WrapAny(&paramsmodulev1.Module{}),
-			},
-			{
-				Name:   "staking",
-				Config: appconfig.WrapAny(&stakingmodulev1.Module{}),
-			},
-			{
-				Name:   "consensus",
-				Config: appconfig.WrapAny(&consensusmodulev1.Module{}),
-			},
-			{
-				Name:   "tx",
-				Config: appconfig.WrapAny(&txconfigv1.Config{}),
-			},
-		},
-	})
-}
-
-func makeMinimalConfig() depinject.Config {
-	var mempoolOpt runtime.BaseAppOption = baseapp.SetMempool(mempool.NewSenderNonceMempool())
-	return depinject.Configs(
-		depinject.Supply(mempoolOpt),
-		appconfig.Compose(&appv1alpha1.Config{
-			Modules: []*appv1alpha1.ModuleConfig{
-				{
-					Name: "runtime",
-					Config: appconfig.WrapAny(&runtimev1alpha1.Module{
-						AppName: "BaseAppApp",
-					}),
-				},
-			},
-		}))
+	encCfg := moduletestutil.MakeTestEncodingConfig()
+	app := baseapp.NewBaseApp(
+		"BaseAppApp", log.NewNopLogger(), dbm.NewMemDB(), nil,
+		baseapp.SetMempool(mempool.NewSenderNonceMempool()),
+	)
+	app.SetInterfaceRegistry(encCfg.InterfaceRegistry)
+	return app, encCfg
 }
 
 type MsgKeyValueImpl struct{}

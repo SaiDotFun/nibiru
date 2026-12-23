@@ -7,15 +7,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
-	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	authclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/client"
-	authtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/testutil"
 )
 
 var (
@@ -25,16 +22,8 @@ var (
 
 func TestReadTxFromFile(t *testing.T) {
 	t.Parallel()
-	var (
-		txCfg             client.TxConfig
-		interfaceRegistry codectypes.InterfaceRegistry
-	)
-	err := depinject.Inject(
-		authtestutil.AppConfig,
-		&interfaceRegistry,
-		&txCfg,
-	)
-	require.NoError(t, err)
+	encCfg := moduletestutil.MakeTestEncodingConfig()
+	txCfg, interfaceRegistry := encCfg.TxConfig, encCfg.InterfaceRegistry
 
 	clientCtx := client.Context{}
 	clientCtx = clientCtx.WithInterfaceRegistry(interfaceRegistry)
@@ -67,12 +56,7 @@ func TestReadTxFromFile(t *testing.T) {
 
 func TestBatchScanner_Scan(t *testing.T) {
 	t.Parallel()
-	var txGen client.TxConfig
-	err := depinject.Inject(
-		authtestutil.AppConfig,
-		&txGen,
-	)
-	require.NoError(t, err)
+	txGen := moduletestutil.MakeTestEncodingConfig().TxConfig
 
 	clientCtx := client.Context{}
 	clientCtx = clientCtx.WithTxConfig(txGen)

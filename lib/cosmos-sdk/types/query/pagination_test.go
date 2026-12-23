@@ -10,25 +10,27 @@ import (
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/prefix"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
-	testutilsims "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/address"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/query"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
+	"github.com/NibiruChain/nibiru/v2/x/mint"
+	dbm "github.com/cometbft/cometbft-db"
 )
 
 const (
@@ -49,7 +51,7 @@ type paginationTestSuite struct {
 	accountKeeper authkeeper.AccountKeeper
 	cdc           codec.Codec
 	interfaceReg  codectypes.InterfaceRegistry
-	app           *runtime.App
+	bankKey       *storetypes.KVStoreKey
 }
 
 func TestPaginationTestSuite(t *testing.T) {
@@ -57,28 +59,23 @@ func TestPaginationTestSuite(t *testing.T) {
 }
 
 func (s *paginationTestSuite) SetupTest() {
-	var (
-		bankKeeper    bankkeeper.Keeper
-		accountKeeper authkeeper.AccountKeeper
-		reg           codectypes.InterfaceRegistry
-		cdc           codec.Codec
+	encCfg := moduletestutil.MakeTestEncodingConfig(auth.AppModuleBasic{}, bank.AppModuleBasic{})
+	authKey := storetypes.NewKVStoreKey(authtypes.StoreKey)
+	bankKey := storetypes.NewKVStoreKey(types.StoreKey)
+	cms := store.NewCommitMultiStore(dbm.NewMemDB())
+	cms.MountStoreWithDB(authKey, storetypes.StoreTypeIAVL, nil)
+	cms.MountStoreWithDB(bankKey, storetypes.StoreTypeIAVL, nil)
+	s.Require().NoError(cms.LoadLatestVersion())
+
+	authority := authtypes.NewModuleAddress("gov").String()
+	accountKeeper := authkeeper.NewAccountKeeper(
+		encCfg.Codec, authKey, authtypes.ProtoBaseAccount,
+		map[string][]string{mint.ModuleName: {authtypes.Minter}}, "cosmos", authority,
 	)
+	bankKeeper := bankkeeper.NewBaseKeeper(encCfg.Codec, bankKey, accountKeeper, nil, authority)
+	ctx := sdk.NewContext(cms, tmproto.Header{Height: 1}, false, log.NewNopLogger())
 
-	app, err := testutilsims.Setup(
-		configurator.NewAppConfig(
-			configurator.AuthModule(),
-			configurator.BankModule(),
-			configurator.ParamsModule(),
-			configurator.ConsensusModule(),
-			configurator.OmitInitGenesis(),
-		),
-		&bankKeeper, &accountKeeper, &reg, &cdc)
-
-	s.NoError(err)
-
-	ctx := app.NewContext(false, tmproto.Header{Height: 1})
-
-	s.ctx, s.bankKeeper, s.accountKeeper, s.cdc, s.app, s.interfaceReg = ctx, bankKeeper, accountKeeper, cdc, app, reg
+	s.ctx, s.bankKeeper, s.accountKeeper, s.cdc, s.bankKey, s.interfaceReg = ctx, bankKeeper, accountKeeper, encCfg.Codec, bankKey, encCfg.InterfaceRegistry
 }
 
 func (s *paginationTestSuite) TestParsePagination() {
@@ -351,7 +348,7 @@ func (s *paginationTestSuite) TestPaginate() {
 	pageReq := &query.PageRequest{Key: nil, Limit: 1, CountTotal: true}
 	request := types.NewQueryAllBalancesRequest(addr1, pageReq)
 	balResult := sdk.NewCoins()
-	authStore := s.ctx.KVStore(s.app.UnsafeFindStoreKey(types.StoreKey))
+	authStore := s.ctx.KVStore(s.bankKey)
 	balancesStore := prefix.NewStore(authStore, types.BalancesPrefix)
 	accountStore := prefix.NewStore(balancesStore, address.MustLengthPrefix(addr1))
 	pageRes, err := query.Paginate(accountStore, request.Pagination, func(key []byte, value []byte) error {
