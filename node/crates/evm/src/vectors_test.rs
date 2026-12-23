@@ -48,6 +48,9 @@ pub(crate) struct Tx {
     logs: Vec<Log>,
     pub events: Vec<Event>,
     pub diff: Records,
+    /// Run for its effect on later transactions, but not compared.
+    #[serde(default)]
+    uncompared: bool,
     /// What changed since the transaction before this one.
     #[serde(default)]
     pub before: Records,
@@ -221,7 +224,7 @@ fn replay(text: &str) -> Vec<String> {
                 check("state", "no such write".into(), line.clone());
             }
         }
-        if !wrong.is_empty() {
+        if !wrong.is_empty() && !tx.uncompared {
             failures.push(format!("{}:\n{}", tx.name, wrong.join("\n")));
         }
         // Follow Go's state, so that one difference is not reported twice.
