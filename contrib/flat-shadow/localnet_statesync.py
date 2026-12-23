@@ -30,6 +30,9 @@ from localnet4 import CHAIN_ID, block_id, edit, imported, returned
 
 A_HOST, B_HOST = "127.0.0.30", "127.0.0.31"
 P2P_PORT = 36656
+# The node dials its own gRPC server at 127.0.0.1, whatever its address is. On a
+# shared port, node B would answer EVM calls from A's state.
+GRPC_PORTS = {A_HOST: 19130, B_HOST: 19131}
 TRIES = 5  # per kill: a small state restores in milliseconds
 
 
@@ -65,18 +68,22 @@ def codes(net):
     return len(glob.glob(f"{net.home}/data/wasm/state/wasm/*"))
 
 
-def listen(net, settings):
-    """Move every listener of net to its own address."""
-    path = f"{net.home}/config/config.toml"
-    edit(path, net.host, {"allow_duplicate_ip": "true", "addr_book_strict": "false", **settings})
-    edit(f"{net.home}/config/app.toml", net.host, {})
+def replace(path, old, new):
     with open(path) as f:
         text = f.read()
-    default = f'laddr = "tcp://{net.host}:26656"'
-    if text.count(default) != 1:
-        raise Failed(f"no p2p listener in {path}")
+    if text.count(old) != 1:
+        raise Failed(f"{text.count(old)} lines have {old} in {path}")
     with open(path, "w") as f:
-        f.write(text.replace(default, f'laddr = "tcp://{net.host}:{P2P_PORT}"'))
+        f.write(text.replace(old, new))
+
+
+def listen(net, settings):
+    """Move every listener of net to its own address, or to its own port."""
+    config, app = f"{net.home}/config/config.toml", f"{net.home}/config/app.toml"
+    edit(config, net.host, {"allow_duplicate_ip": "true", "addr_book_strict": "false", **settings})
+    edit(app, net.host, {})
+    replace(config, f'laddr = "tcp://{net.host}:26656"', f'laddr = "tcp://{net.host}:{P2P_PORT}"')
+    replace(app, f'address = "{net.host}:9090"', f'address = "127.0.0.1:{GRPC_PORTS[net.host]}"')
 
 
 def create(net, localnet_sh):
