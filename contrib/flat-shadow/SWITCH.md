@@ -207,7 +207,8 @@ copy was unusable, and the node is replacing it before it switches.
 
 ## If a Node Missed the Switch
 
-**Unverified:** Nobody has tried these steps. They come from reading the code.
+**Unverified:** These steps passed one test on a small app. Nobody has tried them on a
+network.
 
 A node without `--flat-switch-height`, or with a height that is too late, runs block
 `U` on IAVL while the others run it on the flat store. It then has another app hash
