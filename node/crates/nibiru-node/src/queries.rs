@@ -272,6 +272,8 @@ struct Mint {
     params: MintParams,
     #[serde(deserialize_with = "from_text")]
     period: u64,
+    #[serde(deserialize_with = "from_text")]
+    skipped_epochs: u64,
 }
 
 #[derive(Deserialize)]
@@ -303,7 +305,7 @@ fn mint_contract(view: &dyn KvRead) -> Result<Option<Mint>> {
     from_json(&state.unwrap_or_default()).map(Some)
 }
 
-fn inflation_params(view: &dyn KvRead) -> Result<Vec<u8>> {
+pub(crate) fn inflation_params(view: &dyn KvRead) -> Result<Vec<u8>> {
     let params = match mint_contract(view)? {
         Some(Mint { params: p, .. }) => {
             let shares = p.inflation_distribution;
@@ -335,7 +337,15 @@ fn inflation_params(view: &dyn KvRead) -> Result<Vec<u8>> {
     Ok(inflation::QueryParamsResponse { params }.encode_to_vec())
 }
 
-fn inflation_period(view: &dyn KvRead) -> Result<Vec<u8>> {
+/// Only for a chain with the x-mint contract.
+pub(crate) fn inflation_skipped_epochs(view: &dyn KvRead) -> Result<Vec<u8>> {
+    let mint = mint_contract(view)?
+        .ok_or_else(|| Error::Node("x/mint is not a contract".into()))?;
+    let skipped_epochs = mint.skipped_epochs;
+    Ok(inflation::QuerySkippedEpochsResponse { skipped_epochs }.encode_to_vec())
+}
+
+pub(crate) fn inflation_period(view: &dyn KvRead) -> Result<Vec<u8>> {
     let period = match mint_contract(view)? {
         Some(mint) => mint.period,
         None => match native_item(view, "inflation", 0)? {
@@ -351,7 +361,7 @@ fn inflation_period(view: &dyn KvRead) -> Result<Vec<u8>> {
 }
 
 /// `-1.5` in JSON is `-1500000000000000000` in protobuf.
-fn proto_decimal(text: &str) -> Result<String> {
+pub(crate) fn proto_decimal(text: &str) -> Result<String> {
     let corrupt = || Error::Node(format!("corrupt decimal {text:?}"));
     let digits = text.strip_prefix('-').unwrap_or(text);
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));

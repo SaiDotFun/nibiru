@@ -10,8 +10,9 @@ use prost::Message;
 use crate::sudo;
 
 /// Answers a query that Go accepts from contracts. `None` is any other path.
-/// shortcut: Go accepts more paths, see `WasmAcceptedStargateQueries`. Add
-/// them with recorded answers.
+/// `contract_query_modules` has the paths of the modules in contracts.
+/// shortcut: Go also accepts the paths of `eth.evm.v1`. Add them with recorded
+/// answers.
 pub(crate) fn answer(
     store: &dyn KvRead,
     path: &str,
@@ -54,7 +55,7 @@ pub(crate) fn sudoers(
     json(SUDOERS, &answer.encode_to_vec())
 }
 
-fn json(path: &str, answer: &[u8]) -> wasm::Result<Vec<u8>> {
+pub(crate) fn json(path: &str, answer: &[u8]) -> wasm::Result<Vec<u8>> {
     let (service, name) = path[1..].split_once('/').unwrap_or_default();
     let method = POOL
         .get_service_by_name(service)

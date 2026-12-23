@@ -11,6 +11,8 @@ mod app;
 mod block;
 mod consensus;
 mod contract_query;
+mod contract_query_modules;
+mod contract_query_staking;
 mod custom_query;
 mod effects;
 mod error;
@@ -60,6 +62,9 @@ mod go_block_test;
 
 #[cfg(test)]
 mod messages_test;
+
+#[cfg(test)]
+mod contract_query_test;
 
 #[cfg(test)]
 mod queries_test;

@@ -2,14 +2,19 @@
 
 use nibiru_node_fees::sdk;
 use nibiru_node_types::KvRead;
+use nibiru_node_wasm_host as wasm;
 use nibiru_std::proto::cosmos::base::v1beta1::Coin;
 use nibiru_std::proto::cosmos::gov::v1::{
-    MsgSubmitProposal, Proposal, QueryProposalsResponse, TallyResult,
+    DepositParams, MsgSubmitProposal, Params, Proposal, QueryParamsRequest,
+    QueryParamsResponse, QueryProposalRequest, QueryProposalResponse,
+    QueryProposalsResponse, QueryVoteRequest, QueryVoteResponse, TallyParams,
+    TallyResult, Vote, VotingParams, WeightedVoteOption,
 };
 use prost::Message;
 use prost_types::Timestamp;
 use serde::{Deserialize, Deserializer};
 
+use crate::contract_query_modules::{nanos, parse, plain};
 use crate::queries::{
     address as parse_address, contract_store, from_json, from_proto, from_text,
     paginate, request, status, PageRequest,
@@ -189,4 +194,158 @@ fn proposal(
         summary: record.summary,
         proposer: record.proposer,
     })
+}
+
+/// The contract's names, at their protobuf numbers.
+const OPTIONS: [&str; 5] = ["", "yes", "abstain", "no", "no_with_veto"];
+
+#[derive(Deserialize)]
+struct VoteRecord {
+    options: Vec<OptionRecord>,
+    metadata: String,
+}
+
+#[derive(Deserialize)]
+struct OptionRecord {
+    option: String,
+    weight: String,
+}
+
+#[derive(Deserialize)]
+struct ParamsRecord {
+    min_deposit: Vec<CoinRecord>,
+    #[serde(deserialize_with = "from_text")]
+    max_deposit_period_nanos: i64,
+    #[serde(deserialize_with = "from_text")]
+    voting_period_nanos: i64,
+    quorum: String,
+    threshold: String,
+    veto_threshold: String,
+    min_initial_deposit_ratio: String,
+    burn_vote_quorum: bool,
+    burn_proposal_deposit_prevote: bool,
+    burn_vote_veto: bool,
+}
+
+/// Answers a contract's query for one record. `store` is where x-gov has its
+/// records.
+pub(crate) fn one(
+    view: &dyn KvRead,
+    store: &[u8],
+    method: &str,
+    data: &[u8],
+) -> wasm::Result<Vec<u8>> {
+    let undefined = |text: String| wasm::Error::undefined(text);
+    let no_id = || undefined("proposal id can not be 0".into());
+    Ok(match method {
+        "Proposal" => {
+            let QueryProposalRequest { proposal_id: id } =
+                request(data).map_err(plain)?;
+            if id == 0 {
+                return Err(no_id());
+            }
+            let map = map_prefix(store, "proposals", None);
+            let record = view.get(&[&map[..], &id.to_be_bytes()].concat())?;
+            let record = record.ok_or_else(|| {
+                undefined(format!("proposal {id} doesn't exist"))
+            })?;
+            let chunks = map_prefix(store, "messages", Some(&id.to_be_bytes()));
+            let found = from_json(&record)
+                .and_then(|r| proposal(r, messages(view, &chunks)?));
+            let proposal = Some(found.map_err(plain)?);
+            QueryProposalResponse { proposal }.encode_to_vec()
+        }
+        "Vote" => {
+            let QueryVoteRequest { proposal_id, voter } =
+                request(data).map_err(plain)?;
+            if proposal_id == 0 {
+                return Err(no_id());
+            }
+            parse(&voter, "nibi")?;
+            let map =
+                map_prefix(store, "votes", Some(&proposal_id.to_be_bytes()));
+            let record = view.get(&[&map, voter.as_bytes()].concat())?;
+            let record = record.ok_or_else(|| {
+                undefined(format!(
+                    "voter: {voter} not found for proposal: {proposal_id}"
+                ))
+            })?;
+            let record: VoteRecord = from_json(&record).map_err(plain)?;
+            let options = record.options.into_iter().map(|o| {
+                let option = OPTIONS
+                    .iter()
+                    .position(|name| *name == o.option && !name.is_empty())
+                    .ok_or_else(|| {
+                        let text = format!("unknown x-gov value {:?}", o.option);
+                        wasm::Error::Store(text)
+                    })?;
+                Ok(WeightedVoteOption {
+                    option: option as i32,
+                    weight: o.weight,
+                })
+            });
+            let vote = Some(Vote {
+                proposal_id,
+                voter,
+                options: options.collect::<wasm::Result<_>>()?,
+                metadata: record.metadata,
+            });
+            QueryVoteResponse { vote }.encode_to_vec()
+        }
+        _ => {
+            let QueryParamsRequest { params_type } =
+                request(data).map_err(plain)?;
+            let record = view.get(&[store, b"params"].concat())?;
+            let record: ParamsRecord =
+                from_json(&record.unwrap_or_default()).map_err(plain)?;
+            params(record, &params_type).ok_or_else(|| {
+                undefined(format!("{params_type} is not a valid parameter type"))
+            })?
+        }
+    })
+}
+
+/// All parameters, and one part of them again in a field of its own.
+#[allow(deprecated)]
+fn params(r: ParamsRecord, part: &str) -> Option<Vec<u8>> {
+    let coin = |c: CoinRecord| Coin {
+        denom: c.denom,
+        amount: c.amount,
+    };
+    let p = Params {
+        min_deposit: r.min_deposit.into_iter().map(coin).collect(),
+        max_deposit_period: Some(nanos(r.max_deposit_period_nanos)),
+        voting_period: Some(nanos(r.voting_period_nanos)),
+        quorum: r.quorum,
+        threshold: r.threshold,
+        veto_threshold: r.veto_threshold,
+        min_initial_deposit_ratio: r.min_initial_deposit_ratio,
+        burn_vote_quorum: r.burn_vote_quorum,
+        burn_proposal_deposit_prevote: r.burn_proposal_deposit_prevote,
+        burn_vote_veto: r.burn_vote_veto,
+    };
+    let mut response = QueryParamsResponse::default();
+    match part {
+        "deposit" => {
+            response.deposit_params = Some(DepositParams {
+                min_deposit: p.min_deposit.clone(),
+                max_deposit_period: p.max_deposit_period.clone(),
+            })
+        }
+        "voting" => {
+            response.voting_params = Some(VotingParams {
+                voting_period: p.voting_period.clone(),
+            })
+        }
+        "tallying" => {
+            response.tally_params = Some(TallyParams {
+                quorum: p.quorum.clone(),
+                threshold: p.threshold.clone(),
+                veto_threshold: p.veto_threshold.clone(),
+            })
+        }
+        _ => return None,
+    }
+    response.params = Some(p);
+    Some(response.encode_to_vec())
 }

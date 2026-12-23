@@ -72,7 +72,7 @@ fn position(p: &AbsoluteTxPosition) -> [u8; 16] {
 }
 
 /// The first key after every key that starts with `prefix`.
-pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
+pub fn prefix_end(prefix: &[u8]) -> Vec<u8> {
     let mut end = prefix.to_vec();
     while let Some(last) = end.pop() {
         if last != 0xFF {

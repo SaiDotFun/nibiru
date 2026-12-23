@@ -17,7 +17,7 @@ use crate::queries::{
 use crate::{Error, Result};
 
 const VALIDATOR: u8 = 0x21;
-const DELEGATION: u8 = 0x31;
+pub(crate) const DELEGATION: u8 = 0x31;
 const UNBONDING: u8 = 0x32;
 const UNBONDING_BY_VALIDATOR: u8 = 0x33;
 const REDELEGATION: u8 = 0x34;
@@ -77,14 +77,14 @@ pub(crate) fn answer(
 }
 
 /// The records of the module, in its contract or in its own store.
-struct Staking<'a> {
-    view: &'a dyn KvRead,
-    prefix: Vec<u8>,
+pub(crate) struct Staking<'a> {
+    pub view: &'a dyn KvRead,
+    pub prefix: Vec<u8>,
 }
 
 impl Staking<'_> {
     /// A key: its kind, then each address after its length.
-    fn key(&self, kind: u8, addresses: &[&[u8]]) -> Vec<u8> {
+    pub fn key(&self, kind: u8, addresses: &[&[u8]]) -> Vec<u8> {
         let mut key = [&self.prefix[..], &[kind]].concat();
         for address in addresses {
             // Addresses have at most 255 bytes.
@@ -94,16 +94,19 @@ impl Staking<'_> {
         key
     }
 
-    fn params(&self) -> Result<Params> {
+    pub fn params(&self) -> Result<Params> {
         let record = self.view.get(&self.key(PARAMS, &[]))?;
         from_proto(&record.unwrap_or_default())
     }
 
-    fn validator(&self, address: &[u8]) -> Result<Validator> {
-        match self.view.get(&self.key(VALIDATOR, &[address]))? {
-            Some(record) => from_proto(&record),
-            None => Err(status("Internal", "validator does not exist")),
-        }
+    pub fn find_validator(&self, address: &[u8]) -> Result<Option<Validator>> {
+        let record = self.view.get(&self.key(VALIDATOR, &[address]))?;
+        record.map(|record| from_proto(&record)).transpose()
+    }
+
+    pub fn validator(&self, address: &[u8]) -> Result<Validator> {
+        self.find_validator(address)?
+            .ok_or_else(|| status("Internal", "validator does not exist"))
     }
 
     fn validators(&self, request: ListRequest) -> Result<Vec<u8>> {
@@ -361,7 +364,7 @@ fn account(text: &str) -> Address {
     address(text, "nibi")
 }
 
-fn stored_validator(text: &str) -> Result<Vec<u8>> {
+pub(crate) fn stored_validator(text: &str) -> Result<Vec<u8>> {
     validator_address(text).map_err(corrupt)
 }
 
@@ -371,7 +374,7 @@ fn corrupt(what: impl Display) -> Error {
 
 /// `TokensFromShares(shares).TruncateInt()`. Go rounds the quotient to 18
 /// decimals, half to even, before it cuts them off.
-fn tokens(validator: &Validator, shares: &str) -> Result<String> {
+pub(crate) fn tokens(validator: &Validator, shares: &str) -> Result<String> {
     let number = |text: &str| Uint512::try_from(text).map_err(corrupt);
     let one = Uint512::from(ONE);
     let quotient = number(shares)?

@@ -473,22 +473,10 @@ fn contracts_get_the_answers_of_the_go_node() {
         state.set(&key, &value).unwrap();
     }
     let block = BlockCtx::default();
-    // Go answers these too. They are not ported yet.
-    let missing = [
-        "/cosmos.bank.v1beta1.Query/Params",
-        "/cosmos.auth.v1beta1.Query/Params",
-        "/cosmos.bank.v1beta1.Query/DenomMetadata",
-    ];
     let mut wrong = vec![];
     let queries = recorded().contract_queries;
     assert!(!queries.is_empty());
     for query in &queries {
-        if missing
-            .iter()
-            .any(|path| query.request.get().contains(path))
-        {
-            continue;
-        }
         let request = match serde_json::from_str(query.request.get()).unwrap() {
             Request::Bank(query) => ChainQuery::Bank(query),
             Request::Stargate { path, data } => ChainQuery::Stargate {

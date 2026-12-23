@@ -31,7 +31,7 @@ use crate::mint::{apply_mint_message, MINT};
 use crate::sudo::sudoers;
 use crate::tx::go_json;
 use crate::Result;
-use crate::{contract_query, custom_query};
+use crate::{contract_query, contract_query_modules, custom_query};
 
 /// The chain on which only root and `wasm_deployer` members may store code.
 const GUARDED_CHAIN: &str = "cataclysm-1";
@@ -48,11 +48,8 @@ impl Modules {
         config: wasm::Config,
         min_gas_prices: Vec<MinGasPrice>,
     ) -> Result<Self> {
-        let chain = Arc::new(NodeChain::default());
-        let wasm = Arc::new(WasmHost::new(config, chain.clone())?);
-        let _ = chain.host.set(Arc::downgrade(&wasm));
         Ok(Self {
-            wasm,
+            wasm: NodeChain::start(config)?.1,
             min_gas_prices,
             evm_mempool: Mutex::default(),
         })
@@ -161,6 +158,16 @@ pub(crate) struct NodeChain {
 }
 
 impl NodeChain {
+    /// The chain and the host of its contracts, which know each other.
+    pub fn start(
+        config: wasm::Config,
+    ) -> wasm::Result<(Arc<Self>, Arc<WasmHost>)> {
+        let chain = Arc::new(Self::default());
+        let wasm = Arc::new(WasmHost::new(config, chain.clone())?);
+        let _ = chain.host.set(Arc::downgrade(&wasm));
+        Ok((chain, wasm))
+    }
+
     fn wasm_host(&self) -> wasm::Result<Arc<WasmHost>> {
         self.host
             .get()
@@ -230,7 +237,7 @@ impl Chain for NodeChain {
 
     fn query(
         &self,
-        _: &Ctx,
+        ctx: &Ctx,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         query: &ChainQuery,
@@ -238,6 +245,17 @@ impl Chain for NodeChain {
         if matches!(query, ChainQuery::Stargate { path, .. } if path == contract_query::SUDOERS)
         {
             return contract_query::sudoers(store, gas);
+        }
+        let mut modules = contract_query_modules::Query {
+            host: &|| self.wasm_host(),
+            ctx,
+            store,
+            gas,
+        };
+        if let Some(answer) =
+            contract_query_modules::answer(&mut modules, query)?
+        {
+            return Ok(answer);
         }
         let store = GasKv::new(store, gas);
         let answer = match query {
