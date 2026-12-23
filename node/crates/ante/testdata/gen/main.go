@@ -662,6 +662,13 @@ func main() {
 	}})
 	extraInfo := func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.SignerInfos = append(a.SignerInfos, a.SignerInfos[0]) }
 	g.add(tc{name: "more keys than signers", mode: "recheck", signers: one(bob), edit: extraInfo})
+	// The payer of a recheck is read after the size gas and the minimum fee.
+	badPayer := func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Payer = "nibi1" }
+	g.add(tc{name: "recheck bad payer", mode: "recheck", signers: one(bob), edit: badPayer})
+	g.add(tc{name: "recheck bad payer, low fee", mode: "recheck", signers: one(bob), edit: badPayer, prices: sdk.DecCoins{sdk.NewDecCoinFromDec("unibi", sdk.NewDec(1))}})
+	g.add(tc{name: "recheck bad payer, low gas", mode: "recheck", signers: one(bob), edit: badPayer, gas: 3000})
+	g.add(tc{name: "bad payer", signers: one(bob), edit: badPayer})
+	g.add(tc{name: "bad granter", signers: one(bob), edit: func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Granter = "nibi1" }})
 	g.add(tc{name: "more keys than signers, first is wrong", mode: "recheck", signers: one(bob), msgs: []sdk.Msg{send(alice.addr(), 1)}, edit: extraInfo})
 	g.add(tc{name: "bad fee denom recheck", mode: "recheck", signers: one(alice), fee: sdk.Coins{sdk.Coin{Denom: "x", Amount: sdk.OneInt()}},
 		prices: sdk.NewDecCoins(sdk.NewInt64DecCoin("unibi", 1))})

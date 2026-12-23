@@ -210,7 +210,6 @@ fn run(
     }
     tx.messages.iter().try_for_each(guard_commission)?;
 
-    let signers = tx.signers()?;
     let params = auth_params(&kv)?;
     kv.consume(
         params
@@ -219,7 +218,7 @@ fn run(
     )?;
     if simulate {
         let signatures = tx.signatures()?;
-        for (i, signer) in signers.iter().enumerate() {
+        for (i, signer) in tx.signers()?.iter().enumerate() {
             let signed = signatures
                 .get(i)
                 .and_then(|s| s.data.as_ref())
@@ -254,7 +253,9 @@ fn run(
     }
 
     // Keys: an account learns its key from its first transaction.
-    // Go panics when it reaches a key or signature that has no signer.
+    // Go panics when it reaches a key or signature that has no signer. A
+    // recheck reads the signers' addresses only here, after the fee.
+    let signers = tx.signers()?;
     let signer_at = |i: usize| {
         signers
             .get(i)
