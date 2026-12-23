@@ -46,6 +46,24 @@ class Checks(unittest.TestCase):
         self.run_.options.searchbench = pathlib.Path("/nowhere/searchbench")
         self.run_.step("random comparison", self.run_.random_comparison)
         self.assertEqual(self.run_.failed, ["random comparison"])
+        # A program that succeeds without comparing anything.
+        self.run_.options.searchbench = pathlib.Path("/bin/true")
+        self.run_.options.node = self.run_.options.node_evm = "http://127.0.0.1:1"
+        with self.assertRaisesRegex(RuntimeError, "no request counts for tx, "):
+            self.run_.random_comparison()
+
+    def test_every_method_must_have_matches_and_no_difference(self):
+        def report(matched=30, different=0, names=run.METHODS):
+            # The format of requireMatches in search/bench/live.go.
+            line = "method %-26s %6d calls %6d with matches %6d errors %6d different %6d known"
+            rows = [line % (name, 700, matched, 3, different, 2) for name in names]
+            return "\n".join(["heights 1 to 9: 40 receipts", *rows]) + "\n"
+
+        summary = "4900 calls of 7 methods, 14 with a known difference"
+        self.assertEqual(run.read_counts(report()), summary)
+        for bad in (report(matched=0), report(different=1), report(names=run.METHODS[:-1]), ""):
+            with self.assertRaises(RuntimeError):
+                run.read_counts(bad)
 
     def test_waiting_ends(self):
         with self.assertRaises(TimeoutError):

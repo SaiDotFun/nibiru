@@ -29,6 +29,10 @@ import chain
 
 HERE = pathlib.Path(__file__).resolve().parent
 LISTEN = 28659
+METHODS = [
+    "tx", "tx_search", "block_search", "event_search",
+    "eth_getLogs", "eth_getTransactionReceipt", "eth_getBlockReceipts",
+]  # fmt: skip
 SLASH = "wasm-sai/perp/trade.leverage"
 
 
@@ -54,6 +58,22 @@ def find_pid(url: str) -> int:
     if not found:
         raise RuntimeError(f"no process of this user listens on port {port}")
     return int(found[1])
+
+
+def read_counts(report: str) -> str:
+    """Checks that `searchbench live` compared every method, and sums it up.
+
+    Its exit code alone would let a program that compares nothing pass.
+    """
+    row = r"^method (\S+) +(\d+) calls +(\d+) with matches +\d+ errors +(\d+) different +(\d+) known$"
+    rows = {name: [int(n) for n in found] for name, *found in re.findall(row, report, re.M)}
+    if missing := [name for name in METHODS if name not in rows]:
+        raise RuntimeError(f"no request counts for {', '.join(missing)}")
+    for name, (_, matched, different, _) in rows.items():
+        if different or (name in METHODS and not matched):
+            raise RuntimeError(f"{name}: {matched} replies with matches, {different} differ")
+    calls, _, _, known = map(sum, zip(*rows.values()))
+    return f"{calls} calls of {len(rows)} methods, {known} with a known difference"
 
 
 class Run:
@@ -123,10 +143,11 @@ class Run:
         program = self.options.searchbench
         if not program.is_file():
             raise RuntimeError(f"nothing was compared: {program} does not exist")
-        return self.tool(
+        self.tool(
             "compare", program, "live", "--node", self.options.node,
             "--node-evm", self.options.node_evm, "--rust", self.service_url,
         )  # fmt: skip
+        return read_counts((self.options.work / "compare.txt").read_text())
 
     def same_transactions(self, load: dict) -> str:
         """Every loaded transaction has the same answer from both servers."""
