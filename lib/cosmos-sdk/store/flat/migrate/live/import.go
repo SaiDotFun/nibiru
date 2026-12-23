@@ -323,12 +323,12 @@ func (im *importer) run(ctx context.Context, phase string, want byte, do func(co
 	return group.Wait()
 }
 
-// errMismatch means that copied records are not the source tree's.
 // ErrIncomplete means that the source lacks part of the height, usually because
 // a running node has pruned it. An import of that height cannot finish.
 var ErrIncomplete = errors.New("the source does not have the complete height; " +
 	"import a newer one into an empty database, from a checkpoint or snapshot if the node runs")
 
+// errMismatch means that copied records are not the source tree's.
 var errMismatch = fmt.Errorf("%w: records differ from the source tree", flat.ErrCorrupt)
 
 // copy writes a subtree's records by the quickest route. Redoing a partly
