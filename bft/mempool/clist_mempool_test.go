@@ -417,6 +417,45 @@ func TestTxsAvailable(t *testing.T) {
 	ensureNoFire(t, mp.TxsAvailable(), timeoutMS)
 }
 
+// An empty block means the app declined every waiting tx. Those txs must not
+// trigger another block, but a tx that arrived during that block must.
+func TestSkipStaleTxs(t *testing.T) {
+	mp, cleanup := newMempoolWithApp(proxy.NewLocalClientCreator(kvstore.NewInMemoryApplication()))
+	defer cleanup()
+	WithSkipStaleTxs()(mp)
+	mp.EnableTxsAvailable()
+	fired := func() bool {
+		select {
+		case <-mp.TxsAvailable():
+			return true
+		default:
+			return false
+		}
+	}
+	emptyBlock := func(height int64) {
+		require.NoError(t, mp.Update(height, nil, nil, nil, nil))
+	}
+
+	declined := addRandomTxs(t, mp, 1, UnknownPeerID)
+	require.True(t, fired())
+	emptyBlock(1) // the tx arrived in this round, so it gets one more block
+	require.True(t, fired())
+	emptyBlock(2)
+	require.False(t, fired())
+
+	// The proposer reaped before this tx arrived.
+	committed := addRandomTxs(t, mp, 1, UnknownPeerID)
+	require.True(t, fired())
+	emptyBlock(3)
+	require.True(t, fired())
+
+	// A block with txs changes state, so the declined tx is worth another try.
+	require.NoError(t, mp.Update(4, committed, abciResponses(1, abci.CodeTypeOK), nil, nil))
+	require.True(t, fired())
+	require.NoError(t, mp.Update(5, declined, abciResponses(1, abci.CodeTypeOK), nil, nil))
+	require.False(t, fired())
+}
+
 func TestSerialReap(t *testing.T) {
 	app := kvstore.NewInMemoryApplication()
 	cc := proxy.NewLocalClientCreator(app)

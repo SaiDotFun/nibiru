@@ -36,6 +36,16 @@ Options:
                       The app serves no gRPC, REST, or EVM JSON-RPC in this
                       mode.
                       Default: $LOG_LEVEL
+  --on-demand         Propose a block as soon as a transaction arrives, and one
+                      every 100ms while idle. Rejected outside localnet chain
+                      IDs. Not available with --split.
+  --fund ADDRESS      Give a nibi1 address the validator's genesis coins.
+                      Repeatable.
+  --wasm FILE         Store a contract in genesis. Code IDs start at 1 and
+                      follow the order of the flags. Repeatable.
+  --setup-only        Create the node home, then exit without starting it.
+  --from HOME         Start from a copy of a home made with --setup-only.
+                      The target home must be missing or empty.
   -h, --help          Show this help.
 
 Examples:
@@ -142,8 +152,12 @@ require_flag_value() {
 FLAG_SKIP_BUILD=true
 RUN=true
 SPLIT=""
+SETUP_ONLY=false
+FROM_HOME=""
+FUND_ADDRS=()
+WASM_FILES=()
+START_ARGS=()
 
-# Iterate over flags, handling the cases: "--run", "--no-build", and "--log-level".
 while [[ $# -gt 0 ]]; do
   case $1 in
   --run)
@@ -157,6 +171,29 @@ while [[ $# -gt 0 ]]; do
   --log-level)
     require_flag_value "$1" "${2:-}"
     LOG_LEVEL="$2"
+    shift 2
+    ;;
+  --on-demand)
+    START_ARGS=(--consensus.on_demand_blocks --consensus.create_empty_blocks_interval=100ms)
+    shift
+    ;;
+  --fund)
+    require_flag_value "$1" "${2:-}"
+    FUND_ADDRS+=("$2")
+    shift 2
+    ;;
+  --wasm)
+    require_flag_value "$1" "${2:-}"
+    WASM_FILES+=("$2")
+    shift 2
+    ;;
+  --setup-only)
+    SETUP_ONLY=true
+    shift
+    ;;
+  --from)
+    require_flag_value "$1" "${2:-}"
+    FROM_HOME="$2"
     shift 2
     ;;
   --split)
@@ -182,6 +219,25 @@ done
 if ! $RUN; then
   show_help
   exit 0
+fi
+
+if [[ -n "$FROM_HOME" ]]; then
+  if $SETUP_ONLY || ((${#FUND_ADDRS[@]} + ${#WASM_FILES[@]} > 0)); then
+    echo_error "--from uses a finished genesis. Pass --fund, --wasm and --setup-only when you create it."
+    exit 1
+  fi
+  if [[ "$(jq -r .chain_id "$FROM_HOME/config/genesis.json")" != "$CHAIN_ID" ]]; then
+    echo_error "$FROM_HOME is not a prepared $CHAIN_ID home."
+    exit 1
+  fi
+  if [[ -d "$CHAIN_DIR" && -n "$(ls -A "$CHAIN_DIR")" ]]; then
+    echo_error "$CHAIN_DIR is not empty. Set NIBIRU_LOCALNET_HOME to a new directory."
+    exit 1
+  fi
+fi
+if [[ -n "$SPLIT" ]] && ((${#START_ARGS[@]} > 0)); then
+  echo_error "--on-demand is not available with --split."
+  exit 1
 fi
 
 if [[ -n "$SPLIT" ]]; then
@@ -494,6 +550,8 @@ stop_running_nodes() {
 # END stop_running_nodes
 stop_running_nodes
 
+# create_home: Build a new genesis and config in $CHAIN_DIR.
+create_home() {
 # Remove previous data, preserving keyring and config files
 echo_info "Removing previous chain data from $CHAIN_DIR..."
 run_node tendermint unsafe-reset-all
@@ -567,6 +625,9 @@ run_node genesis add-genesis-account $val_address $GENESIS_COINS
 # EVM encoded nibi address for the same account
 run_node genesis add-genesis-account nibi1cr6tg4cjvux00pj6zjqkh6d0jzg7mksaywxyl3 $GENESIS_COINS
 run_node genesis add-genesis-account nibi1ltez0kkshywzm675rkh8rj2eaf8et78cqjqrhc $GENESIS_COINS
+for addr in ${FUND_ADDRS[@]+"${FUND_ADDRS[@]}"}; do
+  run_node genesis add-genesis-account "$addr" $GENESIS_COINS
+done
 echo_success "Successfully added genesis account: $val_key_name"
 
 # ------------------------------------------------------------------------
@@ -689,6 +750,30 @@ cat >"$WNIBI_EVM_GENESIS_JSON" <<'EOF'
 EOF
 add_genesis_param_slurpfile '.app_state.evm.accounts += $wnibi_evm' "wnibi_evm" "$WNIBI_EVM_GENESIS_JSON"
 
+# Contract code is too large for a command line, so jq reads it from a file.
+code_id=0
+for wasm_file in ${WASM_FILES[@]+"${WASM_FILES[@]}"}; do
+  code_id=$((code_id + 1))
+  echo_info "Storing $wasm_file as code $code_id..."
+  jq --rawfile code <(base64 <"$wasm_file" | tr -d '\n') \
+    --arg hash "$(openssl dgst -sha256 -binary "$wasm_file" | base64)" \
+    --arg creator "$val_address" --arg id "$code_id" --arg next "$((code_id + 1))" '
+    .app_state.wasm.codes += [{
+      code_id: $id,
+      code_info: {
+        code_hash: $hash,
+        creator: $creator,
+        instantiate_config: {permission: "Everybody", addresses: []}
+      },
+      code_bytes: $code,
+      pinned: false
+    }]
+    # The ID of the next stored code. The key is 0x04 "lastCodeId".
+    | .app_state.wasm.sequences = [{id_key: "BGxhc3RDb2RlSWQ=", value: $next}]
+    ' "$CHAIN_DIR/config/genesis.json" >"$CHAIN_DIR/config/tmp_genesis.json"
+  mv "$CHAIN_DIR/config/tmp_genesis.json" "$CHAIN_DIR/config/genesis.json"
+done
+
 # ------------------------------------------------------------------------
 # Gentx
 # ------------------------------------------------------------------------
@@ -706,6 +791,20 @@ if run_node genesis collect-gentxs; then
 else
   echo_error "Failed to collect genesis txs"
 fi
+}
+
+if [[ -n "$FROM_HOME" ]]; then
+  echo_info "Copying the prepared home $FROM_HOME to $CHAIN_DIR..."
+  mkdir -p "$CHAIN_DIR"
+  cp -R "$FROM_HOME/." "$CHAIN_DIR/"
+else
+  create_home
+fi
+
+if $SETUP_ONLY; then
+  echo_success "Prepared $CHAIN_DIR. Start it with --from or \"$BINARY start\"."
+  exit 0
+fi
 
 # ------------------------------------------------------------------------
 # Start the network
@@ -713,7 +812,8 @@ fi
 
 if [[ -z "$SPLIT" ]]; then
   echo_info "Starting $CHAIN_ID in $CHAIN_DIR..."
-  exec "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL"
+  exec "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL" \
+    ${START_ARGS[@]+"${START_ARGS[@]}"}
 fi
 
 # Split mode: the app and consensus run as two processes on one home.
