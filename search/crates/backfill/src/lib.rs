@@ -1,8 +1,9 @@
 //! Fills a search store with the whole chain while following new blocks.
 //!
 //! The first start indexes the latest block as the boundary, and so does a start
-//! after a long stop. From then on one job follows the live source upward from the highest indexed block, and
-//! another fills history downward from the lowest block joined to it.
+//! after a long stop. From then on one job follows the live source upward from
+//! the highest indexed block, and another fills history downward from the lowest
+//! block joined to it.
 //!
 //! The store's coverage is the only checkpoint, so a process killed at any
 //! point resumes by reading it. No block is written until its hash chain
@@ -30,8 +31,9 @@ pub struct Config {
     pub chain_id: String,
     /// Lowest height to index.
     pub first_height: u64,
-    /// Heights committed together. A history batch is held in memory until it
-    /// is complete.
+    /// Heights committed together. History batches start at multiples of it, and
+    /// each is held in memory until it is complete. The store writes one row per
+    /// value for 1,024 heights, so other sizes make it rewrite rows later.
     pub batch: usize,
     /// Average limits for each source. Raise the history limit for an
     /// [`Export`], which does not touch a running node.
@@ -46,7 +48,7 @@ impl Config {
         Config {
             chain_id: chain_id.into(),
             first_height: 1,
-            batch: 100,
+            batch: 1024,
             live_blocks_per_second: 50,
             history_blocks_per_second: 50,
             poll: Duration::from_millis(100),
@@ -354,7 +356,7 @@ fn fill<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
         let Some((low, high)) = gaps(&coverage, first, top).next_back() else {
             return Ok(());
         };
-        let mut from = low.max((high + 1).saturating_sub(batch));
+        let mut from = low.max(high - high % batch);
         // Overlap the indexed block below the gap too.
         if from == low && low > first {
             from -= 1;

@@ -316,6 +316,17 @@ fn fills_gaps_left_between_ranges() {
 }
 
 #[test]
+fn history_batches_start_at_multiples_of_the_batch() {
+    let head = AtomicU64::new(30);
+    let store = Store::with([block(0, 30)]);
+    let (mut live, mut archive) = (Source::new(&head), Source::new(&head));
+    run_until(&store, &mut live, &mut archive, 30, &config()).unwrap();
+    // Each batch ends with the indexed block above it.
+    let want = [28..=30, 21..=28, 14..=21, 7..=14, 1..=7];
+    assert_eq!(archive.served, want.into_iter().flatten().collect::<Vec<_>>());
+}
+
+#[test]
 fn a_long_stop_is_filled_from_the_archive() {
     fn pruned(height: u64) -> BlockRecord {
         assert!(height >= 45, "the live source has pruned {height}");
@@ -364,8 +375,8 @@ fn stops_at_a_broken_link_without_committing_the_batch() {
     };
     let result = run_until(&store, &mut live, &mut archive, 50, &config());
     assert!(matches!(result, Err(Error::Conflict(20))), "{result:?}");
-    // Batches end at 43, 36, 29 and 22. The next one holds the bad link.
-    store.assert_holds(22, 50);
+    // Batches start at 49, 42, 35, 28 and 21. The next one holds the bad link.
+    store.assert_holds(21, 50);
 }
 
 #[test]
@@ -375,7 +386,7 @@ fn stops_when_the_filled_range_does_not_join_the_one_below() {
     let (mut live, mut archive) = (Source::new(&head), Source::new(&head));
     let result = run_until(&store, &mut live, &mut archive, 30, &config());
     assert!(matches!(result, Err(Error::Conflict(10))), "{result:?}");
-    assert_eq!(store.coverage().unwrap(), [(1, 10), (16, 30)]);
+    assert_eq!(store.coverage().unwrap(), [(1, 10), (14, 30)]);
 }
 
 #[test]
