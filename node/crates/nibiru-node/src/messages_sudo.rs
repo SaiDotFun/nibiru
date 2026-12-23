@@ -8,12 +8,12 @@ use nibiru_node_types::{AnyMsg, Event, ExecResult, GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host::{self as wasm, keys, Code, Ctx, State, WasmHost};
 use nibiru_std::proto::nibiru::sudo as proto;
 use nibiru_std::proto::nibiru::sudo::Sudoers;
-use prost::Message;
 use revm::primitives::ruint::aliases::U512;
 
+use crate::evm_query::hex_address;
 use crate::messages::{action, decode, object, parse_address, proto_int};
 use crate::mint::{event, MINT};
-use crate::modules::sudo_key;
+use crate::sudo::{has_role, paid_sudoers};
 use crate::tx::go_json;
 
 pub(crate) const SUDO: &str = "x/sudo";
@@ -101,19 +101,10 @@ fn plain(prefix: &str, error: wasm::Error) -> wasm::Error {
     }
 }
 
-/// Go's `IsHexAddress`.
-fn hex_address(text: &str) -> Option<Vec<u8>> {
-    let digits = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    hex::decode(digits).ok().filter(|bytes| bytes.len() == 20)
-}
-
 /// An account in bech32 or in Ethereum's form.
 fn any_address(text: &str) -> wasm::Result<Vec<u8>> {
     match hex_address(text) {
-        Some(address) => Ok(address),
+        Some(address) => Ok(address.to_vec()),
         None => parse_address(text, "nibi").map_err(invalid),
     }
 }
@@ -449,44 +440,21 @@ pub(crate) fn run(
     }))
 }
 
-/// The root and role members, for the gas of one read. Go looks for the
-/// contract without gas.
 fn sudoers(
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
 ) -> wasm::Result<Sudoers> {
-    let corrupt =
-        |e: String| wasm::Error::Store(format!("corrupt sudoers: {e}"));
-    let contract = store.get(&keys::x_contract(SUDO))?;
-    let key = match &contract {
-        Some(contract) => {
-            [&keys::contract_store(contract)[..], b"sudoers"].concat()
-        }
-        None => sudo_key(1),
-    };
-    let record = GasKv::new(store, gas).get(&key)?;
-    let record = record.ok_or_else(|| corrupt("no record".into()))?;
-    match contract {
-        Some(_) => {
-            serde_json::from_slice(&record).map_err(|e| corrupt(e.to_string()))
-        }
-        None => Sudoers::decode(&record[..]).map_err(|e| corrupt(e.to_string())),
-    }
+    paid_sudoers(store, gas)?
+        .ok_or_else(|| wasm::Error::Store("no x/sudo sudoers".into()))
 }
 
-/// Go's `CheckPermissions` for the root and for the members of chain_params.
 fn check_chain_params(
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
     signer: &[u8],
 ) -> wasm::Result<()> {
-    let sudoers = sudoers(store, gas)?;
     let actor = bech32_address(signer);
-    let member = sudoers
-        .roles
-        .iter()
-        .any(|r| r.role == "chain_params" && r.members.contains(&actor));
-    if member || sudoers.root == actor {
+    if has_role(&sudoers(store, gas)?, &actor, "chain_params") {
         return Ok(());
     }
     Err(UNAUTHORIZED.wrap(format!(

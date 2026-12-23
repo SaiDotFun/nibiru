@@ -2,11 +2,13 @@
 // transactions, the transactions, their results, and the records they changed.
 // With the argument "evm" it writes evm_block.json, a block of Ethereum
 // transactions, and with "alias" alias_block.json, a block of the EVM module's
-// other messages. Run from the repo root:
+// other messages. With "halt" it writes halt.json, blocks before an upgrade.
+// Run from the repo root:
 //
 //	go run ./node/crates/nibiru-node/testdata/gen > node/crates/nibiru-node/testdata/block.json
 //	go run ./node/crates/nibiru-node/testdata/gen evm > node/crates/nibiru-node/testdata/evm_block.json
 //	go run ./node/crates/nibiru-node/testdata/gen alias > node/crates/nibiru-node/testdata/alias_block.json
+//	go run ./node/crates/nibiru-node/testdata/gen halt > node/crates/nibiru-node/testdata/halt.json
 package main
 
 import (
@@ -73,10 +75,12 @@ func must[T any](v T, err error) T {
 
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
-func dump(c *testapp.HashChain) map[string]string {
+func dump(c *testapp.HashChain) map[string]string { return dumpAt(c, c.Ctx()) }
+
+func dumpAt(c *testapp.HashChain, ctx sdk.Context) map[string]string {
 	out := map[string]string{}
 	for _, name := range stores {
-		it := c.Ctx().KVStore(c.App.GetKey(name)).Iterator(nil, nil)
+		it := ctx.KVStore(c.App.GetKey(name)).Iterator(nil, nil)
 		for ; it.Valid(); it.Next() {
 			out[name+"/"+b64(it.Key())] = b64(it.Value())
 		}
@@ -92,6 +96,10 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "alias" {
 		aliasBlock()
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "halt" {
+		haltBlocks()
 		return
 	}
 	c := must(testapp.NewHashChain(3))
@@ -175,18 +183,7 @@ func main() {
 
 // finish records what the transactions changed and ends the block.
 func (out *file) finish(c *testapp.HashChain) {
-	after := dump(c)
-	out.Changes = map[string]*string{}
-	for k := range out.State {
-		if _, ok := after[k]; !ok {
-			out.Changes[k] = nil
-		}
-	}
-	for k, v := range after {
-		if old, ok := out.State[k]; !ok || old != v {
-			out.Changes[k] = &v
-		}
-	}
+	out.Changes = changes(out.State, dump(c))
 	end := c.App.EndBlock(sdk.RequestEndBlock{Height: c.Ctx().BlockHeight()})
 	out.End = b64(must((&abci.ResponseFinalizeBlock{
 		Events: end.Events, ValidatorUpdates: end.ValidatorUpdates,

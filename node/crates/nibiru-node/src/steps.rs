@@ -164,24 +164,35 @@ fn ask_upgrade<T: DeserializeOwned>(
         .map_err(|e| wasm::Error::undefined(format!("x-upgrade answer: {e}")))
 }
 
-/// The name and height of the plan that x-upgrade holds, once it has a height.
+pub(crate) struct UpgradePlan {
+    pub name: String,
+    pub height: u64,
+    pub info: String,
+}
+
+/// The plan that x-upgrade holds, once it has a height.
 /// The query runs on a gas meter of its own.
 pub(crate) fn current_plan(
     host: &WasmHost,
     state: &dyn KvRead,
     ctx: &Ctx,
     contract: &[u8],
-) -> wasm::Result<Option<(String, u64)>> {
+) -> wasm::Result<Option<UpgradePlan>> {
     #[derive(Deserialize)]
     struct ContractPlan {
         name: String,
         block_height: String,
+        info: String,
     }
     let query = r#"{"current_plan":{}}"#;
     let plan: Option<ContractPlan> =
         ask_upgrade(host, state, ctx, contract, query)?;
-    plan.map(|p| Ok((p.name, upgrade_number(&p.block_height)?)))
-        .transpose()
+    let Some(plan) = plan else { return Ok(None) };
+    Ok(Some(UpgradePlan {
+        name: plan.name,
+        height: upgrade_number(&plan.block_height)?,
+        info: plan.info,
+    }))
 }
 
 /// Lets the x-upgrade contract choose the height of an upgrade whose time has
@@ -274,7 +285,7 @@ fn upgrade(
     let mut events = vec![];
     // The marker that Go calls `contractAddressKey`.
     let contract = state.get(&upgrade_contract_key())?;
-    let (name, height) = if let Some(contract) = contract {
+    let plan = if let Some(contract) = contract {
         events = select_upgrade_height(modules, state, block.ctx, &contract)?;
         let ctx = &Ctx::new(block.ctx);
         match current_plan(&modules.wasm, &*state, ctx, &contract)? {
@@ -285,11 +296,16 @@ fn upgrade(
         let plan = state.get(&store_key("upgrade", &[0]))?.unwrap_or_default();
         let plan = Plan::decode(&plan[..])
             .map_err(|e| Error::Node(format!("corrupt upgrade plan: {e}")))?;
-        (plan.name, u64::try_from(plan.height).unwrap_or(0))
+        UpgradePlan {
+            name: plan.name,
+            height: u64::try_from(plan.height).unwrap_or(0),
+            info: plan.info,
+        }
     };
+    let UpgradePlan { name, height, info } = plan;
     if height > 0 && height <= block.ctx.height {
         return Err(Error::Node(format!(
-            "UPGRADE \"{name}\" NEEDED at height: {height}: this node has no handler for it"
+            "UPGRADE \"{name}\" NEEDED at height: {height}: {info}"
         )));
     }
     Ok(events)

@@ -2,9 +2,10 @@
 //! x/mint and x/distribution answer them.
 
 use nibiru_node_fees::{
-    check_recipient, module_address, parse_bech32_address, Bank, NativeBank,
+    check_recipient, module_address, parse_bech32_address, Bank, GasKv,
+    NativeBank,
 };
-use nibiru_node_types::KvRead;
+use nibiru_node_types::{GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host::{self as wasm, encode_address, keys, sdk};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
@@ -12,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::mint::MINT;
 use crate::modules::unsupported;
-use crate::sudo::sudoers;
+use crate::sudo::{has_role, paid_sudoers};
 
 const DISTRIBUTION: &str = "x/distribution";
 
@@ -47,13 +48,14 @@ struct MintQuery {
 /// `role` is the calling contract's. It is empty for an ordinary contract,
 /// which may ask what x/mint may.
 pub(crate) fn answer(
-    store: &dyn KvRead,
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
     role: &str,
     data: &str,
 ) -> wasm::Result<Vec<u8>> {
     let answer = match role {
-        "" | MINT => mint(store, data)?,
-        DISTRIBUTION => distribution(store, data)?,
+        "" | MINT => mint(store, gas, data)?,
+        DISTRIBUTION => distribution(&GasKv::new(store, gas), data)?,
         _ => return Err(unsupported(format!("custom query for {role}"))),
     };
     Ok(answer.to_string().into_bytes())
@@ -64,27 +66,33 @@ fn plain(error: impl std::fmt::Display) -> wasm::Error {
     wasm::Error::undefined(error.to_string())
 }
 
-fn mint(store: &dyn KvRead, data: &str) -> wasm::Result<Value> {
+fn mint(
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
+    data: &str,
+) -> wasm::Result<Value> {
     // Without the contract Go refuses the query, after this read.
-    if store.get(&keys::x_contract(MINT))?.is_none() {
+    if GasKv::new(store, gas)
+        .get(&keys::x_contract(MINT))?
+        .is_none()
+    {
         return Err(unsupported("custom".into()));
     }
     let query: MintQuery = serde_json::from_str(data).map_err(plain)?;
     if let Some(Sender { sender }) = query.chain_params {
         let actor = parse_bech32_address(&sender).map_err(plain)?;
         let actor = encode_address(&actor);
-        let sudoers = sudoers(store)?.unwrap_or_default();
-        let member = sudoers
-            .roles
-            .iter()
-            .any(|r| r.role == "chain_params" && r.members.contains(&actor));
-        Ok(json!(member || sudoers.root == actor))
+        let sudoers = paid_sudoers(store, gas)?.unwrap_or_default();
+        Ok(json!(has_role(&sudoers, &actor, "chain_params")))
     } else if query.mint_balance.is_some() {
         let mint = module_address("inflation");
-        let amount = NativeBank.balance(store, &mint, "unibi")?;
+        let amount =
+            NativeBank.balance(&GasKv::new(store, gas), &mint, "unibi")?;
         Ok(json!(amount.to_string()))
     } else if query.unibi_supply.is_some() {
-        Ok(json!(NativeBank.supply(store, "unibi")?.to_string()))
+        Ok(json!(NativeBank
+            .supply(&GasKv::new(store, gas), "unibi")?
+            .to_string()))
     } else {
         Err(unsupported("custom".into()))
     }
@@ -105,8 +113,9 @@ fn distribution(store: &dyn KvRead, data: &str) -> wasm::Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use nibiru_node_fees::TxGas;
     use nibiru_node_store::store_key;
-    use nibiru_node_types::{KvWrite, MemStore};
+    use nibiru_node_types::MemStore;
 
     use super::*;
     use crate::modules::sudo_key;
@@ -114,7 +123,8 @@ mod tests {
     use prost::Message;
 
     fn ask(store: &MemStore, role: &str, data: &str) -> Result<String, String> {
-        answer(store, role, data)
+        let gas = &mut TxGas::finite(1_000_000);
+        answer(&mut store.clone(), gas, role, data)
             .map(|a| String::from_utf8(a).unwrap())
             .map_err(|e| e.to_string())
     }

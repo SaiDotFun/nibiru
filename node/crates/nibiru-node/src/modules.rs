@@ -28,7 +28,7 @@ use crate::gov::{apply_gov_message, GOV};
 use crate::messages::{self, json_coin};
 use crate::messages_tokenfactory::{apply_bank_message, TOKENFACTORY};
 use crate::mint::{apply_mint_message, MINT};
-use crate::sudo::sudoers;
+use crate::sudo::{has_role, sudoers};
 use crate::tx::go_json;
 use crate::Result;
 use crate::{contract_query, custom_query};
@@ -197,11 +197,7 @@ impl Chain for NodeChain {
         let sudoers = sudoers(&*store)?.ok_or_else(|| {
             sdk::UNAUTHORIZED.wrap("Wasm deployment: no sudoers")
         })?;
-        let is_member = sudoers
-            .roles
-            .iter()
-            .any(|r| r.role == "wasm_deployer" && r.members.contains(&actor));
-        if sudoers.root == actor || is_member {
+        if has_role(&sudoers, &actor, "wasm_deployer") {
             return Ok(());
         }
         Err(sdk::UNAUTHORIZED.wrap(format!(
@@ -235,6 +231,13 @@ impl Chain for NodeChain {
         gas: &mut dyn GasMeter,
         query: &ChainQuery,
     ) -> wasm::Result<Vec<u8>> {
+        if matches!(query, ChainQuery::Stargate { path, .. } if path == contract_query::SUDOERS)
+        {
+            return contract_query::sudoers(store, gas);
+        }
+        if let ChainQuery::Custom { role, data } = query {
+            return custom_query::answer(store, gas, role, data);
+        }
         let store = GasKv::new(store, gas);
         let answer = match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
@@ -264,9 +267,6 @@ impl Chain for NodeChain {
                         ))
                     },
                 )
-            }
-            ChainQuery::Custom { role, data } => {
-                return custom_query::answer(&store, role, data)
             }
             other => return Err(unsupported(format!("{other:?}"))),
         };

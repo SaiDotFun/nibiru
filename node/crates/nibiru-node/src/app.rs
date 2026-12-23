@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytes::Bytes;
 use nibiru_bft_proto::{types::Header, Timestamp};
-use nibiru_node_abci::{abci::*, Application};
+use nibiru_node_abci::{abci::*, Application, SnapshotAdapter};
 use nibiru_node_ante::Mode;
 use nibiru_node_fees::{module_address, MinGasPrice};
 use nibiru_node_store::{apply, FlatStore, Overlay, View};
@@ -17,6 +17,7 @@ use crate::block::{
     block_ctx, consensus_params, header, set_consensus_params, Env,
 };
 use crate::modules::Modules;
+use crate::snapshots::{self, NodeSnapshots};
 use crate::steps::{Block, Steps};
 use crate::{genesis, genesis_contracts, QueryState, TxResult};
 
@@ -70,6 +71,8 @@ pub struct NodeApp {
     /// Set by `finalize_block`, written by `commit`.
     staged: Mutex<Option<Staged>>,
     pub(crate) check: Mutex<Check>,
+    code_dir: PathBuf,
+    snapshots: Option<NodeSnapshots>,
 }
 
 struct Genesis {
@@ -123,6 +126,7 @@ impl NodeApp {
         config: Config,
         codes: &[Vec<u8>],
     ) -> crate::Result<Self> {
+        let code_dir = snapshots::code_dir(&config.wasm_dir);
         let wasm = wasm::Config {
             dir: config.wasm_dir,
             memory_cache_mib: 100,
@@ -133,6 +137,7 @@ impl NodeApp {
             modules.wasm.restore_code(code)?;
         }
         let state = QueryState::open(&store, None)?;
+        snapshots::check_codes(&code_dir, &*state.view)?;
         modules.wasm.load_pinned(&*state.view)?;
         let check = Mutex::new(Check::new(state, Batch::new())?);
         Ok(Self {
@@ -142,7 +147,34 @@ impl NodeApp {
             genesis: Mutex::default(),
             staged: Mutex::default(),
             check,
+            code_dir,
+            snapshots: None,
         })
+    }
+
+    /// Serves and restores the snapshots in `dir`, and takes one every
+    /// `interval` blocks, or none if that is 0. The newest `keep` stay.
+    pub fn with_snapshots(
+        mut self,
+        dir: &Path,
+        interval: u64,
+        keep: usize,
+    ) -> crate::Result<Self> {
+        self.snapshots = Some(NodeSnapshots {
+            adapter: Arc::new(SnapshotAdapter::open(dir)?),
+            interval,
+            keep,
+        });
+        Ok(self)
+    }
+
+    /// Goes on from the state that a snapshot just filled.
+    fn start_restored(&self) -> crate::Result<()> {
+        let state = QueryState::open(&self.store, None)?;
+        snapshots::check_codes(&self.code_dir, &*state.view)?;
+        self.modules.wasm.load_pinned(&*state.view)?;
+        *lock(&self.check)? = Check::new(state, Batch::new())?;
+        Ok(())
     }
 
     /// The last committed height, the next one, and the state to run it on.
@@ -446,7 +478,70 @@ impl Application for NodeApp {
         *lock(&self.genesis)? = None;
         let state = QueryState::open(&self.store, None)?;
         *lock(&self.check)? = Check::new(state, Batch::new())?;
+        if let Some(snapshots) = &self.snapshots {
+            snapshots.after_block(&self.store, &self.code_dir)?;
+        }
         Ok(ResponseCommit::default())
+    }
+
+    fn list_snapshots(
+        &self,
+        _: RequestListSnapshots,
+    ) -> types::Result<ResponseListSnapshots> {
+        let snapshots = self.snapshots.as_ref();
+        Ok(snapshots.map(|s| s.adapter.list()).unwrap_or_default())
+    }
+
+    fn load_snapshot_chunk(
+        &self,
+        request: RequestLoadSnapshotChunk,
+    ) -> types::Result<ResponseLoadSnapshotChunk> {
+        let snapshots = self.snapshots.as_ref();
+        let chunk = snapshots.map(|s| s.adapter.load_chunk(request));
+        Ok(chunk.unwrap_or_default())
+    }
+
+    fn offer_snapshot(
+        &self,
+        request: RequestOfferSnapshot,
+    ) -> types::Result<ResponseOfferSnapshot> {
+        Ok(match &self.snapshots {
+            Some(s) => s.adapter.offer(request, &self.store),
+            None => ResponseOfferSnapshot {
+                result: response_offer_snapshot::Result::Abort.into(),
+            },
+        })
+    }
+
+    fn apply_snapshot_chunk(
+        &self,
+        request: RequestApplySnapshotChunk,
+    ) -> types::Result<ResponseApplySnapshotChunk> {
+        use response_apply_snapshot_chunk::Result as Applied;
+        let abort = ResponseApplySnapshotChunk {
+            result: Applied::Abort.into(),
+            ..Default::default()
+        };
+        let Some(snapshots) = &self.snapshots else {
+            return Ok(abort);
+        };
+        let answer =
+            snapshots
+                .adapter
+                .apply_chunk(request, &self.store, |items| {
+                    snapshots::read_codes(&self.modules.wasm, items)
+                });
+        let done =
+            answer.result == Applied::Accept as i32 && self.store.height() > 0;
+        if done {
+            // The records are committed. Without their code this node must not
+            // run, and it refuses to start again.
+            if let Err(e) = self.start_restored() {
+                eprintln!("the restored state cannot be used: {e}");
+                return Ok(abort);
+            }
+        }
+        Ok(answer)
     }
 }
 

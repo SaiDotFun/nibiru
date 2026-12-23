@@ -56,11 +56,6 @@ struct RecordedEvent {
     attributes: Vec<(String, String)>,
 }
 
-/// What x-mint's question for the chain_params members costs here and not in
-/// Go: a miss and the lookup of x-sudo, see the shortcut in `sudo.rs`. Remove
-/// this when that is fixed.
-const EXTRA_GAS: u64 = 2_144;
-
 fn recorded() -> File {
     let text = include_str!("../testdata/messages_sudo.json");
     serde_json::from_str(text).unwrap()
@@ -164,11 +159,7 @@ fn messages_run_like_go() {
             // Go's file has only the records whose value is another one.
             .filter(|(key, value)| file.state.get(key) != value.as_ref())
             .collect();
-        // x-mint asks after it has read the message.
-        let asks = row.msg.type_url.starts_with("/nibiru.inflation.")
-            && row.gas > 8_000;
-        let gas_used = row.gas + if asks { EXTRA_GAS } else { 0 };
-        let want = (&row.msg.codespace, row.msg.code, &row.log, gas_used);
+        let want = (&row.msg.codespace, row.msg.code, &row.log, row.gas);
         let got = (&codespace, code, &log, gas.used());
         if got != want || events != row.events || changes != row.changes {
             wrong.push(format!(
