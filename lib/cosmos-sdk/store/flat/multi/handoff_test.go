@@ -13,6 +13,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -220,4 +221,45 @@ func TestHandoffAfterFollowing(t *testing.T) {
 	require.ErrorContains(t, n.Snapshot(2, protoio.NewDelimitedWriter(io.Discard)), "committed on IAVL")
 
 	require.ErrorContains(t, HandOff(newDB(t), info(3)), "the copy is at height 0")
+}
+
+// TestExportBelowImport loads a height that the backfill added, as the export
+// command does. Its commit info has IAVL hashes.
+func TestExportBelowImport(t *testing.T) {
+	iavl := newIAVLNode(t)
+	iavl.block("1")
+	n := newFlatNode(t)
+	iavl.importInto(t, n.db)
+	_, err := Adopt(n.db, 1, blockTime(1))
+	require.NoError(t, err)
+	n.Store = load(t, n.db, "bank", "empty")
+	n.block("2")
+	iavl.block("2")
+	n.block("3")
+	iavl.block("3")
+	n.stop()
+	// The backfill copies IAVL's commit info of a height below the source.
+	info, err := iavl.GetCommitInfo(3)
+	require.NoError(t, err)
+	require.NoError(t, HandOff(n.db, info))
+	info, err = iavl.GetCommitInfo(2)
+	require.NoError(t, err)
+	value, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, n.db.Set(history.CommitInfoKey(2), value, nil))
+	n.Store = load(t, n.db, "bank", "empty")
+	n.block("4")
+
+	require.NoError(t, n.LoadVersion(2))
+	requireState(t, state{"bank": {"a": "2"}, "empty": {}}, n.kv)
+	require.Equal(t, info.CommitID(), n.LastCommitID())
+	require.NoError(t, n.LoadVersion(1))
+	set(n.Store, "bank", "a", "2")
+	require.PanicsWithError(t, "replay height 2: blocks up to 3 were committed on IAVL "+
+		"and may have no flat hash to compare with", func() { n.Commit() })
+
+	// Damage is still found, at the last height with flat hashes.
+	var sum lthash.Summary
+	require.NoError(t, n.db.Set(flat.SummaryKey("bank"), sum[:], nil))
+	require.ErrorIs(t, n.LoadVersion(2), flat.ErrCorrupt)
 }

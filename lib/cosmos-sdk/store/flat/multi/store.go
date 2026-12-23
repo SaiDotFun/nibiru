@@ -101,8 +101,9 @@ func NewStore(db *pebble.DB, logger log.Logger) *Store {
 	}
 }
 
-// Close stops background pruning and releases every database snapshot. Later
-// reads from the Store or its branches fail. It leaves the database open.
+// Close stops background pruning, a running Snapshot and Query, and releases
+// every database snapshot. Later reads from the Store or its branches fail. It
+// leaves the database open. Iterators of a branch must be closed before that.
 func (s *Store) Close() error {
 	s.pruneMu.Lock()
 	defer s.pruneMu.Unlock()
@@ -300,8 +301,8 @@ func (s *Store) nextVersion() int64 {
 // WorkingHash returns the hash that the next Commit returns.
 func (s *Store) WorkingHash() []byte { return s.prepare().info.Hash() }
 
-// Commit makes the block durable in one synced batch. It panics if that fails,
-// and the database then still holds the previous height.
+// Commit makes the block durable in one synced batch. Pebble ends the
+// process if it cannot write the batch, and a restart then finds either height.
 //
 // After LoadVersion of an older height, it instead checks that the block gives
 // the hash already on disk and moves to it without writing.
@@ -325,7 +326,12 @@ func (s *Store) Commit() types.CommitID {
 		if err != nil {
 			panic(fmt.Errorf("replay height %d: %w", version, err))
 		}
-		if !bytes.Equal(stored.Hash(), info.Hash()) {
+		switch {
+		case bytes.Equal(stored.Hash(), info.Hash()):
+		case version < s.source.Version:
+			panic(fmt.Errorf("replay height %d: blocks up to %d were committed on IAVL "+
+				"and may have no flat hash to compare with", version, s.source.Version))
+		default:
 			panic(fmt.Errorf("replay height %d: hash %X differs from the committed %X",
 				version, info.Hash(), stored.Hash()))
 		}
@@ -528,6 +534,10 @@ func (s *Store) Query(req abci.RequestQuery) abci.ResponseQuery {
 	if height == 0 {
 		height = s.LatestVersion()
 	}
+	if err := s.readers.startScan(); err != nil {
+		return fail(sdkerrors.ErrInvalidRequest, "%s", err)
+	}
+	defer s.readers.scans.Done()
 	reader, err := s.readers.pin(s.db, height)
 	if err != nil {
 		return fail(sdkerrors.ErrInvalidRequest, "%s", err)
@@ -679,6 +689,9 @@ func (s *Store) resetPruner() {
 func (s *Store) withPruner(f func(*prune.Pruner) error) error {
 	s.pruneMu.Lock()
 	defer s.pruneMu.Unlock()
+	if s.readers.isClosed() { // the database may be closed too
+		return errClosed
+	}
 	if s.pruner == nil {
 		pruner, err := prune.New(s.db, s.pruningOptions, s.snapshotInterval)
 		if err != nil {

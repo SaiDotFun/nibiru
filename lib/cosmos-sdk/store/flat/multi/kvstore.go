@@ -81,7 +81,7 @@ func (it *iterator) Valid() bool {
 	if it.Iterator.Valid() {
 		return true
 	}
-	if err := it.Iterator.Error(); err != nil {
+	if err := it.Error(); err != nil {
 		panic(err)
 	}
 	return false
