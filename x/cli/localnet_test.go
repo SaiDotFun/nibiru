@@ -41,7 +41,9 @@ func (f fakeNode) exited() bool {
 	}
 }
 
-// spawnFake runs bash under the name of the binary and waits on stdin.
+// spawnFake runs bash under the name of the binary and waits on stdin. The
+// arguments and environment are in /proc when it returns, because Start waits
+// for exec.
 func spawnFake(t *testing.T, dir, cwd, name string, fake ...string) fakeNode {
 	t.Helper()
 	return spawnFakeWithEnv(t, dir, cwd, name, nil, fake...)
@@ -74,6 +76,17 @@ func spawnFakeWithEnv(t *testing.T, dir, cwd, name string, env []string, fake ..
 	go func() { _ = cmd.Wait(); close(f.done) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	return f
+}
+
+// waitForOpenFile waits until bash has opened path on fd 3.
+func waitForOpenFile(t *testing.T, f fakeNode, path string) {
+	t.Helper()
+	want, err := filepath.EvalSymlinks(path)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		got, _ := os.Readlink("/proc/" + f.pid() + "/fd/3")
+		return got == want
+	}, 5*time.Second, 5*time.Millisecond, path)
 }
 
 func runStopScript(t *testing.T, home, call string) (string, error) {
@@ -135,7 +148,6 @@ func TestLocalnetScriptStopsNodesUnderBothNames(t *testing.T) {
 		"bft home in a flag value":  spawnFake(t, dir, root, "nibiru-bft", "node", "--home", other, "--moniker", "--home="+home),
 		"bft version":               spawnFake(t, dir, root, "nibiru-bft", "version", "--home", home),
 	}
-	time.Sleep(400 * time.Millisecond)
 
 	out, err := runStopScript(t, home, "running_node_pids")
 	require.NoError(t, err, out)
@@ -173,7 +185,6 @@ func TestLocalnetScriptDefaultHomeAndUnsafe(t *testing.T) {
 	}
 	def := spawnFake(t, dir, dir, "nibiru", "start")
 	bftDef := spawnFakeWithEnv(t, dir, dir, "nibiru-bft", []string{"HOME=" + dir}, "node")
-	time.Sleep(300 * time.Millisecond)
 	out, err := exec.Command("bash", "-c", script("running_node_pids")).Output()
 	require.NoError(t, err)
 	require.Equal(t, []string{def.pid()}, strings.Fields(string(out)))
@@ -187,7 +198,6 @@ func TestLocalnetScriptDefaultHomeAndUnsafe(t *testing.T) {
 		require.Eventually(t, f.exited, 5*time.Second, 50*time.Millisecond)
 	}
 	bad := spawnFake(t, dir, dir, "nibid", "start", "--home")
-	time.Sleep(300 * time.Millisecond)
 	co, err := exec.Command("bash", "-c", script("stop_running_nodes")).CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(co), "could not be determined")
@@ -455,7 +465,8 @@ func TestLocalnetScriptHoldersBlockButNodesStop(t *testing.T) {
 	}
 	hold := holder("backup-tool", lock)
 	away := holder("backup-tool", elsewhere)
-	time.Sleep(400 * time.Millisecond)
+	waitForOpenFile(t, hold, lock)
+	waitForOpenFile(t, away, elsewhere)
 
 	// The scan sees the holder, through the symlink too.
 	for _, chain := range []string{home, link} {
@@ -496,7 +507,7 @@ func TestLocalnetScriptHoldersBlockButNodesStop(t *testing.T) {
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	_, err = stdin.Write([]byte("exec 3<'" + lock + "'\nread -r _\n"))
 	require.NoError(t, err)
-	time.Sleep(400 * time.Millisecond)
+	waitForOpenFile(t, node, lock)
 
 	out, err = runStopScript(t, home, "open_file_pids")
 	require.NoError(t, err, out)
