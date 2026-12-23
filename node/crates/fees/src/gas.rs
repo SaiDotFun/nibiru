@@ -103,7 +103,8 @@ const PERSISTENT: Prices = Prices {
     iter_next: 30,
 };
 
-/// For stores named `transient_*`, which last one block.
+/// For the transient store of `params`. The other transient stores hold
+/// collections, whose methods in Go all pay the persistent prices.
 const TRANSIENT: Prices = Prices {
     has: 100,
     delete: 100,
@@ -117,7 +118,7 @@ const TRANSIENT: Prices = Prices {
 /// The prices and the free prefix length for a state key.
 fn prices(state_key: &[u8]) -> Result<(&'static Prices, usize)> {
     let (store, key) = nibiru_node_store::split_store_key(state_key)?;
-    let prices = if store.starts_with("transient_") {
+    let prices = if store == "transient_params" {
         &TRANSIENT
     } else {
         &PERSISTENT
