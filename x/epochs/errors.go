@@ -3,7 +3,7 @@ package epochs
 // DONTCOVER
 
 import (
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkioerrors "cosmossdk.io/errors"
 )
 
 // x/epochs module sentinel errors.

@@ -4,7 +4,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 
 	devgaskeeper "github.com/NibiruChain/nibiru/v2/x/devgas/v1/keeper"
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"

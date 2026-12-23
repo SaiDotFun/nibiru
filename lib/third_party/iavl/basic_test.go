@@ -8,8 +8,8 @@ import (
 	"sort"
 	"testing"
 
-	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
-	iavlrand "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/rand"
+	db "github.com/cometbft/cometbft-db"
+	iavlrand "github.com/cosmos/iavl/internal/rand"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

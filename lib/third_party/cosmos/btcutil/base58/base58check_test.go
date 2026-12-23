@@ -7,7 +7,7 @@ package base58_test
 import (
 	"testing"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/btcutil/base58"
+	"github.com/cosmos/btcutil/base58"
 )
 
 var checkEncodingStringTests = []struct {

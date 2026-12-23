@@ -4,8 +4,8 @@ package evm
 import (
 	"math/big"
 
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkioerrors "cosmossdk.io/errors"
+	sdkmath "cosmossdk.io/math"
 	"github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 

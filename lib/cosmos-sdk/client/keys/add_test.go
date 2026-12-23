@@ -11,7 +11,7 @@ import (
 
 	cmtcli "github.com/NibiruChain/nibiru/v2/bft/libs/cli"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/go-bip39"
+	"github.com/cosmos/go-bip39"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"

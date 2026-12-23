@@ -8,7 +8,7 @@ import (
 	"crypto/subtle"
 	"fmt"
 
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkioerrors "cosmossdk.io/errors"
 	"github.com/ethereum/go-ethereum/crypto"
 
 	tmcrypto "github.com/NibiruChain/nibiru/v2/bft/crypto"

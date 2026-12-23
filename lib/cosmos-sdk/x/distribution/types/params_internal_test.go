@@ -3,7 +3,7 @@ package types
 import (
 	"testing"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 	"github.com/stretchr/testify/require"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

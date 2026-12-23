@@ -11,7 +11,7 @@ import (
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-	tmdb "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	tmdb "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	db "github.com/cometbft/cometbft-db"
 	"github.com/google/orderedcode"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

@@ -1,7 +1,7 @@
 package types
 
 import (
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	dbm "github.com/cometbft/cometbft-db"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"

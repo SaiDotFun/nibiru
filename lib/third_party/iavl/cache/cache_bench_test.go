@@ -4,7 +4,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/cache"
+	"github.com/cosmos/iavl/cache"
 )
 
 func BenchmarkAdd(b *testing.B) {

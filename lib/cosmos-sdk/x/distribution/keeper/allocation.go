@@ -1,7 +1,7 @@
 package keeper
 
 import (
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

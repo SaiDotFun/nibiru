@@ -6,9 +6,9 @@ import (
 	"io"
 	"time"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl"
+	dbm "github.com/cometbft/cometbft-db"
 	ics23 "github.com/confio/ics23/go"
+	"github.com/cosmos/iavl"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

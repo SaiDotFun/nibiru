@@ -4,7 +4,7 @@ package evmstate_test
 import (
 	"math/big"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	gethparams "github.com/ethereum/go-ethereum/params"
 	"github.com/stretchr/testify/suite"

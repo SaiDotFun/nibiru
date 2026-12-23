@@ -1,6 +1,6 @@
 package exported
 
-import ics23 "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/ics23/go"
+import ics23 "github.com/cosmos/ics23/go"
 
 // ICS 023 Types Implementation
 //

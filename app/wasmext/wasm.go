@@ -3,7 +3,7 @@ package wasmext
 import (
 	"github.com/NibiruChain/nibiru/v2/evm"
 
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkioerrors "cosmossdk.io/errors"
 
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 

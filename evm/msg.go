@@ -9,9 +9,9 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/holiman/uint256"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkioerrors "cosmossdk.io/errors"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"

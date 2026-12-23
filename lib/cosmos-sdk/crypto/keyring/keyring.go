@@ -15,7 +15,7 @@ import (
 
 	tmcrypto "github.com/NibiruChain/nibiru/v2/bft/crypto"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/go-bip39"
+	"github.com/cosmos/go-bip39"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/input"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"

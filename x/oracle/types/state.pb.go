@@ -4,9 +4,9 @@
 package types
 
 import (
+	cosmossdk_io_math "cosmossdk.io/math"
 	fmt "fmt"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	cosmossdk_io_math "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	_ "github.com/cosmos/cosmos-proto"
 	_ "github.com/cosmos/gogoproto/gogoproto"
 	proto "github.com/cosmos/gogoproto/proto"

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/cache"
+	"github.com/cosmos/iavl/cache"
 	"github.com/stretchr/testify/require"
 )
 

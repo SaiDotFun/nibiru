@@ -1,7 +1,7 @@
 package types
 
 import (
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 )
 
 // names used as root for pool module accounts:

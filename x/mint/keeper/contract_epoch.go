@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

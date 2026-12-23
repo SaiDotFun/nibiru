@@ -4,7 +4,7 @@
 package ledger
 
 import (
-	ledger "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/ledger-cosmos-go"
+	ledger "github.com/cosmos/ledger-cosmos-go"
 )
 
 // If ledger support (build tag) has been enabled, which implies a CGO dependency,

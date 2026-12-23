@@ -3,7 +3,7 @@ package keeper
 import (
 	"fmt"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 	"github.com/armon/go-metrics"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"

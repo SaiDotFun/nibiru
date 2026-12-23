@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	dbm "github.com/cometbft/cometbft-db"
 
 	abcitypes "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"

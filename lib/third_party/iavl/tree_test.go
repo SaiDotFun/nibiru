@@ -12,11 +12,11 @@ import (
 	"strconv"
 	"testing"
 
-	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	db "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	iavlrand "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/rand"
+	iavlrand "github.com/cosmos/iavl/internal/rand"
 )
 
 var (

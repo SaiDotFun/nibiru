@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	db "github.com/cometbft/cometbft-db"
 )
 
 // setupExportTreeBasic sets up a basic tree with a handful of

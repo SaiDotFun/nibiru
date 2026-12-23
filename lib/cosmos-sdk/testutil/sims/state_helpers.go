@@ -10,7 +10,7 @@ import (
 
 	"github.com/cosmos/gogoproto/proto"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 
 	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/cache"
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/encoding"
+	"github.com/cosmos/iavl/cache"
+	"github.com/cosmos/iavl/internal/encoding"
 )
 
 // NOTE: This file favors int64 as opposed to int for size/counts.

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	tmdb "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	tmdb "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

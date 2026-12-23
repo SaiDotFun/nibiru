@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	db "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 

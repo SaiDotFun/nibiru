@@ -7,7 +7,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkioerrors "cosmossdk.io/errors"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 

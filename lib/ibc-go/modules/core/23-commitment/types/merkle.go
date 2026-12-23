@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/url"
 
-	ics23 "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/ics23/go"
 	"github.com/cosmos/gogoproto/proto"
+	ics23 "github.com/cosmos/ics23/go"
 
 	tmcrypto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/crypto"
 

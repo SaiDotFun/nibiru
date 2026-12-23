@@ -4,7 +4,7 @@ import (
 	"math/big"
 	"strconv"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 	gogoproto "github.com/cosmos/gogoproto/proto"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

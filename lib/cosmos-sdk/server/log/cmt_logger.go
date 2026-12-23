@@ -1,7 +1,7 @@
 package server
 
 import (
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/log"
+	"cosmossdk.io/log"
 	"github.com/rs/zerolog"
 
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"

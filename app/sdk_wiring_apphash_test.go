@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

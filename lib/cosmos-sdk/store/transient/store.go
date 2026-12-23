@@ -1,7 +1,7 @@
 package transient
 
 import (
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/dbadapter"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"

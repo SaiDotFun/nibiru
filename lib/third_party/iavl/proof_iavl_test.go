@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	db "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 )
 

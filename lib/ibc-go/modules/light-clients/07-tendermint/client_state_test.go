@@ -3,7 +3,7 @@ package tendermint_test
 import (
 	"time"
 
-	ics23 "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/ics23/go"
+	ics23 "github.com/cosmos/ics23/go"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 

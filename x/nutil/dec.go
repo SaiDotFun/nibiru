@@ -5,7 +5,7 @@ import (
 	"math/big"
 	"strings"
 
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
 )
 
 const (

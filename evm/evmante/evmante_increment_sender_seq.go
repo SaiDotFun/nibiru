@@ -4,7 +4,7 @@ package evmante
 import (
 	"fmt"
 
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkioerrors "cosmossdk.io/errors"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"

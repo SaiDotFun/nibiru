@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/cockroachdb/pebble"
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 	"golang.org/x/time/rate"
 

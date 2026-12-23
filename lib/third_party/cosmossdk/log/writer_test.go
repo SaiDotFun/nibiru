@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/log"
+	"cosmossdk.io/log"
 )
 
 func TestFilteredWriter(t *testing.T) {

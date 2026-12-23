@@ -5,7 +5,7 @@ import (
 	"io"
 	"os"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 

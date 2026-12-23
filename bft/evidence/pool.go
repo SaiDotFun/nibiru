@@ -11,7 +11,7 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 	gogotypes "github.com/cosmos/gogoproto/types"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	dbm "github.com/cometbft/cometbft-db"
 
 	clist "github.com/NibiruChain/nibiru/v2/bft/libs/clist"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

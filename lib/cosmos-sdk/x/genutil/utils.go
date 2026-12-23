@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/go-bip39"
+	"github.com/cosmos/go-bip39"
 
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmed25519 "github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"

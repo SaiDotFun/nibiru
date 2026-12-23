@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	"cosmossdk.io/math"
 )
 
 // update rewrites testdata/consensus_golden.txt from the current code.

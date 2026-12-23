@@ -30,7 +30,7 @@ import (
 	"slices"
 	"sync"
 
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	dbm "github.com/cometbft/cometbft-db"
 	gogotypes "github.com/cosmos/gogoproto/types"
 	"golang.org/x/sync/errgroup"
 

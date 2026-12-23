@@ -3,7 +3,7 @@ package sudo
 import (
 	"fmt"
 
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkioerrors "cosmossdk.io/errors"
 )
 
 var (

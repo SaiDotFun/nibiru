@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
-	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkioerrors "cosmossdk.io/errors"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

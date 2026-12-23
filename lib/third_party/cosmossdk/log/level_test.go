@@ -3,7 +3,8 @@ package log_test
 import (
 	"testing"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/log"
+
+	"cosmossdk.io/log"
 )
 
 func TestParseLogLevel(t *testing.T) {
@@ -88,3 +89,4 @@ func TestParseLogLevel(t *testing.T) {
 		t.Errorf("expected filter to return true for state:debug")
 	}
 }
+

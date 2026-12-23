@@ -5,8 +5,8 @@ import (
 	"maps"
 	"time"
 
-	tmdb "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	sdkmath "cosmossdk.io/math"
+	tmdb "github.com/cometbft/cometbft-db"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

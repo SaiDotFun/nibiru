@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	"cosmossdk.io/math"
 )
 
 type intTestSuite struct {

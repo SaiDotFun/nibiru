@@ -5,8 +5,8 @@ import (
 	"time"
 
 	"cosmossdk.io/depinject"
-	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/log"
-	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
+	"cosmossdk.io/log"
+	sdkmath "cosmossdk.io/math"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 

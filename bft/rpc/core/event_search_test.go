@@ -13,7 +13,7 @@ import (
 	rpc "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/server"
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	tmtypes "github.com/NibiruChain/nibiru/v2/bft/types"
-	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 )
 
