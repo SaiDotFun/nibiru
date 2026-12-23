@@ -1,6 +1,7 @@
 //! JSON-RPC over HTTP POST and WebSocket, at the same address.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,16 +78,22 @@ pub(crate) struct Server {
     pub(crate) heads: Heads,
 }
 
-/// Serves `api` until this future is dropped.
+/// Serves `api` until `stop` resolves. Running requests then get `limits.time`
+/// to finish, and WebSockets close at once.
 pub async fn serve(
     listener: TcpListener,
     api: Arc<EthApi>,
     limits: ServerLimits,
+    stop: impl Future<Output = ()>,
 ) {
-    accept(listener, Arc::new(Server::new(api, limits))).await;
+    accept(listener, Arc::new(Server::new(api, limits)), stop).await;
 }
 
-async fn accept(listener: TcpListener, server: Arc<Server>) {
+async fn accept(
+    listener: TcpListener,
+    server: Arc<Server>,
+    stop: impl Future<Output = ()>,
+) {
     let limits = transport::Limits {
         connections: server.limits.connections,
         body_bytes: server.limits.body,
@@ -94,7 +101,7 @@ async fn accept(listener: TcpListener, server: Arc<Server>) {
         idle_time: server.limits.idle_time,
         ..Default::default()
     };
-    transport::serve(listener, routes(server), limits).await;
+    transport::serve_until(listener, routes(server), limits, stop).await;
 }
 
 fn routes(server: Arc<Server>) -> Router {
