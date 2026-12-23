@@ -111,10 +111,10 @@ func TestRetiredFeegrantTxDecodes(t *testing.T) {
 	require.NotContains(t, app.ModuleBasics, feegrant.ModuleName)
 }
 
-// TestRetiredVestingTypesDecode checks that vesting messages and accounts
-// decode with the app's codec although no vesting module runs, and that no
-// handler routes the message.
-func TestRetiredVestingTypesDecode(t *testing.T) {
+// TestVestingTypesStayUnregistered checks that vesting messages and accounts
+// still fail to decode, as they always have on Nibiru: a vesting tx is
+// rejected before the ante handler charges fees or raises the sequence.
+func TestVestingTypesStayUnregistered(t *testing.T) {
 	nibiru, _ := testapp.NewNibiruTestAppAndContext()
 	from, to := testutil.NewAccAddress(), testutil.NewAccAddress()
 	coins := sdk.NewCoins(sdk.NewInt64Coin("unibi", 10))
@@ -125,16 +125,16 @@ func TestRetiredVestingTypesDecode(t *testing.T) {
 	require.NoError(t, builder.SetMsgs(create))
 	bz, err := txCfg.TxEncoder()(builder.GetTx())
 	require.NoError(t, err)
-	decoded, err := txCfg.TxDecoder()(bz)
-	require.NoError(t, err)
-	require.Equal(t, create, decoded.GetMsgs()[0])
-	require.Nil(t, nibiru.MsgServiceRouter().Handler(create))
+	_, err = txCfg.TxDecoder()(bz)
+	require.Error(t, err)
 
 	account := vestingtypes.NewContinuousVestingAccount(
 		authtypes.NewBaseAccountWithAddress(to), coins, 1_000_000_000, 2_000_000_000)
 	packed, err := codectypes.NewAnyWithValue(account)
 	require.NoError(t, err)
 	var got authtypes.AccountI
-	require.NoError(t, nibiru.InterfaceRegistry().UnpackAny(packed, &got))
-	require.Equal(t, account, got)
+	// Decode from bytes, as from the wire: NewAnyWithValue caches the value.
+	wire := &codectypes.Any{TypeUrl: packed.TypeUrl, Value: packed.Value}
+	require.ErrorContains(t, nibiru.InterfaceRegistry().UnpackAny(wire, &got),
+		"no concrete type registered")
 }
