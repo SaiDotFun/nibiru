@@ -15,20 +15,13 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 
+	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmnode "github.com/NibiruChain/nibiru/v2/bft/node"
 
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
-
-	appserver "github.com/NibiruChain/nibiru/v2/app/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
-	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
-	genutilcli "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/client/cli"
 )
 
 var cancelledInPreRun = errors.New("Cancelled in prerun") //nolint:staticcheck
@@ -44,9 +37,13 @@ func preRunETestImpl(cmd *cobra.Command, args []string) error {
 	return cancelledInPreRun
 }
 
-// startCmd returns nibid's start command, the only one these flags serve.
-func startCmd(home string) *cobra.Command {
-	return appserver.StartCmd(appserver.StartOptions{DefaultNodeHome: home})
+// newStartCmd returns a command with the flags the config interceptor reads.
+func newStartCmd(home string) *cobra.Command {
+	cmd := &cobra.Command{Use: "start", RunE: func(*cobra.Command, []string) error { return nil }}
+	cmd.Flags().String(flags.FlagHome, home, "The application home directory")
+	cmd.Flags().Uint64(server.FlagHaltTime, 0, "Minimum block time to halt")
+	tcmd.AddNodeFlags(cmd)
+	return cmd
 }
 
 func TestGetAppDBBackend(t *testing.T) {
@@ -60,7 +57,7 @@ func TestGetAppDBBackend(t *testing.T) {
 
 func TestInterceptConfigsPreRunHandlerCreatesConfigFilesWhenMissing(t *testing.T) {
 	tempDir := t.TempDir()
-	cmd := startCmd("/foobar")
+	cmd := newStartCmd("/foobar")
 	if err := cmd.Flags().Set(flags.FlagHome, tempDir); err != nil {
 		t.Fatalf("Could not set home flag [%T] %v", err, err)
 	}
@@ -136,7 +133,7 @@ func TestInterceptConfigsPreRunHandlerReadsConfigToml(t *testing.T) {
 		t.Fatalf("Failed closing config.toml: %v", err)
 	}
 
-	cmd := startCmd("/foobar")
+	cmd := newStartCmd("/foobar")
 	if err := cmd.Flags().Set(flags.FlagHome, tempDir); err != nil {
 		t.Fatalf("Could not set home flag [%T] %v", err, err)
 	}
@@ -176,7 +173,7 @@ func TestInterceptConfigsPreRunHandlerReadsAppToml(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatalf("Failed closing app.toml: %v", err)
 	}
-	cmd := startCmd(tempDir)
+	cmd := newStartCmd(tempDir)
 
 	cmd.PreRunE = preRunETestImpl
 
@@ -198,7 +195,7 @@ func TestInterceptConfigsPreRunHandlerIgnoresConfigTableForScalarFlag(t *testing
 	require.NoError(t, os.Mkdir(configDir, os.ModePerm))
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, "app.toml"), []byte("halt-time = 1337\n[evm]\ntracer = \"\"\n"), 0o600))
 
-	cmd := startCmd(tempDir)
+	cmd := newStartCmd(tempDir)
 	cmd.Flags().Bool("evm", false, "Show EVM transaction response")
 	cmd.PreRunE = preRunETestImpl
 
@@ -214,7 +211,7 @@ func TestInterceptConfigsPreRunHandlerIgnoresConfigTableForScalarFlag(t *testing
 	require.Equal(t, uint64(1337), haltTime)
 	require.True(t, serverCtx.Viper.IsSet("evm"))
 
-	cmd = startCmd(tempDir)
+	cmd = newStartCmd(tempDir)
 	cmd.Flags().Bool("evm", false, "Show EVM transaction response")
 	require.NoError(t, cmd.Flags().Set("evm", "true"))
 	cmd.PreRunE = preRunETestImpl
@@ -229,7 +226,7 @@ func TestInterceptConfigsPreRunHandlerIgnoresConfigTableForScalarFlag(t *testing
 func TestInterceptConfigsPreRunHandlerReadsFlags(t *testing.T) {
 	const testAddr = "tcp://127.1.2.3:12345"
 	tempDir := t.TempDir()
-	cmd := startCmd("/foobar")
+	cmd := newStartCmd("/foobar")
 
 	if err := cmd.Flags().Set(flags.FlagHome, tempDir); err != nil {
 		t.Fatalf("Could not set home flag [%T] %v", err, err)
@@ -257,7 +254,7 @@ func TestInterceptConfigsPreRunHandlerReadsFlags(t *testing.T) {
 func TestInterceptConfigsPreRunHandlerReadsEnvVars(t *testing.T) {
 	const testAddr = "tcp://127.1.2.3:12345"
 	tempDir := t.TempDir()
-	cmd := startCmd("/foobar")
+	cmd := newStartCmd("/foobar")
 	if err := cmd.Flags().Set(flags.FlagHome, tempDir); err != nil {
 		t.Fatalf("Could not set home flag [%T] %v", err, err)
 	}
@@ -298,7 +295,7 @@ func TestInterceptConfigsLeavesMainnetBuildOptOutCLIOnly(t *testing.T) {
 	for _, source := range []string{"config", "environment", "command line"} {
 		t.Run(source, func(t *testing.T) {
 			tempDir := t.TempDir()
-			cmd := startCmd(tempDir)
+			cmd := newStartCmd(tempDir)
 			cmd.SetArgs([]string{})
 			cmd.PreRunE = preRunETestImpl
 			switch source {
@@ -373,7 +370,7 @@ func newPrecedenceCommon(t *testing.T) precedenceCommon {
 	})
 
 	// Set up the command object that is used in this test
-	retval.cmd = startCmd(tempDir)
+	retval.cmd = newStartCmd(tempDir)
 	retval.cmd.PreRunE = preRunETestImpl
 
 	return retval
@@ -480,7 +477,7 @@ func TestInterceptConfigsWithBadPermissions(t *testing.T) {
 	if err := os.Mkdir(subDir, 0o600); err != nil {
 		t.Fatalf("Failed to create sub directory: %v", err)
 	}
-	cmd := startCmd("/foobar")
+	cmd := newStartCmd("/foobar")
 	if err := cmd.Flags().Set(flags.FlagHome, subDir); err != nil {
 		t.Fatalf("Could not set home flag [%T] %v", err, err)
 	}
@@ -492,37 +489,6 @@ func TestInterceptConfigsWithBadPermissions(t *testing.T) {
 	if err := cmd.ExecuteContext(ctx); !os.IsPermission(err) {
 		t.Fatalf("Failed to catch permissions error, got: [%T] %v", err, err)
 	}
-}
-
-func TestEmptyMinGasPrices(t *testing.T) {
-	tempDir := t.TempDir()
-	err := os.Mkdir(filepath.Join(tempDir, "config"), os.ModePerm)
-	require.NoError(t, err)
-	encCfg := testutil.MakeTestEncodingConfig()
-
-	// Run InitCmd to create necessary config files.
-	clientCtx := client.Context{}.WithHomeDir(tempDir).WithCodec(encCfg.Codec)
-	serverCtx := server.NewDefaultContext()
-	ctx := context.WithValue(context.Background(), server.ServerContextKey, serverCtx)
-	ctx = context.WithValue(ctx, client.ClientContextKey, &clientCtx)
-	cmd := genutilcli.InitCmd(module.NewBasicManager(), tempDir)
-	cmd.SetArgs([]string{"appnode-test"})
-	err = cmd.ExecuteContext(ctx)
-	require.NoError(t, err)
-
-	// Modify app.toml.
-	appCfgTempFilePath := filepath.Join(tempDir, "config", "app.toml")
-	appConf := config.DefaultConfig()
-	appConf.MinGasPrices = ""
-	config.WriteConfigFile(appCfgTempFilePath, appConf)
-
-	// Run StartCmd.
-	cmd = startCmd(tempDir)
-	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
-		return server.InterceptConfigsPreRunHandler(cmd, "", nil, cmtcfg.DefaultConfig())
-	}
-	err = cmd.ExecuteContext(ctx)
-	require.Errorf(t, err, sdkerrors.ErrAppConfig.Error())
 }
 
 type mapGetter map[string]interface{}

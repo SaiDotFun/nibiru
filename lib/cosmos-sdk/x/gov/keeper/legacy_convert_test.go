@@ -1,4 +1,4 @@
-package v3_test
+package keeper_test
 
 import (
 	"testing"
@@ -10,7 +10,7 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
-	v3 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/migrations/v3"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/keeper"
 	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
@@ -50,7 +50,7 @@ func TestConvertToLegacyProposal(t *testing.T) {
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			proposal.FinalTallyResult = &tc.tallyResult
-			v1beta1Proposal, err := v3.ConvertToLegacyProposal(proposal)
+			v1beta1Proposal, err := keeper.ConvertToLegacyProposal(proposal)
 			if tc.expErr {
 				require.Error(t, err)
 			} else {
@@ -86,7 +86,7 @@ func TestConvertToLegacyProposalContent(t *testing.T) {
 		FinalTallyResult: &tallyResult,
 	}
 
-	legacyP, err := v3.ConvertToLegacyProposal(proposal)
+	legacyP, err := keeper.ConvertToLegacyProposal(proposal)
 	require.NoError(t, err)
 	tp, ok := legacyP.Content.GetCachedValue().(*upgradetypes.MsgSoftwareUpgrade)
 	require.Truef(t, ok, "expected *MsgSoftwareUpgrade, got %T", legacyP.Content.GetCachedValue())
@@ -96,7 +96,7 @@ func TestConvertToLegacyProposalContent(t *testing.T) {
 	proposal.Status = v1.StatusFailed
 	proposal.Messages, err = tx.SetMsgs([]sdk.Msg{&msg, &msg})
 	require.NoError(t, err)
-	_, err = v3.ConvertToLegacyProposal(proposal)
+	_, err = keeper.ConvertToLegacyProposal(proposal)
 	require.ErrorIs(t, sdkerrors.ErrInvalidType, err)
 
 	// A failed proposal without messages still requires a valid tally.
@@ -104,12 +104,12 @@ func TestConvertToLegacyProposalContent(t *testing.T) {
 	invalidTally := tallyResult
 	invalidTally.YesCount = ""
 	proposal.FinalTallyResult = &invalidTally
-	_, err = v3.ConvertToLegacyProposal(proposal)
+	_, err = keeper.ConvertToLegacyProposal(proposal)
 	require.Error(t, err)
 
 	proposal.FinalTallyResult = &tallyResult
 	proposal.Status = v1.StatusDepositPeriod
-	_, err = v3.ConvertToLegacyProposal(proposal)
+	_, err = keeper.ConvertToLegacyProposal(proposal)
 	require.ErrorIs(t, sdkerrors.ErrInvalidType, err)
 }
 
@@ -161,7 +161,7 @@ func TestConvertToLegacyTallyResult(t *testing.T) {
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			_, err := v3.ConvertToLegacyTallyResult(&tc.tallyResult)
+			_, err := keeper.ConvertToLegacyTallyResult(&tc.tallyResult)
 			if tc.expErr {
 				require.Error(t, err)
 			} else {
@@ -194,7 +194,7 @@ func TestConvertToLegacyVote(t *testing.T) {
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			vote.Options = tc.options
-			v1beta1Vote, err := v3.ConvertToLegacyVote(vote)
+			v1beta1Vote, err := keeper.ConvertToLegacyVote(vote)
 			if tc.expErr {
 				require.Error(t, err)
 			} else {
@@ -215,7 +215,7 @@ func TestConvertToLegacyDeposit(t *testing.T) {
 		Amount:     sdk.NewCoins(sdk.NewCoin(sdk.DefaultBondDenom, sdk.NewInt(1))),
 	}
 
-	v1beta1Deposit := v3.ConvertToLegacyDeposit(&deposit)
+	v1beta1Deposit := keeper.ConvertToLegacyDeposit(&deposit)
 	require.Equal(t, v1beta1Deposit.ProposalId, deposit.ProposalId)
 	require.Equal(t, v1beta1Deposit.Depositor, deposit.Depositor)
 	require.Equal(t, v1beta1Deposit.Amount[0], deposit.Amount[0])
