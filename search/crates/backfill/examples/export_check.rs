@@ -1,0 +1,50 @@
+//! Compares every exported block with the same block read over a node's RPC:
+//!
+//! export_check NODE_URL EXPORTER [ARG...]
+
+use nibiru_search_backfill::Export;
+use nibiru_search_feed::{Options, RpcSource, MAX_RUN};
+use nibiru_search_types::BlockSource;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [url, exporter, rest @ ..] = &args[..] else {
+        return Err("usage: export_check NODE_URL EXPORTER [ARG...]".into());
+    };
+    let mut command = std::process::Command::new(exporter);
+    command.args(rest);
+    let mut export = Export::spawn(command)?;
+    let mut node = RpcSource::connect(url, Options::default())?;
+    let (first, last) = (export.base(), export.latest()?);
+    let (mut next, mut txs, mut events) = (first, 0, 0);
+    while next <= last {
+        let max = MAX_RUN.min((last - next + 1) as usize);
+        let from_node = node.fetch(next, max)?;
+        if from_node.is_empty() {
+            return Err(format!("the node has no block {next}").into());
+        }
+        let exported = export.fetch(next, from_node.len())?;
+        if exported.len() != from_node.len() {
+            return Err(format!("the export is short at height {next}").into());
+        }
+        for (a, b) in exported.iter().zip(&from_node) {
+            if a != b {
+                let height = a.height;
+                return Err(format!(
+                    "height {height} differs\nexport: {a:?}\nnode: {b:?}"
+                )
+                .into());
+            }
+            txs += a.txs.len();
+            events += a.block_events.len();
+            events += a.txs.iter().map(|tx| tx.events.len()).sum::<usize>();
+        }
+        next += exported.len() as u64;
+    }
+    println!(
+        "{} blocks from {first} to {last}, {txs} transactions, \
+         {events} events: no difference",
+        next - first
+    );
+    Ok(())
+}
