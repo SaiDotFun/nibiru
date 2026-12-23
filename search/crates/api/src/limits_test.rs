@@ -332,7 +332,8 @@ async fn a_bound_above_the_known_height_is_checked_with_the_node() {
     // The chain has not grown, so the bound is open, as in Go.
     let (_dir, port) = serve(&blocks(), FAST, &[at_height(5)], Some(4)).await;
     let (status, body) = get(port, &searches[0]).await;
-    assert_eq!((status, &body["result"]["total_count"]), (200, &"4".into()), "{body}");
+    // Four inclusions, but the one that is there twice counts once.
+    assert_eq!((status, &body["result"]["total_count"]), (200, &"3".into()), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -466,4 +467,68 @@ async fn finished_replies_share_a_limit() {
         assert!(Instant::now() < end, "the share was not given back");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// An index to which another process adds the last blocks: the first `left`
+/// reads see `before`, later ones `after`.
+struct Growing {
+    before: Fjall,
+    after: Fjall,
+    left: Arc<AtomicUsize>,
+}
+
+impl Engine for Growing {
+    type Snapshot = <Fjall as Engine>::Snapshot;
+
+    fn snapshot(&self) -> nibiru_search_types::Result<Self::Snapshot> {
+        let less = |left: usize| left.checked_sub(1);
+        match self.left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, less) {
+            Ok(_) => self.before.snapshot(),
+            Err(_) => self.after.snapshot(),
+        }
+    }
+
+    fn commit(&self, _: Vec<nibiru_search_store::Entry>) -> nibiru_search_types::Result<()> {
+        unreachable!("both indexes are complete")
+    }
+
+    fn table_bytes(&self, table: nibiru_search_store::Table) -> nibiru_search_types::Result<u64> {
+        self.after.table_bytes(table)
+    }
+}
+
+/// The hash is read before the coverage. A block that is indexed in between
+/// must not turn an existing transaction into one that does not exist.
+#[test]
+fn a_transaction_indexed_during_its_lookup_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = |name: &str, blocks: &[BlockRecord]| {
+        let path = dir.path().join(name);
+        Store::open_fjall(&path, 1 << 20).unwrap().append(blocks).unwrap();
+        Fjall::open(&path, 1 << 20).unwrap()
+    };
+    let left = Arc::new(AtomicUsize::new(usize::MAX));
+    let engine = Growing {
+        before: index("before", &blocks()[..2]),
+        after: index("after", &blocks()),
+        left: left.clone(),
+    };
+    let progress = Arc::new(Progress::default());
+    progress.saw(4);
+    let api = Api {
+        store: Arc::new(Store::new(engine).unwrap()),
+        evm: Arc::new(EvmIndex::open(dir.path().join("evm"), 1).unwrap()),
+        node: Node::new(vec!["http://127.0.0.1:1".into()], Duration::from_secs(1)),
+        progress,
+        first_height: 1,
+        max_lag: 1,
+    };
+    // Block 3 has the transaction. Only the first read comes before it.
+    left.store(1, Ordering::Relaxed);
+    let hash = json::hash(&tx(1, "t3", vec![]).hash);
+    let args = Args::from_uri(HashMap::from([("hash".into(), format!("0x{hash}"))]));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let found = api.call("tx", &args, deadline, &|| Ok(())).unwrap();
+    let found: Value = serde_json::from_str(&found).unwrap();
+    assert_eq!((&found["hash"], &found["height"]), (&hash.into(), &"3".into()));
 }
