@@ -82,6 +82,17 @@ def read_counts(report: str) -> str:
     )
 
 
+def stream_use(log: pathlib.Path) -> str:
+    """Whether the service took blocks from the stream until the end."""
+    lines = [line for line in log.read_text().splitlines() if line.startswith("block stream:")]
+    if not any("in use from height" in line for line in lines):
+        raise RuntimeError(f"the service never used the stream: {lines[-1:]}")
+    left = [line for line in lines if "Continuing over RPC" in line]
+    if "in use from height" not in lines[-1]:
+        raise RuntimeError(f"the stream was not in use at the end: {lines[-1]}")
+    return f"in use at the end, left {len(left)} times"
+
+
 class Run:
     def __init__(self, options):
         self.options = options
@@ -112,6 +123,9 @@ class Run:
     def service_result(self, method: str, **params):
         return chain.Localnet._result(chain.call(self.service_url, method, params), method)
 
+    def stream_flags(self) -> list:
+        return ["--stream", self.options.stream] if self.options.stream else []
+
     def start_service(self) -> subprocess.Popen:
         log = (self.options.work / "service.log").open("w")
         command = [
@@ -121,6 +135,7 @@ class Run:
             "--chain-id", self.node.chain_id,
             "--listen", f"127.0.0.1:{self.options.listen}",
             "--blocks-per-second", "100000",
+            *self.stream_flags(),
         ]  # fmt: skip
         process = subprocess.Popen([str(c) for c in command], stdout=log, stderr=log)
 
@@ -205,6 +220,7 @@ class Run:
             "memory-service",
             sys.executable, scripts / "r4_service.py", "service", self.options.service,
             self.options.node, self.node.chain_id, work / "memory-index", self.options.listen + 1,
+            *self.stream_flags(),
         )  # fmt: skip
         self.tool(
             "memory-node",
@@ -250,6 +266,8 @@ class Run:
             self.step("loaded transactions", lambda: self.same_transactions(load))
             self.step("ranges with a slash", lambda: self.slash_ranges(last))
             self.step("random comparison", self.random_comparison)
+            if options.stream:
+                self.step("block stream", lambda: stream_use(options.work / "service.log"))
         finally:
             service.terminate()
             code = service.wait(30)
@@ -267,6 +285,7 @@ def main() -> None:
     parser.add_argument("--searchbench", type=pathlib.Path, required=True)
     parser.add_argument("--memory", type=pathlib.Path, help="without it, memory is not measured")
     parser.add_argument("--work", type=pathlib.Path, required=True, help="a new directory")
+    parser.add_argument("--stream", type=pathlib.Path, help="socket of the node's block stream")
     parser.add_argument("--listen", type=int, default=LISTEN, help="uses the next port too")
     parser.add_argument("--rounds", type=int, default=20)
     parser.add_argument("--wait", type=float, default=120, help="seconds for the node and index")
