@@ -12,6 +12,10 @@ blocks with all four signatures. Then:
 3. Governance passes a software upgrade without store changes. Every node halts at
    that height and goes on with --next-nibid, which has the handler. Build it with
    -tags "pebbledb nibiru_upgrade_e2e_next".
+4. One node rolls its last block back, without and with --hard, and gets it again.
+
+With --live-switch the nodes copy their state while they run, and switch at a
+restart. With --late-node one of them block-syncs through the switch height.
 
 A failed check is recorded and the run goes on; the exit code is nonzero if any
 failed.
@@ -29,7 +33,6 @@ import json
 import os
 import random
 import re
-import shutil
 import shutil
 import signal
 import subprocess
