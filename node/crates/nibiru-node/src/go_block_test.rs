@@ -11,7 +11,7 @@ use nibiru_node_abci::{abci::*, Application};
 use nibiru_node_fees::TxGas;
 use nibiru_node_store::{split_store_key, store_key, FlatStore};
 use nibiru_node_types::{
-    Batch, BlockCtx, GasMeter, KvRead, KvWrite, MemStore, StateStore,
+    AnyMsg, Batch, BlockCtx, GasMeter, KvRead, KvWrite, MemStore, StateStore,
 };
 use nibiru_node_wasm_host::{self as wasm, Chain, ChainQuery, Ctx};
 use nibiru_std::cw::{BankQuery, Binary};
@@ -34,6 +34,10 @@ struct File {
     /// The events and validator updates of Go's EndBlock.
     end: String,
     #[serde(default)]
+    evm_genesis: String,
+    #[serde(default)]
+    evm_records: BTreeMap<String, String>,
+    #[serde(default)]
     queries: Vec<Query>,
     /// Transactions for the next block that call the Wasm precompile.
     #[serde(default)]
@@ -41,6 +45,8 @@ struct File {
     /// Queries of contracts, on the state before the block.
     #[serde(default)]
     contract_queries: Vec<ContractQuery>,
+    #[serde(default)]
+    upgrades: Vec<UpgradeMessage>,
     /// The Wasm section that Go exports from the state before the block, with
     /// a role for one contract. The test adds the codes' bytes.
     #[serde(default)]
@@ -130,7 +136,10 @@ fn repo() -> PathBuf {
 
 /// The committed contract of a Go module.
 pub(crate) fn code(module: &str) -> Vec<u8> {
-    let path = format!("x/{module}/x_{module}.wasm.gz");
+    unzipped(&format!("x/{module}/x_{module}.wasm.gz"))
+}
+
+fn unzipped(path: &str) -> Vec<u8> {
     let file = std::fs::File::open(repo().join(path));
     let mut code = vec![];
     flate2::read::GzDecoder::new(file.unwrap())
@@ -181,9 +190,16 @@ fn replay(dir: &Path, file: &File) -> NodeApp {
     let hackatom =
         std::fs::read(repo().join("x/wasm/testdata/hackatom.wasm")).unwrap();
     let oracle = std::fs::read(repo().join("x/oracle/x_oracle.wasm")).unwrap();
+    let registry = unzipped("evm/evmtest/testdata/wasm_20_registry.wasm.gz");
     // Every block asks the second for a due upgrade and the third for the
     // consensus parameters.
-    let codes = [hackatom, code("upgrade"), code("consensus"), oracle];
+    let codes = [
+        hackatom,
+        code("upgrade"),
+        code("consensus"),
+        oracle,
+        registry,
+    ];
     let config = Config {
         wasm_dir: dir.join("wasm"),
         min_gas_prices: vec![],
@@ -333,6 +349,13 @@ fn a_block_of_ethereum_transactions_gives_what_the_go_node_gives() {
         "{count} differences\n{}",
         wrong.join("\n")
     );
+}
+
+#[test]
+fn aliases_and_evm_parameters_are_what_the_go_node_gives() {
+    let file =
+        serde_json::from_str(include_str!("../testdata/alias_block.json"));
+    replay(tempfile::tempdir().unwrap().path(), &file.unwrap());
 }
 
 /// Whatever a client sends is an answer with a code. An `Err` would stop the
@@ -509,6 +532,130 @@ fn contracts_get_the_answers_of_the_go_node() {
         queries.len(),
         wrong.join("\n")
     );
+}
+
+#[derive(Deserialize)]
+struct UpgradeMessage {
+    msg: String,
+    #[serde(default)]
+    error: String,
+    gas: u64,
+    events: Vec<Vec<String>>,
+    changes: BTreeMap<String, Option<String>>,
+}
+
+#[test]
+fn governance_schedules_and_cancels_upgrades_like_the_go_node() {
+    let file = recorded();
+    let before = recorded_state();
+    let dir = tempfile::tempdir().unwrap();
+    let modules = crate::steps::tests::modules(dir.path());
+    modules.wasm.restore_code(&code("upgrade")).unwrap();
+    let mut state = MemStore::default();
+    for (key, value) in &before {
+        state.set(key, value).unwrap();
+    }
+    // An earlier failure to select a height, which each request clears.
+    state.set(&store_key("upgrade", &[5]), b"{}").unwrap();
+
+    let header = Header::decode(&b64(&file.header)[..]).unwrap();
+    let block = crate::block::block_ctx(&header).unwrap();
+    assert!(!file.upgrades.is_empty());
+    for (i, want) in file.upgrades.iter().enumerate() {
+        let any = prost_types::Any::decode(&b64(&want.msg)[..]).unwrap();
+        let msg = AnyMsg {
+            type_url: any.type_url,
+            value: any.value,
+        };
+        let gas = &mut TxGas::finite(10_000_000);
+        let result = crate::messages::run(
+            &modules.wasm,
+            &Ctx::new(&block),
+            &mut state,
+            gas,
+            &msg,
+        );
+        match result {
+            Ok(done) => {
+                let events = done.unwrap().events.into_iter().map(|event| {
+                    let attributes = event.attributes.into_iter();
+                    let texts = attributes.flat_map(|(k, v)| [k, v]);
+                    [event.kind].into_iter().chain(texts).collect::<Vec<_>>()
+                });
+                assert_eq!(events.collect::<Vec<_>>(), want.events, "{i}");
+                assert_eq!(want.error, "", "{i}");
+                assert_eq!(gas.used(), want.gas, "{i}");
+            }
+            Err(wasm::Error::Abci {
+                codespace,
+                code,
+                message,
+                ..
+            }) => {
+                let error = format!("{codespace}/{code}: {message}");
+                assert_eq!(error, want.error, "{i}");
+            }
+            Err(error) => panic!("{i}: {error}, Go: {}", want.error),
+        }
+        let mut records = before.clone();
+        for (key, value) in &want.changes {
+            match value {
+                Some(value) => records.insert(state_key(key), b64(value)),
+                None => records.remove(&state_key(key)),
+            };
+        }
+        let ours = state.range(None, None, false).unwrap();
+        let ours: BTreeMap<_, _> = ours.map(|r| r.unwrap()).collect();
+        assert!(ours == records, "{i}: other records than Go's");
+    }
+}
+
+/// Also the contracts with their storage, and the mappings with their indexes.
+#[test]
+fn the_evm_section_of_a_go_genesis_restores_every_record() {
+    let file = recorded_evm();
+    let dir = tempfile::tempdir().unwrap();
+    let modules = crate::steps::tests::modules(dir.path());
+    let mut state = MemStore::default();
+    // The accounts of the contracts come with the auth section.
+    let changes = file.changes.iter();
+    let changes = changes.filter_map(|(k, v)| Some((k, v.as_ref()?)));
+    for (key, value) in file.state.iter().chain(changes) {
+        if key.starts_with("acc/") {
+            state.set(&state_key(key), &b64(value)).unwrap();
+        }
+    }
+    let accounts = state.range(None, None, false).unwrap().count();
+    let sections = format!("{{\"evm\":{}}}", file.evm_genesis);
+    genesis::init(&mut state, &modules.wasm, &sections).unwrap();
+
+    let records = state.range(None, None, false).unwrap().map(|r| r.unwrap());
+    let (evm, rest): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        records.partition(|(key, _)| split_store_key(key).unwrap().0 == "evm");
+    assert_eq!(rest.len(), accounts, "no other record");
+    let slots = store_key("evm", &[2]);
+    let genesis = file.evm_genesis.to_lowercase();
+    let exported = |key: &[u8]| match key.strip_prefix(&slots[..]) {
+        // Go leaves out the storage of a contract without code.
+        Some(slot) => genesis.contains(&hex::encode(&slot[..20])),
+        // And the wei that the open block moved.
+        None => !key.starts_with(&store_key("evm", &[8])),
+    };
+    let want: BTreeMap<_, _> = file
+        .evm_records
+        .iter()
+        .map(|(k, v)| (state_key(k), b64(v)))
+        .filter(|(key, _)| exported(key))
+        .collect();
+    assert!(want.keys().any(|key| key.starts_with(&slots)));
+    assert!(evm == want, "{} records, Go has {}", evm.len(), want.len());
+
+    // A contract without its account is refused.
+    let error =
+        genesis::init(&mut MemStore::default(), &modules.wasm, &sections)
+            .unwrap_err()
+            .to_string();
+    assert!(error.contains("no account"), "{error}");
 }
 
 /// The import writes the records that the Go node had when it exported them.

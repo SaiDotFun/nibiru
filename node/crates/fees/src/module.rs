@@ -23,6 +23,8 @@ use nibiru_std::proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use prost::Message;
 use ruint::aliases::U256;
 
+pub use wire::PageRequest;
+
 use crate::bank::{event, BALANCES, STORE, SUPPLY};
 use crate::coin::parse_amount;
 use crate::keys::{has, key};
@@ -304,7 +306,8 @@ mod wire {
         pub pagination: Option<PageRequest>,
     }
 
-    /// Go tells an empty key from an absent one.
+    /// `cosmos.base.query.v1beta1.PageRequest`. The key is optional because Go
+    /// tells an empty key from an absent one.
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct PageRequest {
         #[prost(bytes = "vec", optional, tag = "1")]
@@ -587,7 +590,7 @@ fn query_address(text: &str) -> Result<Vec<u8>> {
 fn coin_page(
     store: &dyn KvRead,
     prefix: &[u8],
-    page: Option<wire::PageRequest>,
+    page: Option<PageRequest>,
 ) -> Result<(Vec<ProtoCoin>, PageResponse)> {
     let (records, response) = paginate(store, prefix, page.unwrap_or_default())?;
     let coins = records
@@ -603,12 +606,28 @@ fn coin_page(
     Ok((coins, response))
 }
 
-/// `query.Paginate`: a page by key or by offset, with keys cut to the part
-/// after `prefix`. Without a limit it returns 100 records and the total.
-fn paginate(
+/// One page of the records whose state key starts with `prefix`, exactly as
+/// Go's `query.Paginate` answers.
+///
+/// `prefix` is a whole state key prefix, store name included, as `store_key`
+/// builds it. The returned keys and `next_key` are the part after it.
+///
+/// - Records come in key order, or backwards with `reverse`.
+/// - A page starts at `key`, which is a `next_key` of an earlier answer, or
+///   after `offset` records. Both together are an error, even an empty key.
+/// - `limit` 0 means 100 records and the total. Any other limit is used as it
+///   is: the caller sets a maximum if it wants one.
+/// - `next_key` is empty on the last page.
+/// - The total is counted only for a page without a key, and counting reads
+///   every record under `prefix`.
+/// - Odd requests follow Go too: `offset + limit` wraps around, and a reverse
+///   page from the last key is an error.
+///
+/// It only reads, and returns the records undecoded.
+pub fn paginate(
     store: &dyn KvRead,
     prefix: &[u8],
-    page: wire::PageRequest,
+    page: PageRequest,
 ) -> Result<(Vec<types::Record>, PageResponse)> {
     if page.offset > 0 && page.key.is_some() {
         return Err(sdk::invalid_request(

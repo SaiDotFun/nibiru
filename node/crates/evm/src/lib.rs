@@ -17,12 +17,12 @@ mod wasm;
 
 pub use ethereum_tx::*;
 pub use exec::{
-    intrinsic_gas, simulate, transact, BlockConfig, Evm, Message, MessageError, Receipt,
-    TxOutcome,
+    intrinsic_gas, simulate, transact, BlockConfig, Evm, Message, MessageError,
+    Receipt, TxOutcome,
 };
 pub use funtoken::FunToken;
 pub use journal::{Sdb, EVM_MODULE, EVM_READONLY};
-pub use oracle::{ContractQuery, OraclePrecompile};
+pub use oracle::OraclePrecompile;
 pub use precompile::{Precompile, PrecompileCall, PrecompileOutput};
 pub use text::to_bytes as text_bytes;
 pub use wasm::{
