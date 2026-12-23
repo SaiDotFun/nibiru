@@ -1,10 +1,12 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -153,12 +155,29 @@ func (env *Environment) matchingTransactions(ctx context.Context, query *string,
 		SearchPage(context.Context, *cmtquery.Query, kv.Page) ([]*abci.TxResult, int, error)
 	})
 	if !ok {
-		// The PostgreSQL sink is the only other indexer. Its Search reports why
-		// it cannot serve queries.
-		if _, err := env.TxIndexer.Search(ctx, q); err != nil {
+		results, err := env.TxIndexer.Search(ctx, q)
+		if err != nil {
 			return nil, 0, err
 		}
-		return nil, 0, errors.New("transaction search is not supported by the configured transaction indexer")
+		return pageOfResults(results, page), len(results), nil
 	}
 	return index.SearchPage(ctx, q, page)
+}
+
+// pageOfResults sorts results in block order and returns one page of them. It
+// returns nothing for a page out of range, which the caller rejects.
+func pageOfResults(results []*abci.TxResult, page kv.Page) []*abci.TxResult {
+	number, err := validatePage(&page.Number, page.Size, len(results))
+	if err != nil {
+		return nil
+	}
+	slices.SortFunc(results, func(a, b *abci.TxResult) int {
+		order := cmp.Or(cmp.Compare(a.Height, b.Height), cmp.Compare(a.Index, b.Index))
+		if page.Descending {
+			return -order
+		}
+		return order
+	})
+	start := validateSkipCount(number, page.Size)
+	return results[start:min(start+page.Size, len(results))]
 }

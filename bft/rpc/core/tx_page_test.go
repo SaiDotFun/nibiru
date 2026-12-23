@@ -182,6 +182,26 @@ func TestTxSearchPages(t *testing.T) {
 	}
 }
 
+// An indexer that only implements the base interface returns the same pages.
+func TestTxSearchPagesWithoutSearchPage(t *testing.T) {
+	index := kv.NewTxIndex(dbm.NewMemDB())
+	indexRandomTxs(t, index)
+	paged := &Environment{TxIndexer: index}
+	base := &Environment{TxIndexer: struct{ txindex.TxIndexer }{index}}
+	perPage := 50
+	for _, order := range []string{"asc", "desc"} {
+		first, err := paged.TxSearch(&rpctypes.Context{}, "transfer.amount >= 10", false, nil, &perPage, order)
+		require.NoError(t, err)
+		require.Greater(t, first.TotalCount, perPage)
+		for page := 0; page <= first.TotalCount/perPage+2; page++ {
+			want, wantErr := paged.TxSearch(&rpctypes.Context{}, "transfer.amount >= 10", false, &page, &perPage, order)
+			got, err := base.TxSearch(&rpctypes.Context{}, "transfer.amount >= 10", false, &page, &perPage, order)
+			require.Equal(t, wantErr, err)
+			require.Equal(t, want, got)
+		}
+	}
+}
+
 // heapProbe measures the live heap when a search makes its nth point read.
 type heapProbe struct {
 	dbm.DB
