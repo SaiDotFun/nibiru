@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 homepage.workspace = true
 repository.workspace = true
-description = "Nibiru governance as a system contract"
+description = "Nibiru governance: proposals, deposits, votes and execution"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -14,7 +14,10 @@ library = []
 
 [dependencies]
 bech32 = "0.9.1"
-nibiru-std = { workspace = true, features = ["schema"] }
+nibiru-std = { workspace = true, features = ["schema", "ext-raw"] }
+prost = { workspace = true }
+prost-types = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 serde = { workspace = true }
