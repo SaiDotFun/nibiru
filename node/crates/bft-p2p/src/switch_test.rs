@@ -191,6 +191,20 @@ async fn redials_a_persistent_peer_that_failed() {
     b.up().await;
 }
 
+#[tokio::test]
+async fn an_unconditional_peer_does_not_need_a_slot() {
+    let mut a = start(config(), "net").await;
+    let full = SwitchConfig {
+        max_inbound: 0,
+        unconditional: HashSet::from([a.addr.id]),
+        ..config()
+    };
+    let mut full = start(full, "net").await;
+    a.switch.dial(full.addr).await.unwrap();
+    assert!(full.up().await.is_unconditional());
+    assert!(!a.up().await.is_unconditional());
+}
+
 /// A connection that never speaks is dropped and frees its slot.
 #[tokio::test]
 async fn drops_silent_connections() {
