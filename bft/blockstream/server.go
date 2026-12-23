@@ -46,6 +46,10 @@ const (
 	// during block sync.
 	checkInterval = time.Second
 	maxHello      = 1 << 10
+	// helloTimeout and maxClients bound the file descriptors in use, which the
+	// node shares with its peers and databases.
+	helloTimeout = 30 * time.Second
+	maxClients   = 16
 )
 
 type States interface {
@@ -72,6 +76,9 @@ type Server struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	tasks    sync.WaitGroup
+	// clients holds one entry for each open connection.
+	clients chan struct{}
+	hello   time.Duration
 
 	mu   sync.Mutex
 	head head
@@ -90,13 +97,13 @@ type head struct {
 // Start listens on a Unix socket that only the node's user can open. Stop the
 // server before closing the stores.
 func Start(path string, states States, blocks Blocks, encode Encoder, logger log.Logger) (*Server, error) {
-	return start(path, states, blocks, encode, logger, checkInterval)
+	return start(path, states, blocks, encode, logger, checkInterval, helloTimeout)
 }
 
-func start(path string, states States, blocks Blocks, encode Encoder, logger log.Logger, interval time.Duration) (*Server, error) {
+func start(path string, states States, blocks Blocks, encode Encoder, logger log.Logger, interval, hello time.Duration) (*Server, error) {
 	s := &Server{
 		states: states, blocks: blocks, encode: encode, logger: logger,
-		wake: make(chan struct{}, 1),
+		wake: make(chan struct{}, 1), clients: make(chan struct{}, maxClients), hello: hello,
 		head: head{moved: make(chan struct{})},
 	}
 	if err := s.refresh(); err != nil {
@@ -133,14 +140,21 @@ func (s *Server) Wake() {
 
 // Stop disconnects every client and waits until nothing reads the stores.
 func (s *Server) Stop() {
-	s.cancel()
-	if err := s.listener.Close(); err != nil {
-		s.logger.Error("Closing block stream", "err", err)
-	}
+	s.end()
 	s.tasks.Wait()
 }
 
+func (s *Server) end() {
+	s.cancel()
+	if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		s.logger.Error("Closing block stream", "err", err)
+	}
+}
+
 func (s *Server) follow(interval time.Duration) {
+	// Without this loop no client would hear of new blocks.
+	defer s.end()
+	defer s.logPanic()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -153,6 +167,14 @@ func (s *Server) follow(interval time.Duration) {
 		if err := s.refresh(); err != nil {
 			s.logger.Error("Reading committed state for the block stream", "err", err)
 		}
+	}
+}
+
+// logPanic is deferred wherever the server runs, because the node must outlive
+// a bug here.
+func (s *Server) logPanic() {
+	if r := recover(); r != nil {
+		s.logger.Error("Block stream panicked", "err", r)
 	}
 }
 
@@ -197,7 +219,16 @@ func (s *Server) accept() {
 			}
 			continue
 		}
-		s.tasks.Go(func() { s.serve(conn) })
+		select {
+		case s.clients <- struct{}{}:
+			s.tasks.Go(func() {
+				defer func() { <-s.clients }()
+				s.serve(conn)
+			})
+		default:
+			s.logger.Error("Refusing a block stream client", "limit", maxClients)
+			conn.Close()
+		}
 	}
 }
 
@@ -217,18 +248,18 @@ func (f failure) Error() string {
 func (s *Server) serve(conn net.Conn) {
 	defer conn.Close()
 	// Unblocks a write to a client that stopped reading.
-	defer context.AfterFunc(s.ctx, func() { conn.Close() })()
-	defer func() {
-		// The node must outlive a bug here.
-		if r := recover(); r != nil {
-			s.logger.Error("Block stream panicked", "err", r)
-		}
-	}()
+	ctx, leave := context.WithCancel(s.ctx)
+	defer leave()
+	context.AfterFunc(ctx, func() { conn.Close() })
+	defer s.logPanic()
+	if err := conn.SetReadDeadline(time.Now().Add(s.hello)); err != nil {
+		return
+	}
 
 	out := bufio.NewWriterSize(conn, 1<<16)
-	err := s.stream(conn, out)
+	err := s.stream(ctx, leave, conn, out)
 	var netErr net.Error
-	if s.ctx.Err() != nil || errors.Is(err, io.EOF) || errors.As(err, &netErr) {
+	if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.As(err, &netErr) {
 		return // The client left, or the node is stopping.
 	}
 	s.logger.Error("Block stream ended", "err", err)
@@ -244,7 +275,7 @@ func (s *Server) serve(conn net.Conn) {
 }
 
 // stream returns only when it fails.
-func (s *Server) stream(in io.Reader, out *bufio.Writer) error {
+func (s *Server) stream(ctx context.Context, leave func(), conn net.Conn, out *bufio.Writer) error {
 	head := s.current()
 	if err := writeHeight(out, 'L', head.height); err != nil {
 		return err
@@ -254,10 +285,19 @@ func (s *Server) stream(in io.Reader, out *bufio.Writer) error {
 	}
 	announced := head.height
 
-	chainID, last, hash, err := readHello(in)
+	chainID, last, hash, err := readHello(conn)
 	if err != nil {
 		return err
 	}
+	// Clients send nothing more, so the next read ends when this one leaves. It
+	// gives up its place at once, also when no block follows.
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return err
+	}
+	s.tasks.Go(func() {
+		defer leave()
+		_, _ = io.Copy(io.Discard, conn)
+	})
 	head = s.current()
 	if chainID != head.chainID {
 		return fmt.Errorf("this node runs chain %q, not %q", head.chainID, chainID)
@@ -298,8 +338,8 @@ func (s *Server) stream(in io.Reader, out *bufio.Writer) error {
 			return err
 		}
 		select {
-		case <-s.ctx.Done():
-			return s.ctx.Err()
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-head.moved:
 		}
 		head = s.current()

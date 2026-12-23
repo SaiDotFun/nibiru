@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,7 +100,7 @@ func (c *chain) grow(count int) {
 }
 
 func (c *chain) serve(interval time.Duration) *Server {
-	s, err := start(c.path, c.states, c.blocks, record, log.NewNopLogger(), interval)
+	s, err := start(c.path, c.states, c.blocks, record, log.NewNopLogger(), interval, helloTimeout)
 	require.NoError(c.t, err)
 	c.t.Cleanup(s.Stop)
 	return s
@@ -379,6 +380,81 @@ func TestRefusesResultsTheChainDidNotCommit(t *testing.T) {
 		s.Wake()
 		require.Eventually(t, func() bool { return s.current().height == 4 }, time.Second, time.Millisecond)
 	}
+}
+
+func TestLimitsClients(t *testing.T) {
+	c := newChain(t, 1)
+	s := c.serve(never)
+	var open []client
+	for range maxClients {
+		reader := c.dial()
+		reader.latest(1)
+		reader.hello("test-1", 0, "-")
+		reader.blocks(c, 1, 1)
+		open = append(open, reader)
+	}
+	_, err := c.dial().in.ReadByte()
+	require.Error(t, err)
+	// One that leaves makes room at once, without a new block.
+	require.NoError(t, open[0].Close())
+	require.Eventually(t, func() bool {
+		b, err := c.dial().in.ReadByte()
+		return err == nil && b == 'L'
+	}, 5*time.Second, 10*time.Millisecond)
+	c.grow(1)
+	s.Wake()
+	open[1].latest(2)
+	open[1].blocks(c, 2, 2)
+}
+
+func TestClosesAClientThatNeverSaysHello(t *testing.T) {
+	c := newChain(t, 1)
+	s, err := start(c.path, c.states, c.blocks, record, log.NewNopLogger(), never, 50*time.Millisecond)
+	require.NoError(t, err)
+	t.Cleanup(s.Stop)
+	reader := c.dial()
+	reader.latest(1)
+	reader.hello("test-1", 1, c.hash(1))
+	silent := c.dial()
+	silent.latest(1)
+	_, err = silent.in.ReadByte()
+	require.ErrorIs(t, err, io.EOF)
+	// The deadline does not apply to a client that said hello.
+	c.grow(1)
+	s.Wake()
+	reader.latest(2)
+	reader.blocks(c, 2, 2)
+}
+
+// brokenStates panics once it is told to.
+type brokenStates struct {
+	sm.Store
+	broken atomic.Bool
+}
+
+func (s *brokenStates) Load() (sm.State, error) {
+	if s.broken.Load() {
+		panic("broken state store")
+	}
+	return s.Store.Load()
+}
+
+func TestPanicEndsOnlyTheStream(t *testing.T) {
+	c := newChain(t, 1)
+	states := &brokenStates{Store: c.states}
+	s, err := start(c.path, states, c.blocks, record, log.NewNopLogger(), never, helloTimeout)
+	require.NoError(t, err)
+	reader := c.dial()
+	reader.latest(1)
+	reader.hello("test-1", 1, c.hash(1))
+	states.broken.Store(true)
+	s.Wake()
+	_, err = reader.in.ReadByte()
+	require.Error(t, err)
+	_, err = net.Dial("unix", c.path)
+	require.Error(t, err)
+	s.Wake() // The node goes on calling it.
+	s.Stop()
 }
 
 func TestStopDisconnectsClientsAndRestartReplacesTheSocket(t *testing.T) {
