@@ -205,3 +205,37 @@ fn ends_a_connection_on_a_long_message() {
     let _ = client.0.send(Message::text(" ".repeat(1_000_001)));
     assert!(client.0.read().is_err());
 }
+
+#[test]
+fn limits_connections_and_idle_clients() {
+    use std::io::Read;
+
+    let mut config = Config::default();
+    config.http.connections = 1;
+    config.http.client_time = Duration::from_millis(500);
+    let address = start(&GoProcess::shared().url, config);
+
+    // A silent client loses its place.
+    let mut idle = TcpStream::connect(&address).unwrap();
+    let limit = Some(Duration::from_secs(20));
+    idle.set_read_timeout(limit).unwrap();
+    assert_eq!(idle.read(&mut [0]).unwrap(), 0);
+
+    // A WebSocket keeps its place, for longer than a silent client could.
+    let mut client = Client::connect(&address);
+    let health = call(json!(1), "health", json!({}));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let waiting = std::thread::spawn(move || {
+        Client::connect(&address);
+        sender.send(()).unwrap();
+    });
+    let time = Duration::from_millis(1500);
+    assert!(
+        receiver.recv_timeout(time).is_err(),
+        "the limit is not kept"
+    );
+    assert!(client.ask(&health).contains(r#""result":{}"#));
+    drop(client);
+    receiver.recv_timeout(Duration::from_secs(20)).unwrap();
+    waiting.join().unwrap();
+}
