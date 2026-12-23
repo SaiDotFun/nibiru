@@ -10,7 +10,24 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/net"
+	svrcmd "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/cmd"
+	nibid "github.com/NibiruChain/nibiru/v2/x/cli"
 )
+
+// TestMain lets a test run this test binary as the nibiru command, so the
+// localnet script can start a real node without a separate build.
+func TestMain(m *testing.M) {
+	if os.Getenv("NIBIRU_TEST_RUN_CLI") == "" {
+		os.Exit(m.Run())
+	}
+	rootCmd, _ := nibid.NewRootCmdNamed("nibiru")
+	if err := svrcmd.Execute(rootCmd, "", app.DefaultNodeHome); err != nil {
+		os.Exit(1)
+	}
+}
 
 // stopFunctions returns the node-stopping functions of the embedded localnet
 // script, which sit between BEGIN and END markers.
@@ -266,6 +283,183 @@ func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
 			require.Equal(t, "existing genesis", string(contents))
 		})
 	}
+}
+
+// --from starts a copy of a prepared home and never replaces an existing one.
+func TestLocalnetScriptFromPreparedHome(t *testing.T) {
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	dir := t.TempDir()
+	writeFile := func(path, contents string, mode os.FileMode) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(contents), mode))
+	}
+	calls := filepath.Join(dir, "calls")
+	writeFile(filepath.Join(dir, "nibiru"), "#!/bin/bash\necho \"$*\" >> \"$CALLS\"\n", 0o700)
+	prepared := filepath.Join(dir, "prepared")
+	preparedGenesis := `{"chain_id":"nibiru-localnet-0"}`
+	writeFile(filepath.Join(prepared, "config", "genesis.json"), preparedGenesis, 0o600)
+	other := filepath.Join(dir, "other")
+	writeFile(filepath.Join(other, "config", "genesis.json"), `{"chain_id":"cataclysm-1"}`, 0o600)
+	used := filepath.Join(dir, "used")
+	writeFile(filepath.Join(used, "keyring-test", "key"), "keep", 0o600)
+
+	run := func(home string, args ...string) (string, error) {
+		cmd := exec.Command("bash", append([]string{"localnet.sh"}, args...)...)
+		cmd.Env = append(cmd.Environ(), "PATH="+dir+":"+os.Getenv("PATH"),
+			"BINARY=nibiru", "NIBIRU_LOCALNET_HOME="+home, "CALLS="+calls)
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+
+	for _, tc := range []struct {
+		home, message string
+		args          []string
+	}{
+		{used, "is not empty", []string{"--from", prepared}},
+		{filepath.Join(dir, "new"), "is not a prepared", []string{"--from", other}},
+		{filepath.Join(dir, "new"), "uses a finished genesis", []string{"--from", prepared, "--wasm", "a.wasm"}},
+	} {
+		output, err := run(tc.home, tc.args...)
+		require.Error(t, err)
+		require.Contains(t, output, tc.message)
+	}
+	require.NoFileExists(t, calls, "a rejected home must not start or reset a node")
+	kept, err := os.ReadFile(filepath.Join(used, "keyring-test", "key"))
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(kept))
+
+	home := filepath.Join(dir, "new")
+	output, err := run(home, "--from", prepared)
+	require.NoError(t, err, output)
+	copied, err := os.ReadFile(filepath.Join(home, "config", "genesis.json"))
+	require.NoError(t, err)
+	require.Equal(t, preparedGenesis, string(copied))
+	recorded, err := os.ReadFile(calls)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(recorded), "\n"), "only the start command should run")
+	require.Contains(t, string(recorded), "start --home "+home)
+}
+
+// A failed genesis step must fail the script. Otherwise --setup-only reports a
+// home that cannot start as prepared.
+func TestLocalnetScriptSetupOnlyFailsWithGenesis(t *testing.T) {
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	const fakeNibiru = `#!/bin/bash
+case "$*" in
+  init*)
+    mkdir -p "$NIBIRU_LOCALNET_HOME/config"
+    cd "$NIBIRU_LOCALNET_HOME/config"
+    echo '{}' >genesis.json
+    touch app.toml client.toml
+    ;;
+  "genesis $FAIL_STEP "*) exit 1 ;;
+esac
+`
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "nibiru"), []byte(fakeNibiru), 0o700))
+	for _, step := range []string{"gentx", "collect-gentxs", "none"} {
+		t.Run(step, func(t *testing.T) {
+			cmd := exec.Command("bash", "localnet.sh", "--setup-only")
+			cmd.Env = append(cmd.Environ(), "PATH="+dir+":"+os.Getenv("PATH"),
+				"BINARY=nibiru", "NIBIRU_LOCALNET_HOME="+filepath.Join(t.TempDir(), "home"), "FAIL_STEP="+step)
+			output, err := cmd.CombinedOutput()
+			if step == "none" {
+				require.NoError(t, err, string(output))
+				require.Contains(t, string(output), "Prepared ")
+				return
+			}
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, string(output))
+			require.Equal(t, 1, exitErr.ExitCode())
+			require.NotContains(t, string(output), "Prepared ")
+		})
+	}
+}
+
+// A real node must start from a copy of a home prepared with --wasm and serve
+// the stored contract.
+func TestLocalnetScriptStartsNodeWithWasmGenesis(t *testing.T) {
+	for _, tool := range []string{"bash", "jq", "openssl"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	const wasmFile = "../wasm/testdata/burner.wasm"
+	contract, err := os.ReadFile(wasmFile)
+	require.NoError(t, err)
+	testBinary, err := os.Executable()
+	require.NoError(t, err)
+	port, err := net.GetFreePort()
+	require.NoError(t, err)
+	rpc := fmt.Sprintf("tcp://127.0.0.1:%d", port)
+
+	// The node serves only RPC, on a free port, so it can run beside others.
+	// goleveldb also works in a test binary built without the pebbledb tag.
+	dir := t.TempDir()
+	wrapper := fmt.Sprintf(`#!/bin/bash
+export NIBIRU_TEST_RUN_CLI=1
+if [[ "$1" == start ]]; then
+  set -- "$@" --db_backend goleveldb --rpc.laddr %s --p2p.laddr tcp://127.0.0.1:0 --rpc.pprof_laddr= \
+    --grpc.enable=false --grpc-web.enable=false --api.enable=false --json-rpc.enable=false
+fi
+exec %q "$@"
+`, rpc, testBinary)
+	nibiru := filepath.Join(dir, "nibiru")
+	require.NoError(t, os.WriteFile(nibiru, []byte(wrapper), 0o700))
+	prepared, home := filepath.Join(dir, "prepared"), filepath.Join(dir, "home")
+	script := func(home string, args ...string) *exec.Cmd {
+		cmd := exec.Command("bash", append([]string{"localnet.sh", "--log-level", "error"}, args...)...)
+		cmd.Env = append(cmd.Environ(), "BINARY="+nibiru, "NIBIRU_LOCALNET_HOME="+home)
+		return cmd
+	}
+
+	output, err := script(prepared, "--setup-only", "--wasm", wasmFile).CombinedOutput()
+	require.NoError(t, err, string(output))
+
+	logPath := filepath.Join(dir, "node.log")
+	logFile, err := os.Create(logPath)
+	require.NoError(t, err)
+	defer logFile.Close()
+	node := script(home, "--from", prepared)
+	node.Stdout, node.Stderr = logFile, logFile
+	require.NoError(t, node.Start())
+	exited := make(chan struct{})
+	go func() { _ = node.Wait(); close(exited) }()
+	t.Cleanup(func() {
+		_ = node.Process.Kill()
+		<-exited
+	})
+
+	// A query works from the first block on.
+	stored := filepath.Join(dir, "stored.wasm")
+	deadline := time.Now().Add(time.Minute)
+	for {
+		output, err = exec.Command(nibiru, "query", "wasm", "code", "1", stored,
+			"--node", rpc, "--home", home).CombinedOutput()
+		if err == nil {
+			break
+		}
+		select {
+		case <-exited:
+			deadline = time.Time{}
+		case <-time.After(200 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			nodeLog, _ := os.ReadFile(logPath)
+			require.FailNow(t, "the node did not serve the contract", "query: %s\nnode: %s", output, nodeLog)
+		}
+	}
+	got, err := os.ReadFile(stored)
+	require.NoError(t, err)
+	require.Equal(t, contract, got)
 }
 
 func TestLocalnetScriptChecksTCPBindBeforeStoppingNodes(t *testing.T) {
