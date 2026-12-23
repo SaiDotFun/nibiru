@@ -491,3 +491,27 @@ func TestXGrantAdapterSigner(t *testing.T) {
 	require.EqualValues(t, 5, f.balance(f.plain, "unibi"))
 	require.EqualValues(t, 10, f.balance(other, "unibi"))
 }
+
+func TestXQueryRoleAddress(t *testing.T) {
+	f := newXFixture(t)
+	k := f.keepers.WasmKeeper
+	require.NoError(t, k.RegisterXContract(f.ctx, "x/other", f.plain))
+	fallback := QueryPlugins{Custom: func(sdk.Context, json.RawMessage) ([]byte, error) { return []byte(`"fallback"`), nil }}
+	// Neither role has its own querier.
+	router := NewXQueryRouter(k, nil)(fallback)
+	query := func(caller sdk.AccAddress, role string) string {
+		got, err := router.HandleQuery(f.ctx, caller, wvm.QueryRequest{
+			Custom: json.RawMessage(`{"x_contract":{"role":"` + role + `"}}`),
+		})
+		require.NoError(t, err)
+		return string(got)
+	}
+	require.Equal(t, `"`+f.plain.String()+`"`, query(f.system, "x/other"))
+	require.Equal(t, `"`+f.system.String()+`"`, query(f.plain, xTestRole))
+	require.Equal(t, `null`, query(f.system, "x/missing"))
+	// Accounts without a role keep the old path.
+	require.Equal(t, `"fallback"`, query(f.user, xTestRole))
+	// Other custom queries from a role without a querier are still denied.
+	_, err := router.HandleQuery(f.ctx, f.system, wvm.QueryRequest{Custom: json.RawMessage(`{"ping":{}}`)})
+	require.ErrorAs(t, err, new(wvm.UnsupportedRequest))
+}
