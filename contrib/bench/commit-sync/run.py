@@ -135,7 +135,10 @@ def sample(args: argparse.Namespace) -> None:
 
     results, size = [], args.changes
     for paused in (True, False):
-        blocks = [encode(rng.sample(keys, size), rng, paused) for _ in range(args.blocks)]
+        # Without a pause, only the last block waits for the disk. So a run ends
+        # with every block on disk, and none of it reaches the next row.
+        blocks = [encode(rng.sample(keys, size), rng, paused or i == args.blocks - 1)
+                  for i in range(args.blocks)]
         times = {row: [] for row in rows}
         hashes = {row: [] for row in rows}
         order = random.sample(ROWS, len(ROWS))
@@ -158,8 +161,6 @@ def sample(args: argparse.Namespace) -> None:
                 start = time.perf_counter_ns()
                 for block in blocks:
                     commit(row, block)
-                # The last block may still be syncing. A block per sync is the
-                # steady state, so the rate leaves the tail out.
                 times[row].append((time.perf_counter_ns() - start, None))
         stores = [tuple(h) for row, h in hashes.items() if row != "fsync"]
         assert len(set(stores)) == 1, "the stores disagree on an app hash"
@@ -190,6 +191,8 @@ def report(path: Path) -> str:
     for size in SIZES:
         for paused in (True, False):
             chosen = [r for r in rows if r["changes"] == size and r["paused"] == paused]
+            if not chosen:
+                continue
             by_row = {row: [r for r in chosen if r["row"] == row] for row in ROWS}
             load = [x for r in by_row["fsync"] for x in r["load1"]]
             io = [x for r in by_row["fsync"] for x in r["io_full60"]]
