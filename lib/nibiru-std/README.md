@@ -88,6 +88,25 @@ Confio GmbH, licensed under the
 [Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0).
 The module documentation lists the changes from the original.
 
+## Contract Tests
+
+Module `multi_test` is ported from
+[cw-multi-test](https://github.com/CosmWasm/cw-multi-test) v1.2.0. It differs
+from the original where the original accepts or shows something that Nibiru's
+Wasm keeper does not:
+
+- Event attribute keys and values are trimmed and must not be empty. Event types
+  need at least three characters. A repeated key keeps its last value.
+- A contract that handles a failed submessage or a failed smart query sees
+  `codespace: wasm, code: N`, as on chain, not the error text. Your test still
+  gets the full error from `App`.
+- When another module fails, such as bank, the contract sees
+  `codespace: undefined, code: 1`. The chain reports that module's own code, so
+  do not match on this text.
+
+File `testdata/wasm_response_cases.json` lists these rules as cases. A Rust test
+and a Go test in `x/wasm/keeper` both run it.
+
 ## Sudo Types and Root Queries
 
 The sudo types are generated from this checkout's `proto/nibiru/sudo/v1`

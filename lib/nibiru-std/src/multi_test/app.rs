@@ -1,6 +1,6 @@
 use crate::multi_test::bank::{Bank, BankKeeper, BankSudo};
 use crate::multi_test::contracts::Contract;
-use crate::multi_test::error::{bail, AnyResult};
+use crate::multi_test::error::{bail, AnyError, AnyResult};
 use crate::multi_test::executor::{AppResponse, Executor};
 use crate::multi_test::gov::Gov;
 use crate::multi_test::ibc::Ibc;
@@ -11,13 +11,15 @@ use crate::multi_test::prefixed_storage::{
 use crate::multi_test::staking::{Distribution, DistributionKeeper, StakeKeeper, Staking, StakingSudo};
 use crate::multi_test::stargate::{Stargate, StargateFailingModule, StargateMsg, StargateQuery};
 use crate::multi_test::transactions::transactional;
-use crate::multi_test::wasm::{ContractData, Wasm, WasmKeeper, WasmSudo};
+use crate::multi_test::wasm::{
+    ContractData, Wasm, WasmKeeper, WasmSudo, QUERY_FAILED, UNKNOWN_MODULE_ERROR,
+};
 use crate::multi_test::{AppBuilder, GovFailingModule, IbcFailingModule};
 use crate::cw::testing::{MockApi, MockStorage};
 use crate::cw::{
     from_json, to_json_binary, Addr, Api, Binary, BlockInfo, ContractResult, CosmosMsg, CustomMsg,
     CustomQuery, Empty, Querier, QuerierResult, QuerierWrapper, QueryRequest, Record, Storage,
-    SystemError, SystemResult,
+    SystemError, SystemResult, WasmQuery,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use std::fmt::Debug;
@@ -148,7 +150,7 @@ where
     fn raw_query(&self, bin_request: &[u8]) -> QuerierResult {
         self.router
             .querier(&self.api, &self.storage, &self.block)
-            .raw_query(bin_request)
+            .run_query(bin_request, |_, error| error.to_string())
     }
 }
 
@@ -795,12 +797,18 @@ impl<'a, ExecC, QueryC> RouterQuerier<'a, ExecC, QueryC> {
     }
 }
 
-impl<'a, ExecC, QueryC> Querier for RouterQuerier<'a, ExecC, QueryC>
+impl<'a, ExecC, QueryC> RouterQuerier<'a, ExecC, QueryC>
 where
     ExecC: CustomMsg + DeserializeOwned + 'static,
     QueryC: CustomQuery + DeserializeOwned + 'static,
 {
-    fn raw_query(&self, bin_request: &[u8]) -> QuerierResult {
+    /// Runs a query and turns its error into text with `describe`, which also
+    /// learns whether the request was a smart query.
+    pub(crate) fn run_query(
+        &self,
+        bin_request: &[u8],
+        describe: impl FnOnce(bool, AnyError) -> String,
+    ) -> QuerierResult {
         let request: QueryRequest<QueryC> = match from_json(bin_request) {
             Ok(v) => v,
             Err(e) => {
@@ -810,10 +818,31 @@ where
                 })
             }
         };
+        let is_smart = matches!(request, QueryRequest::Wasm(WasmQuery::Smart { .. }));
         let contract_result: ContractResult<Binary> = self
             .router
             .query(self.api, self.storage, self.block_info, request)
+            .map_err(|error| describe(is_smart, error))
             .into();
         SystemResult::Ok(contract_result)
+    }
+}
+
+/// The querier that contracts use. The chain hides error text from contracts,
+/// so failures carry only the error code. Queries made through [App] itself keep
+/// the full text, like queries sent to a node.
+impl<'a, ExecC, QueryC> Querier for RouterQuerier<'a, ExecC, QueryC>
+where
+    ExecC: CustomMsg + DeserializeOwned + 'static,
+    QueryC: CustomQuery + DeserializeOwned + 'static,
+{
+    fn raw_query(&self, bin_request: &[u8]) -> QuerierResult {
+        self.run_query(bin_request, |is_smart, _| {
+            if is_smart {
+                format!("codespace: wasm, code: {QUERY_FAILED}")
+            } else {
+                UNKNOWN_MODULE_ERROR.to_string()
+            }
+        })
     }
 }

@@ -19,6 +19,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
@@ -32,6 +33,17 @@ const NAMESPACE_WASM: &[u8] = b"wasm";
 ///
 /// [address namespace]: https://github.com/CosmWasm/wasmd/blob/96e2b91144c9a371683555f3c696f882583cc6a2/x/wasm/types/events.go#L59
 const CONTRACT_ATTR: &str = "_contract_address";
+
+// Error codes registered in the chain's `x/wasm/types/errors.go`.
+const INSTANTIATE_FAILED: u32 = 4;
+const EXECUTE_FAILED: u32 = 5;
+pub(crate) const QUERY_FAILED: u32 = 9;
+const MIGRATE_FAILED: u32 = 11;
+const INVALID_EVENT: u32 = 21;
+
+/// What a contract sees when a module other than wasm fails. The chain reports
+/// that module's own code here, which this library does not know.
+pub(crate) const UNKNOWN_MODULE_ERROR: &str = "codespace: undefined, code: 1";
 
 /// A structure representing a privileged message.
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
@@ -179,6 +191,9 @@ pub struct WasmKeeper<ExecC, QueryC> {
     address_generator: Box<dyn AddressGenerator>,
     /// Contract's code checksum generator.
     checksum_generator: Box<dyn ChecksumGenerator>,
+    /// Code of the last contract failure since the last submessage started.
+    /// The chain shows a contract this code instead of the error text.
+    failure_code: Cell<Option<u32>>,
     /// Just markers to make type elision fork when using it as `Wasm` trait
     _p: std::marker::PhantomData<QueryC>,
 }
@@ -191,6 +206,7 @@ impl<ExecC, QueryC> Default for WasmKeeper<ExecC, QueryC> {
             code_data: BTreeMap::default(),
             address_generator: Box::new(SimpleAddressGenerator),
             checksum_generator: Box::new(SimpleChecksumGenerator),
+            failure_code: Cell::default(),
             _p: std::marker::PhantomData,
         }
     }
@@ -353,40 +369,55 @@ impl<ExecC, QueryC> WasmKeeper<ExecC, QueryC> {
             .ok_or_else(|| Error::unregistered_code_id(code_id))?)
     }
 
-    /// Validates all attributes.
-    ///
-    /// In `wasmd`, before version v0.45.0 empty attribute values were not allowed.
-    /// Since `wasmd` v0.45.0 empty attribute values are allowed,
-    /// so the value is not validated anymore.
-    fn verify_attributes(attributes: &[Attribute]) -> AnyResult<()> {
+    /// Applies the rules of function `newContractEvent` in the chain's
+    /// `x/wasm/keeper/events.go`: keys and values are trimmed and must not be
+    /// empty, `_` keys are reserved, and a repeated key keeps its first position
+    /// and its last value.
+    fn normalize_attributes(attributes: Vec<Attribute>) -> AnyResult<Vec<Attribute>> {
+        let mut normalized: Vec<Attribute> = Vec::with_capacity(attributes.len());
         for attr in attributes {
             let key = attr.key.trim();
-            let val = attr.value.trim();
+            let value = attr.value.trim();
             if key.is_empty() {
-                bail!(Error::empty_attribute_key(val));
+                bail!(Error::empty_attribute_key(&attr.value));
+            }
+            if value.is_empty() {
+                bail!(Error::empty_attribute_value(key));
             }
             if key.starts_with('_') {
                 bail!(Error::reserved_attribute_key(key));
             }
-        }
-        Ok(())
-    }
-
-    fn verify_response<T>(response: Response<T>) -> AnyResult<Response<T>>
-    where
-        T: CustomMsg,
-    {
-        Self::verify_attributes(&response.attributes)?;
-
-        for event in &response.events {
-            Self::verify_attributes(&event.attributes)?;
-            let ty = event.ty.trim();
-            if ty.len() < 2 {
-                bail!(Error::event_type_too_short(ty));
+            match normalized.iter_mut().find(|seen| seen.key == key) {
+                Some(seen) => seen.value = value.to_string(),
+                None => normalized.push(Attribute::new(key, value)),
             }
         }
+        Ok(normalized)
+    }
 
+    /// Validates and normalizes a contract response as the chain does.
+    fn normalize_response<T>(mut response: Response<T>) -> AnyResult<Response<T>> {
+        response.attributes = Self::normalize_attributes(response.attributes)?;
+        for event in &mut response.events {
+            let ty = event.ty.trim();
+            if ty.len() <= 2 {
+                bail!(Error::event_type_too_short(ty));
+            }
+            event.ty = ty.to_string();
+            event.attributes =
+                Self::normalize_attributes(std::mem::take(&mut event.attributes))?;
+        }
         Ok(response)
+    }
+
+    fn verify_response<T>(&self, response: Response<T>) -> AnyResult<Response<T>> {
+        Self::normalize_response(response)
+            .inspect_err(|_| self.failure_code.set(Some(INVALID_EVENT)))
+    }
+
+    /// Records the code that the chain reports for a failed contract call.
+    fn track_failure<T>(&self, code: u32, result: AnyResult<T>) -> AnyResult<T> {
+        result.inspect_err(|_| self.failure_code.set(Some(code)))
     }
 
     fn save_code(
@@ -812,6 +843,7 @@ where
             msg, id, reply_on, ..
         } = msg;
 
+        self.failure_code.set(None);
         // execute in cache
         let res = transactional(storage, |write_cache, _| {
             router.execute(api, write_cache, block, contract.clone(), msg)
@@ -841,9 +873,13 @@ where
             Ok(r)
         } else if let Err(e) = res {
             if matches!(reply_on, ReplyOn::Always | ReplyOn::Error) {
+                let error = match self.failure_code.get() {
+                    Some(code) => format!("codespace: wasm, code: {code}"),
+                    None => UNKNOWN_MODULE_ERROR.to_string(),
+                };
                 let reply = Reply {
                     id,
-                    result: SubMsgResult::Err(format!("{:?}", e)),
+                    result: SubMsgResult::Err(error),
                 };
                 self.reply(api, router, storage, block, contract, reply)
             } else {
@@ -1016,13 +1052,15 @@ where
         info: MessageInfo,
         msg: Vec<u8>,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.execute(deps, env, info, msg),
+            |contract, deps, env| {
+                self.track_failure(EXECUTE_FAILED, contract.execute(deps, env, info, msg))
+            },
         )?)
     }
 
@@ -1037,13 +1075,15 @@ where
         info: MessageInfo,
         msg: Vec<u8>,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.instantiate(deps, env, info, msg),
+            |contract, deps, env| {
+                self.track_failure(INSTANTIATE_FAILED, contract.instantiate(deps, env, info, msg))
+            },
         )?)
     }
 
@@ -1057,13 +1097,15 @@ where
         block: &BlockInfo,
         reply: Reply,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.reply(deps, env, reply),
+            |contract, deps, env| {
+                self.track_failure(EXECUTE_FAILED, contract.reply(deps, env, reply))
+            },
         )?)
     }
 
@@ -1077,13 +1119,15 @@ where
         block: &BlockInfo,
         msg: Vec<u8>,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.sudo(deps, env, msg),
+            |contract, deps, env| {
+                self.track_failure(EXECUTE_FAILED, contract.sudo(deps, env, msg))
+            },
         )?)
     }
 
@@ -1097,13 +1141,15 @@ where
         block: &BlockInfo,
         msg: Vec<u8>,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.migrate(deps, env, msg),
+            |contract, deps, env| {
+                self.track_failure(MIGRATE_FAILED, contract.migrate(deps, env, msg))
+            },
         )?)
     }
 
