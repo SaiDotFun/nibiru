@@ -227,6 +227,36 @@ func TestALateJournalWrite(t *testing.T) {
 	}
 }
 
+// One late write is enough to give up a copy that is being rebuilt. The error
+// must say so, because the copy then stays behind until the node restarts.
+func TestALateWriteDuringTheRebuild(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s := n.start()
+	n.blocks(1)
+	n.stopCaughtUp(s)
+	n.restart()
+	n.blocks(1) // without the shadow, so the next start rebuilds the copy
+	n.restart()
+	s, l := n.startLogged()
+	l.showOnFailure(t)
+	setTime(t, &commitLimit, 50*time.Millisecond)
+	s.sink.append = func(e journal.Entry) error {
+		time.Sleep(200 * time.Millisecond)
+		return s.journal.Append(e)
+	}
+	n.blocks(1)
+	require.ErrorContains(t, s.guard.Err(), "took more than")
+	require.NotEmpty(t, s.Note())
+	require.NoError(t, s.Stop())
+
+	setTime(t, &commitLimit, time.Minute)
+	n.restart()
+	s = n.start()
+	n.blocks(1)
+	n.stopCaughtUp(s)
+}
+
 // A copy that hangs without an error is reported, again and again. The note, which
 // the node asks for inside its last commit before the switch, does not wait for it.
 func TestACopyThatHangs(t *testing.T) {
