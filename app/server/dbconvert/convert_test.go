@@ -419,3 +419,29 @@ func TestSetTopLevelString(t *testing.T) {
 	require.NoError(t, setTopLevelString(path+".missing", "key", "new"))
 	require.NoFileExists(t, path+".missing")
 }
+
+// On the flat store application.db is out of date, so it is neither copied nor
+// allowed to stop the conversion of the other databases.
+func TestFlatNodeKeepsItsOldApplicationDatabase(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		home, want := newHome(t)
+		data := filepath.Join(home, "data")
+		require.NoError(t, os.Mkdir(filepath.Join(data, "flat.db"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(data, "flat-store.used"), nil, 0o600))
+		old := filepath.Join(data, "application.db")
+		if damaged {
+			require.NoError(t, os.RemoveAll(old))
+			require.NoError(t, os.MkdirAll(old, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(old, "unknown"), []byte("x"), 0o600))
+		}
+		before, err := os.ReadDir(old)
+		require.NoError(t, err)
+
+		require.NoError(t, Run(options(home)))
+		after, err := os.ReadDir(old)
+		require.NoError(t, err)
+		require.Equal(t, len(before), len(after))
+		require.NoDirExists(t, old+originalSuffix)
+		require.Equal(t, want["blockstore.db"], readPebble(t, filepath.Join(data, "blockstore.db")))
+	}
+}

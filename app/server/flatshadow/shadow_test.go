@@ -300,8 +300,20 @@ func TestShadowRefusesAMainStore(t *testing.T) {
 	require.ErrorContains(t, err, "may be this node's state")
 	require.Equal(t, n.height-2, openMain(t, n.dir, false))
 
-	// Moving the flat store away goes back to application.db.
+	// Without the flat store, application.db is still out of date, also when the
+	// store is a link to a disk that is not mounted.
 	require.NoError(t, os.Rename(s.path(flatName), s.path("elsewhere")))
+	missing := func() {
+		_, err := OwnsStore(n.dir)
+		require.ErrorContains(t, err, filepath.Join(n.dir, usedFile))
+		require.ErrorContains(t, err, s.path(flatName))
+	}
+	missing()
+	require.NoError(t, os.Symlink(filepath.Join(n.dir, "not-mounted"), s.path(flatName)))
+	missing()
+
+	// Deleting the mark as well gives the flat state up.
+	require.NoError(t, os.Remove(filepath.Join(n.dir, usedFile)))
 	ownsStore(false)
 }
 
