@@ -54,13 +54,17 @@ impl Votes<'_> {
     fn at(&self) -> (i64, i32, VoteType) {
         match self {
             Self::Set(set) => (set.height(), set.round(), set.vote_type()),
-            Self::Commit(commit) => (commit.height, commit.round, VoteType::Precommit),
+            Self::Commit(commit) => {
+                (commit.height, commit.round, VoteType::Precommit)
+            }
         }
     }
 
     fn is_commit(&self) -> bool {
         match self {
-            Self::Set(set) => set.vote_type() == VoteType::Precommit && set.maj23().is_some(),
+            Self::Set(set) => {
+                set.vote_type() == VoteType::Precommit && set.maj23().is_some()
+            }
             Self::Commit(_) => true,
         }
     }
@@ -75,7 +79,9 @@ impl Votes<'_> {
     fn has(&self, index: usize) -> bool {
         match self {
             Self::Set(set) => set.votes()[index].is_some(),
-            Self::Commit(commit) => commit.signatures[index].sig.flag != BlockIdFlag::Absent,
+            Self::Commit(commit) => {
+                commit.signatures[index].sig.flag != BlockIdFlag::Absent
+            }
         }
     }
 }
@@ -103,7 +109,9 @@ impl Default for PeerState {
 
 impl PeerState {
     pub fn set_has_proposal(&mut self, proposal: &Proposal) {
-        if (self.height, self.round) != (proposal.height, proposal.round) || self.proposal {
+        if (self.height, self.round) != (proposal.height, proposal.round)
+            || self.proposal
+        {
             return;
         }
         self.proposal = true;
@@ -133,7 +141,13 @@ impl PeerState {
         }
     }
 
-    pub fn set_has_vote(&mut self, height: i64, round: i32, vote_type: VoteType, index: i32) {
+    pub fn set_has_vote(
+        &mut self,
+        height: i64,
+        round: i32,
+        vote_type: VoteType,
+        index: i32,
+    ) {
         let votes = self.votes_mut(height, round, vote_type);
         if let (Some(votes), Ok(index)) = (votes, usize::try_from(index)) {
             votes.set(index, true);
@@ -155,7 +169,11 @@ impl PeerState {
 
     /// A random vote that the peer lacks and has a use for. Call
     /// [`Self::set_has_vote`] once it is sent.
-    pub fn pick_vote(&mut self, votes: Votes<'_>, rng: &mut impl Rng) -> Option<Arc<Vote>> {
+    pub fn pick_vote(
+        &mut self,
+        votes: Votes<'_>,
+        rng: &mut impl Rng,
+    ) -> Option<Arc<Vote>> {
         let size = votes.len();
         if size == 0 {
             return None;
@@ -166,11 +184,18 @@ impl PeerState {
         }
         self.ensure_votes(height, size);
         let has = self.votes_mut(height, round, vote_type)?;
-        let index = (0..size).filter(|&i| votes.has(i) && !has.get(i)).choose(rng)?;
+        let index = (0..size)
+            .filter(|&i| votes.has(i) && !has.get(i))
+            .choose(rng)?;
         votes.get(index)
     }
 
-    fn ensure_catchup_commit(&mut self, height: i64, round: i32, validators: usize) {
+    fn ensure_catchup_commit(
+        &mut self,
+        height: i64,
+        round: i32,
+        validators: usize,
+    ) {
         if self.height != height || self.catchup_commit_round == round {
             return;
         }
@@ -217,7 +242,9 @@ impl PeerState {
     }
 
     pub fn new_round_step(&mut self, m: &NewRoundStep) {
-        if (m.height, m.round, Some(m.step)) <= (self.height, self.round, self.step) {
+        if (m.height, m.round, Some(m.step))
+            <= (self.height, self.round, self.step)
+        {
             return;
         }
         let (height, round) = (self.height, self.round);
@@ -242,7 +269,8 @@ impl PeerState {
             }
             return;
         }
-        let follows = height.checked_add(1) == Some(m.height) && round == m.last_commit_round;
+        let follows = height.checked_add(1) == Some(m.height)
+            && round == m.last_commit_round;
         self.last_commit = precommits.filter(|_| follows);
         self.last_commit_round = m.last_commit_round;
         self.catchup_commit_round = -1;
@@ -263,7 +291,12 @@ impl PeerState {
         }
     }
 
-    pub fn proposal_pol(&mut self, height: i64, pol_round: i32, votes: BitArray) {
+    pub fn proposal_pol(
+        &mut self,
+        height: i64,
+        pol_round: i32,
+        votes: BitArray,
+    ) {
         if (self.height, self.pol_round) == (height, pol_round) {
             self.pol = Some(votes);
         }
@@ -280,7 +313,9 @@ impl PeerState {
         votes: &BitArray,
         ours: Option<&BitArray>,
     ) {
-        let Some(known) = self.votes_mut(height, round, vote_type) else { return };
+        let Some(known) = self.votes_mut(height, round, vote_type) else {
+            return;
+        };
         let has = match ours {
             None => votes.clone(),
             Some(ours) => known.sub(ours).or(votes),
@@ -290,7 +325,11 @@ impl PeerState {
             let kept = known.clone();
             *known = BitArray::from_fn(kept.size(), |i| {
                 // Words past the end of a shorter list keep what we knew.
-                if i / 64 < has.size().div_ceil(64) { has.get(i) } else { kept.get(i) }
+                if i / 64 < has.size().div_ceil(64) {
+                    has.get(i)
+                } else {
+                    kept.get(i)
+                }
             });
         }
     }

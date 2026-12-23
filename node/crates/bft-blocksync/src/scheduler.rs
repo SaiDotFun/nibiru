@@ -10,7 +10,8 @@ pub const MAX_PER_PEER: usize = 20;
 pub const MAX_WINDOW: usize = 512;
 /// Above this many bytes of held blocks, the window stops growing.
 pub const MAX_BUFFERED: usize = 256 << 20;
-/// The nearest heights are asked of two peers, so one slow peer cannot stop us.
+/// The nearest heights are asked of two peers, so that one slow peer costs no
+/// time.
 pub const ASKED_TWICE: usize = 50;
 /// A peer that owes us blocks and sends nothing for this long is dropped.
 pub const PEER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -60,14 +61,22 @@ pub struct Scheduler<P, B> {
     start: i64,
     /// The next height to apply, and the height of `window[0]`.
     height: i64,
-    /// `None` until the block arrives.
-    window: VecDeque<Option<Held<P, B>>>,
+    window: VecDeque<Slot<P, B>>,
     buffered: usize,
     peers: BTreeMap<P, Peer>,
     /// When each ban ends.
     banned: BTreeMap<P, Duration>,
     no_block_timeout: Duration,
     pace: Pace,
+}
+
+struct Slot<P, B> {
+    /// `None` until the block arrives.
+    held: Option<Held<P, B>>,
+    /// Requests that expired or whose peer went, and blocks that were bad. Each
+    /// one adds a peer to ask. Otherwise peers that come back after every
+    /// timeout, and are tried first again, could keep a height for good.
+    failed: usize,
 }
 
 struct Held<P, B> {
@@ -94,8 +103,16 @@ struct Request {
 }
 
 impl Peer {
+    /// Heights that it still has to answer.
+    fn waiting(&self) -> impl Iterator<Item = i64> + '_ {
+        self.requests
+            .iter()
+            .filter(|(_, r)| !r.refused)
+            .map(|(h, _)| *h)
+    }
+
     fn owes(&self) -> usize {
-        self.requests.values().filter(|r| !r.refused).count()
+        self.waiting().count()
     }
 
     fn can_send(&self, height: i64) -> bool {
@@ -159,7 +176,7 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
 
     /// The connection ended. Blocks it sent stay: they are checked anyway.
     pub fn peer_removed(&mut self, now: Duration, peer: &P) -> Vec<Action<P>> {
-        self.peers.remove(peer);
+        self.forget(peer);
         self.request(now)
     }
 
@@ -179,7 +196,7 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
         height: i64,
     ) -> Vec<Action<P>> {
         let late = (self.start..self.height).contains(&height);
-        if late || self.peers.remove(peer).is_none() {
+        if late || !self.forget(peer) {
             return Vec::new();
         }
         let mut actions = vec![Action::Disconnect {
@@ -216,8 +233,12 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
             (sender.reply_time * 3 + took) / 4
         };
         let slot = usize::try_from(height - self.height).ok();
-        if let Some(slot @ None) = slot.and_then(|n| self.window.get_mut(n)) {
-            *slot = Some(Held {
+        let slot = slot.and_then(|n| self.window.get_mut(n));
+        if let Some(Slot {
+            held: held @ None, ..
+        }) = slot
+        {
+            *held = Some(Held {
                 from: peer.clone(),
                 size,
                 block,
@@ -247,6 +268,7 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
     pub fn tick(&mut self, now: Duration) -> Vec<Action<P>> {
         self.banned.retain(|_, until| now < *until);
         let mut actions = Vec::new();
+        let mut failed = Vec::new();
         self.peers.retain(|id, peer| {
             if peer.owes() > 0 && now.saturating_sub(peer.heard) >= PEER_TIMEOUT
             {
@@ -254,19 +276,22 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
                     peer: id.clone(),
                     reason: Reason::Silent,
                 });
+                failed.extend(peer.waiting());
                 return false;
             }
             let reply_time = &mut peer.reply_time;
-            peer.requests.retain(|_, request| {
+            peer.requests.retain(|height, request| {
                 let expired =
                     now.saturating_sub(request.sent) >= REQUEST_TIMEOUT;
                 if expired && !request.refused {
                     *reply_time = REQUEST_TIMEOUT; // Now the last choice.
+                    failed.push(*height);
                 }
                 !expired
             });
             true
         });
+        self.count_failed(failed);
         actions.extend(self.request(now));
         actions
     }
@@ -274,8 +299,9 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
     /// The block `ahead` of the next one to apply, and its successor, whose last
     /// commit proves it. Each with its sender. `None` until both are here.
     pub fn pair(&self, ahead: usize) -> Option<[(&P, &B); 2]> {
-        match (self.window.get(ahead), self.window.get(ahead + 1)) {
-            (Some(Some(first)), Some(Some(second))) => Some([
+        let held = |n| self.window.get(n)?.held.as_ref();
+        match (held(ahead), held(ahead + 1)) {
+            (Some(first), Some(second)) => Some([
                 (&first.from, &first.block),
                 (&second.from, &second.block),
             ]),
@@ -287,7 +313,7 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
     /// the wall clock in Unix nanoseconds.
     pub fn applied(&mut self, now: Duration, block_time: i128, wall: i128) {
         // Empty if its sender was banned in the meantime.
-        if let Some(held) = self.window.pop_front().flatten() {
+        if let Some(held) = self.window.pop_front().and_then(|slot| slot.held) {
             self.buffered -= held.size;
         }
         self.height += 1;
@@ -352,11 +378,30 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
     fn ban(&mut self, now: Duration, peer: &P) -> bool {
         self.banned.insert(peer.clone(), now + BAN);
         for slot in &mut self.window {
-            if let Some(held) = slot.take_if(|held| held.from == *peer) {
+            if let Some(held) = slot.held.take_if(|held| held.from == *peer) {
                 self.buffered -= held.size;
+                slot.failed += 1;
             }
         }
-        self.peers.remove(peer).is_some()
+        self.forget(peer)
+    }
+
+    /// Returns whether it was connected.
+    fn forget(&mut self, peer: &P) -> bool {
+        let Some(peer) = self.peers.remove(peer) else {
+            return false;
+        };
+        self.count_failed(peer.waiting());
+        true
+    }
+
+    fn count_failed(&mut self, heights: impl IntoIterator<Item = i64>) {
+        for height in heights {
+            let slot = usize::try_from(height - self.height).ok();
+            if let Some(slot) = slot.and_then(|n| self.window.get_mut(n)) {
+                slot.failed += 1;
+            }
+        }
     }
 
     /// Opens the window and asks for every block that nobody owes us.
@@ -367,7 +412,10 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
             && self.window.len() as i64 <= ceiling - self.height
             && (self.window.len() < 2 || self.buffered < MAX_BUFFERED)
         {
-            self.window.push_back(None);
+            self.window.push_back(Slot {
+                held: None,
+                failed: 0,
+            });
         }
 
         let mut asked = vec![0; self.window.len()];
@@ -382,11 +430,13 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
 
         let mut actions = Vec::new();
         for (n, asked) in asked.into_iter().enumerate() {
-            if self.window[n].is_some() {
+            let Slot { held, failed } = &self.window[n];
+            if held.is_some() {
                 continue;
             }
+            let copies = failed + if n < ASKED_TWICE { 2 } else { 1 };
             let height = self.height + n as i64;
-            for _ in asked..if n < ASKED_TWICE { 2 } else { 1 } {
+            for _ in asked..copies {
                 let able =
                     self.peers.iter_mut().filter(|(_, p)| p.can_send(height));
                 // The peer whose answer should arrive first.
@@ -421,7 +471,12 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
     pub(crate) fn check_bounds(&self) {
         assert!(self.window.len() <= MAX_WINDOW);
         assert!(self.peers.values().all(|p| p.owes() <= MAX_PER_PEER));
-        let held: usize = self.window.iter().flatten().map(|h| h.size).sum();
+        let held: usize = self
+            .window
+            .iter()
+            .flat_map(|s| &s.held)
+            .map(|h| h.size)
+            .sum();
         assert_eq!(held, self.buffered);
     }
 }

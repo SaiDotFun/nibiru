@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use nibiru_bft_consensus::{Event, Input, PeerId, Reject, RoundState, Step, VoteSet};
+use nibiru_bft_consensus::{
+    Event, Input, PeerId, Reject, RoundState, Step, VoteSet,
+};
 use nibiru_bft_p2p::{ChannelDescriptor, Peer, PeerEvent, Switch};
 use nibiru_bft_state::{Result as StoreResult, Store};
 use nibiru_bft_types::*;
@@ -21,8 +23,9 @@ use tracing::{debug, error};
 
 use crate::driver::now;
 use crate::{
-    Inbox, Listener, Message, MessageError, NewRoundStep, PeerState, Votes, DATA_CHANNEL,
-    MAX_MESSAGE_SIZE, STATE_CHANNEL, VOTE_CHANNEL, VOTE_SET_BITS_CHANNEL,
+    Inbox, Listener, Message, MessageError, NewRoundStep, PeerState, Votes,
+    DATA_CHANNEL, MAX_MESSAGE_SIZE, STATE_CHANNEL, VOTE_CHANNEL,
+    VOTE_SET_BITS_CHANNEL,
 };
 
 /// Events that wait for the reactor. Pass it to `SwitchBuilder::register`
@@ -38,7 +41,12 @@ pub const CHANNELS: [ChannelDescriptor; 4] = [
 ];
 
 const fn channel(id: u8, priority: u32, send_queue: usize) -> ChannelDescriptor {
-    ChannelDescriptor { id, priority, send_queue, max_message: MAX_MESSAGE_SIZE }
+    ChannelDescriptor {
+        id,
+        priority,
+        send_queue,
+        max_message: MAX_MESSAGE_SIZE,
+    }
 }
 
 /// Useful votes, or useful parts, that make a peer a good one.
@@ -55,7 +63,10 @@ pub struct GossipConfig {
 
 impl Default for GossipConfig {
     fn default() -> Self {
-        Self { gossip_sleep: Duration::from_millis(100), maj23_sleep: Duration::from_secs(2) }
+        Self {
+            gossip_sleep: Duration::from_millis(100),
+            maj23_sleep: Duration::from_secs(2),
+        }
     }
 }
 
@@ -100,13 +111,22 @@ impl Reactor {
         store: Arc<Store>,
     ) -> Self {
         let peers = Mutex::default();
-        Self(Arc::new(Inner { config, initial_height, switch, store, peers }))
+        Self(Arc::new(Inner {
+            config,
+            initial_height,
+            switch,
+            store,
+            peers,
+        }))
     }
 
     /// What we know about each peer, for RPC.
     pub fn peer_states(&self) -> Vec<(PeerId, PeerState)> {
         let peers = lock(&self.0.peers);
-        peers.iter().map(|(id, known)| (id.clone(), known.state().clone())).collect()
+        peers
+            .iter()
+            .map(|(id, known)| (id.clone(), known.state().clone()))
+            .collect()
     }
 
     /// Tells peers what the consensus thread did. Goes into
@@ -117,7 +137,8 @@ impl Reactor {
     }
 
     fn heard(&self, rs: &RoundState, event: &Event) {
-        let broadcast = |m: Message| self.0.switch.broadcast(STATE_CHANNEL, m.encode());
+        let broadcast =
+            |m: Message| self.0.switch.broadcast(STATE_CHANNEL, m.encode());
         match event {
             Event::NewRoundStep { .. } => broadcast(round_step(rs)),
             Event::ValidBlock { .. } => {
@@ -140,9 +161,14 @@ impl Reactor {
                 });
                 self.useful(peer, |known| &known.votes);
             }
-            Event::PartAdded { peer, .. } => self.useful(peer, |known| &known.parts),
+            Event::PartAdded { peer, .. } => {
+                self.useful(peer, |known| &known.parts)
+            }
             // An honest node sends neither.
-            Event::Rejected { peer: Some(id), reason: reason @ (Reject::PeerMaj23 | Reject::TooManyParts) } => {
+            Event::Rejected {
+                peer: Some(id),
+                reason: reason @ (Reject::PeerMaj23 | Reject::TooManyParts),
+            } => {
                 if let Some(known) = self.known(id) {
                     known.peer.stop_for_error(reason.clone());
                 }
@@ -155,8 +181,14 @@ impl Reactor {
         lock(&self.0.peers).get(id).cloned()
     }
 
-    fn useful(&self, peer: &Option<PeerId>, count: impl Fn(&Known) -> &AtomicU32) {
-        let Some(known) = peer.as_ref().and_then(|id| self.known(id)) else { return };
+    fn useful(
+        &self,
+        peer: &Option<PeerId>,
+        count: impl Fn(&Known) -> &AtomicU32,
+    ) {
+        let Some(known) = peer.as_ref().and_then(|id| self.known(id)) else {
+            return;
+        };
         let before = count(&known).fetch_add(1, Ordering::Relaxed);
         if before.wrapping_add(1) % GOOD_PEER == 0 {
             self.0.switch.mark_good(&known.peer.id());
@@ -166,7 +198,11 @@ impl Reactor {
     /// Reads `events` until the switch or the consensus thread ends. `start`
     /// brings the inbox once block sync is done. Until then this only keeps
     /// track of where peers are.
-    pub async fn run(self, mut events: mpsc::Receiver<PeerEvent>, start: oneshot::Receiver<Inbox>) {
+    pub async fn run(
+        self,
+        mut events: mpsc::Receiver<PeerEvent>,
+        start: oneshot::Receiver<Inbox>,
+    ) {
         tokio::pin!(start);
         let inbox = loop {
             tokio::select! {
@@ -212,9 +248,15 @@ impl Reactor {
                 lock(&self.0.peers).remove(&peer.id().to_string());
                 true
             }
-            PeerEvent::Message { peer, channel, bytes } => {
+            PeerEvent::Message {
+                peer,
+                channel,
+                bytes,
+            } => {
                 let id = peer.id().to_string();
-                let Some(known) = self.known(&id) else { return true };
+                let Some(known) = self.known(&id) else {
+                    return true;
+                };
                 match self.receive(&known, id, channel, bytes, inbox) {
                     Ok(Some(input)) => match inbox {
                         Some(inbox) => inbox.peers.send(input).await.is_ok(),
@@ -253,23 +295,61 @@ impl Reactor {
                 known.peer.set_height(state.height);
                 known.news.send_replace(());
             }
-            (STATE_CHANNEL, Message::NewValidBlock { height, round, header, parts, is_commit }, _) => {
+            (
+                STATE_CHANNEL,
+                Message::NewValidBlock {
+                    height,
+                    round,
+                    header,
+                    parts,
+                    is_commit,
+                },
+                _,
+            ) => {
                 state.new_valid_block(height, round, header, parts, is_commit);
                 known.news.send_replace(());
             }
-            (STATE_CHANNEL, Message::HasVote { height, round, vote_type, index }, _) => {
+            (
+                STATE_CHANNEL,
+                Message::HasVote {
+                    height,
+                    round,
+                    vote_type,
+                    index,
+                },
+                _,
+            ) => {
                 state.set_has_vote(height, round, vote_type, index);
             }
-            (STATE_CHANNEL, Message::VoteSetMaj23 { height, round, vote_type, block_id }, Some(rs))
-                if rs.height == height =>
-            {
+            (
+                STATE_CHANNEL,
+                Message::VoteSetMaj23 {
+                    height,
+                    round,
+                    vote_type,
+                    block_id,
+                },
+                Some(rs),
+            ) if rs.height == height => {
                 if let Some(set) = vote_set(&rs, round, vote_type) {
                     let votes = bits_for(set, &block_id);
                     let block_id = block_id.clone();
-                    let answer = Message::VoteSetBits { height, round, vote_type, block_id, votes };
+                    let answer = Message::VoteSetBits {
+                        height,
+                        round,
+                        vote_type,
+                        block_id,
+                        votes,
+                    };
                     known.peer.try_send(VOTE_SET_BITS_CHANNEL, answer.encode());
                 }
-                return Ok(Some(Input::PeerMaj23 { height, round, vote_type, block_id, peer: id }));
+                return Ok(Some(Input::PeerMaj23 {
+                    height,
+                    round,
+                    vote_type,
+                    block_id,
+                    peer: id,
+                }));
             }
             (DATA_CHANNEL, Message::Proposal(proposal), Some(_)) => {
                 // The state machine applies the chain's own limit. This one
@@ -278,31 +358,69 @@ impl Reactor {
                 state.set_has_proposal(&proposal);
                 return Ok(Some(Input::Proposal { proposal, peer }));
             }
-            (DATA_CHANNEL, Message::ProposalPol { height, pol_round, votes }, Some(_)) => {
+            (
+                DATA_CHANNEL,
+                Message::ProposalPol {
+                    height,
+                    pol_round,
+                    votes,
+                },
+                Some(_),
+            ) => {
                 state.proposal_pol(height, pol_round, votes);
             }
-            (DATA_CHANNEL, Message::BlockPart { height, round, part }, Some(_)) => {
+            (
+                DATA_CHANNEL,
+                Message::BlockPart {
+                    height,
+                    round,
+                    part,
+                },
+                Some(_),
+            ) => {
                 state.set_has_part(height, round, part.index);
-                return Ok(Some(Input::BlockPart { height, round, part, peer }));
+                return Ok(Some(Input::BlockPart {
+                    height,
+                    round,
+                    part,
+                    peer,
+                }));
             }
             (VOTE_CHANNEL, Message::Vote(vote), Some(rs)) => {
                 state.ensure_votes(rs.height, rs.validators.len());
                 if let Some(last) = &rs.last_commit {
                     state.ensure_votes(rs.height - 1, last.votes().len());
                 }
-                state.set_has_vote(vote.height, vote.round, vote.vote_type, vote.validator_index);
+                state.set_has_vote(
+                    vote.height,
+                    vote.round,
+                    vote.vote_type,
+                    vote.validator_index,
+                );
                 return Ok(Some(Input::Vote { vote, peer }));
             }
             (
                 VOTE_SET_BITS_CHANNEL,
-                Message::VoteSetBits { height, round, vote_type, block_id, votes },
+                Message::VoteSetBits {
+                    height,
+                    round,
+                    vote_type,
+                    block_id,
+                    votes,
+                },
                 Some(rs),
             ) => {
                 let ours = (rs.height == height)
                     .then(|| vote_set(&rs, round, vote_type))
                     .flatten()
                     .map(|set| bits_for(set, &block_id));
-                state.vote_set_bits(height, round, vote_type, &votes, ours.as_ref());
+                state.vote_set_bits(
+                    height,
+                    round,
+                    vote_type,
+                    &votes,
+                    ours.as_ref(),
+                );
                 known.news.send_replace(());
             }
             // A kind that does not belong on the channel, or one that block
@@ -313,7 +431,11 @@ impl Reactor {
     }
 
     /// Starts the task of a peer.
-    fn gossip(&self, known: Arc<Known>, state: &watch::Receiver<Arc<RoundState>>) {
+    fn gossip(
+        &self,
+        known: Arc<Known>,
+        state: &watch::Receiver<Arc<RoundState>>,
+    ) {
         let first = {
             let (known, state) = (known.clone(), state.clone());
             async move {
@@ -336,12 +458,18 @@ impl Reactor {
         });
     }
 
-    async fn gossip_data(self, known: Arc<Known>, mut state: watch::Receiver<Arc<RoundState>>) {
+    async fn gossip_data(
+        self,
+        known: Arc<Known>,
+        mut state: watch::Receiver<Arc<RoundState>>,
+    ) {
         let mut news = known.news.subscribe();
         while known.peer.is_running() {
             news.borrow_and_update();
             let rs = state.borrow_and_update().clone();
-            if !self.send_data(&known, &rs).await && !self.idle(&mut state, &mut news).await {
+            if !self.send_data(&known, &rs).await
+                && !self.idle(&mut state, &mut news).await
+            {
                 return;
             }
         }
@@ -370,7 +498,11 @@ impl Reactor {
             let index = part.index;
             // Our height and round tell the peer that the part is for them.
             let part = Part::clone(&part);
-            let message = Message::BlockPart { height: rs.height, round: rs.round, part };
+            let message = Message::BlockPart {
+                height: rs.height,
+                round: rs.round,
+                part,
+            };
             let sent = known.send(DATA_CHANNEL, message).await;
             if sent {
                 known.state().set_has_part(height, round, index);
@@ -386,11 +518,16 @@ impl Reactor {
                 }
             };
         }
-        let Some(proposal) = rs.proposal.as_ref() else { return false };
+        let Some(proposal) = rs.proposal.as_ref() else {
+            return false;
+        };
         if (height, round) != (rs.height, rs.round) || known.state().proposal {
             return false;
         }
-        if !known.send(DATA_CHANNEL, Message::Proposal(Proposal::clone(proposal))).await {
+        if !known
+            .send(DATA_CHANNEL, Message::Proposal(Proposal::clone(proposal)))
+            .await
+        {
             return false;
         }
         known.state().set_has_proposal(proposal);
@@ -413,13 +550,20 @@ impl Reactor {
     ) -> StoreResult<Option<T>> {
         let store = self.0.store.clone();
         // The task fails only if the runtime is shutting down.
-        spawn_blocking(move || read(&store)).await.unwrap_or(Ok(None))
+        spawn_blocking(move || read(&store))
+            .await
+            .unwrap_or(Ok(None))
     }
 
     /// For a peer that is behind: a part of the block it is deciding.
-    async fn send_stored_part(&self, known: &Known, height: i64) -> StoreResult<bool> {
+    async fn send_stored_part(
+        &self,
+        known: &Known,
+        height: i64,
+    ) -> StoreResult<bool> {
         // `None` below the first stored block, too.
-        let Some(meta) = self.stored(move |store| store.meta(height)).await? else {
+        let Some(meta) = self.stored(move |store| store.meta(height)).await?
+        else {
             return Ok(false);
         };
         let header = meta.block_id.parts;
@@ -434,21 +578,37 @@ impl Reactor {
             if state.parts_header != header {
                 return Ok(false);
             }
-            let missing = state.parts.as_ref().and_then(|parts| pick(&parts.not()));
+            let missing =
+                state.parts.as_ref().and_then(|parts| pick(&parts.not()));
             (state.round, missing)
         };
         let Some(index) = index else { return Ok(false) };
-        let Some(part) = self.stored(move |store| store.part(height, index)).await? else {
+        let Some(part) =
+            self.stored(move |store| store.part(height, index)).await?
+        else {
             return Ok(false);
         };
-        let sent = known.send(DATA_CHANNEL, Message::BlockPart { height, round, part }).await;
+        let sent = known
+            .send(
+                DATA_CHANNEL,
+                Message::BlockPart {
+                    height,
+                    round,
+                    part,
+                },
+            )
+            .await;
         if sent {
             known.state().set_has_part(height, round, index);
         }
         Ok(sent)
     }
 
-    async fn gossip_votes(self, known: Arc<Known>, mut state: watch::Receiver<Arc<RoundState>>) {
+    async fn gossip_votes(
+        self,
+        known: Arc<Known>,
+        mut state: watch::Receiver<Arc<RoundState>>,
+    ) {
         // The commit last read from the store.
         let mut stored: Option<ExtendedCommit> = None;
         let mut news = known.news.subscribe();
@@ -458,10 +618,16 @@ impl Reactor {
             let height = known.state().height;
             if 0 < height && height <= rs.height - 2 {
                 if stored.as_ref().is_none_or(|commit| commit.height != height) {
-                    stored = self.stored(move |store| stored_commit(store, height)).await.unwrap_or_else(|e| {
-                        error!(height, "cannot read a commit for a peer: {e}");
-                        None
-                    });
+                    stored = self
+                        .stored(move |store| stored_commit(store, height))
+                        .await
+                        .unwrap_or_else(|e| {
+                            error!(
+                                height,
+                                "cannot read a commit for a peer: {e}"
+                            );
+                            None
+                        });
                 }
             } else {
                 stored = None;
@@ -469,10 +635,23 @@ impl Reactor {
             let vote = pick_vote(&rs, stored.as_ref(), &mut known.state());
             let sent = match vote {
                 Some(vote) => {
-                    let sent = known.send(VOTE_CHANNEL, Message::Vote(Vote::clone(&vote))).await;
+                    let sent = known
+                        .send(VOTE_CHANNEL, Message::Vote(Vote::clone(&vote)))
+                        .await;
                     if sent {
-                        let Vote { height, round, vote_type, validator_index, .. } = *vote;
-                        known.state().set_has_vote(height, round, vote_type, validator_index);
+                        let Vote {
+                            height,
+                            round,
+                            vote_type,
+                            validator_index,
+                            ..
+                        } = *vote;
+                        known.state().set_has_vote(
+                            height,
+                            round,
+                            vote_type,
+                            validator_index,
+                        );
                     }
                     sent
                 }
@@ -486,22 +665,37 @@ impl Reactor {
 
     /// Tells the peer which votes reached +2/3 here. It answers with the votes
     /// it has for that block, so we send those that it only seemed to have.
-    async fn query_maj23(self, known: Arc<Known>, state: watch::Receiver<Arc<RoundState>>) {
+    async fn query_maj23(
+        self,
+        known: Arc<Known>,
+        state: watch::Receiver<Arc<RoundState>>,
+    ) {
         use VoteType::{Precommit, Prevote};
         let pause = self.0.config.maj23_sleep;
         while known.peer.is_running() && state.has_changed().is_ok() {
-            for (vote_type, pol) in [(Prevote, false), (Precommit, false), (Prevote, true)] {
+            for (vote_type, pol) in
+                [(Prevote, false), (Precommit, false), (Prevote, true)]
+            {
                 let rs = state.borrow().clone();
                 let (height, round) = {
                     let state = known.state();
-                    (state.height, if pol { state.pol_round } else { state.round })
+                    (
+                        state.height,
+                        if pol { state.pol_round } else { state.round },
+                    )
                 };
                 if rs.height != height {
                     continue;
                 }
-                let maj23 = vote_set(&rs, round, vote_type).and_then(VoteSet::maj23);
+                let maj23 =
+                    vote_set(&rs, round, vote_type).and_then(VoteSet::maj23);
                 if let Some(block_id) = maj23.cloned() {
-                    let message = Message::VoteSetMaj23 { height, round, vote_type, block_id };
+                    let message = Message::VoteSetMaj23 {
+                        height,
+                        round,
+                        vote_type,
+                        block_id,
+                    };
                     known.peer.try_send(STATE_CHANNEL, message.encode());
                     sleep(pause).await;
                 }
@@ -511,7 +705,8 @@ impl Reactor {
                 (state.height, state.catchup_commit_round != -1)
             };
             if catching_up && height > 0 {
-                let commit = self.stored(move |store| known_commit(store, height)).await;
+                let commit =
+                    self.stored(move |store| known_commit(store, height)).await;
                 if let Ok(Some(commit)) = commit {
                     let message = Message::VoteSetMaj23 {
                         height,
@@ -529,7 +724,10 @@ impl Reactor {
 }
 
 /// The commit of an older block, with vote extensions if they were on.
-fn stored_commit(store: &Store, height: i64) -> StoreResult<Option<ExtendedCommit>> {
+fn stored_commit(
+    store: &Store,
+    height: i64,
+) -> StoreResult<Option<ExtendedCommit>> {
     let extensions = store
         .consensus_params(height)?
         .is_some_and(|params| params.vote_extensions_enabled(height));
@@ -541,7 +739,11 @@ fn stored_commit(store: &Store, height: i64) -> StoreResult<Option<ExtendedCommi
 
 /// The commit that this node knows for `height`.
 fn known_commit(store: &Store, height: i64) -> StoreResult<Option<Commit>> {
-    if store.height()? == height { store.seen_commit(height) } else { store.commit(height) }
+    if store.height()? == height {
+        store.seen_commit(height)
+    } else {
+        store.commit(height)
+    }
 }
 
 fn round_step(rs: &RoundState) -> Message {
@@ -558,7 +760,10 @@ fn round_step(rs: &RoundState) -> Message {
 /// A part that the peer lacks, of the block we both collect.
 fn pick_part(rs: &RoundState, peer: &PeerState) -> Option<Arc<Part>> {
     let ours = rs.proposal_block_parts.as_ref()?;
-    let has = peer.parts.as_ref().filter(|_| *ours.header() == peer.parts_header)?;
+    let has = peer
+        .parts
+        .as_ref()
+        .filter(|_| *ours.header() == peer.parts_header)?;
     ours.part(pick(&ours.bit_array().sub(has))?).cloned()
 }
 
@@ -579,7 +784,10 @@ fn pick_vote(
     }
 
     let step = peer.step;
-    let last_commit = rs.last_commit.as_ref().filter(|_| step == Some(Step::NewHeight));
+    let last_commit = rs
+        .last_commit
+        .as_ref()
+        .filter(|_| step == Some(Step::NewHeight));
     let reached = peer.round != -1 && peer.round <= rs.round;
     let pol = rs.votes.prevotes(peer.pol_round);
     let prevotes = rs.votes.prevotes(peer.round).filter(|_| reached);
@@ -598,7 +806,11 @@ fn pick_vote(
     .find_map(|set| peer.pick_vote(Votes::Set(set), rng))
 }
 
-fn vote_set(rs: &RoundState, round: i32, vote_type: VoteType) -> Option<&VoteSet> {
+fn vote_set(
+    rs: &RoundState,
+    round: i32,
+    vote_type: VoteType,
+) -> Option<&VoteSet> {
     match vote_type {
         VoteType::Prevote => rs.votes.prevotes(round),
         VoteType::Precommit => rs.votes.precommits(round),
@@ -607,7 +819,8 @@ fn vote_set(rs: &RoundState, round: i32, vote_type: VoteType) -> Option<&VoteSet
 
 /// Who voted for the block.
 fn bits_for(set: &VoteSet, block_id: &BlockId) -> BitArray {
-    set.votes_for(block_id).map_or_else(|| BitArray::new(set.votes().len()), bits)
+    set.votes_for(block_id)
+        .map_or_else(|| BitArray::new(set.votes().len()), bits)
 }
 
 fn bits(votes: &[Option<Arc<Vote>>]) -> BitArray {
@@ -616,7 +829,9 @@ fn bits(votes: &[Option<Arc<Vote>>]) -> BitArray {
 
 fn pick(bits: &BitArray) -> Option<u32> {
     use rand::seq::IteratorRandom;
-    bits.ones().choose(&mut rand::thread_rng()).map(|i| i as u32)
+    bits.ones()
+        .choose(&mut rand::thread_rng())
+        .map(|i| i as u32)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

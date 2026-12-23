@@ -23,16 +23,22 @@ impl Key {
     /// proposes in round 0 of the first height.
     pub fn set(n: u8) -> (Vec<Key>, ValidatorSet) {
         let keys: Vec<_> = (0..n).map(|i| SigningKey::from([i; 32])).collect();
-        let public = |key: &SigningKey| PublicKey(key.verification_key().to_bytes());
-        let validators =
-            ValidatorSet::new(keys.iter().map(|k| Validator::new(public(k), 10)).collect())
-                .unwrap();
+        let public =
+            |key: &SigningKey| PublicKey(key.verification_key().to_bytes());
+        let validators = ValidatorSet::new(
+            keys.iter().map(|k| Validator::new(public(k), 10)).collect(),
+        )
+        .unwrap();
         let mut keys: Vec<_> = keys
             .into_iter()
             .map(|key| {
                 let address = Bytes::copy_from_slice(&public(&key).address());
                 let (index, _) = validators.get_by_address(&address).unwrap();
-                Key { index: index as i32, address, key }
+                Key {
+                    index: index as i32,
+                    address,
+                    key,
+                }
             })
             .collect();
         keys.sort_by_key(|k| k.index);
@@ -47,11 +53,19 @@ impl Key {
         vote.signature = self.sign(&vote.sign_bytes(CHAIN));
         if extend {
             vote.extension = Bytes::from_static(b"extension");
-            vote.extension_signature = self.sign(&vote.extension_sign_bytes(CHAIN));
+            vote.extension_signature =
+                self.sign(&vote.extension_sign_bytes(CHAIN));
         }
     }
 
-    pub fn vote(&self, kind: VoteType, height: i64, round: i32, id: &BlockId, ext: bool) -> Vote {
+    pub fn vote(
+        &self,
+        kind: VoteType,
+        height: i64,
+        round: i32,
+        id: &BlockId,
+        ext: bool,
+    ) -> Vote {
         let mut vote = Vote {
             vote_type: kind,
             height,
@@ -94,6 +108,9 @@ pub struct Net {
     pub timer: Option<Timeout>,
     last_timer: Option<Timeout>,
     pending: Option<Arc<Block>>,
+    /// The inputs that a driver logs.
+    pub log: Vec<Input>,
+    replaying: bool,
 }
 
 impl Net {
@@ -101,7 +118,10 @@ impl Net {
         Self::with(validators, |_, _| {})
     }
 
-    pub fn with(validators: u8, change: impl FnOnce(&mut Config, &mut ChainState)) -> Self {
+    pub fn with(
+        validators: u8,
+        change: impl FnOnce(&mut Config, &mut ChainState),
+    ) -> Self {
         let ms = Duration::from_millis;
         let (keys, validators) = Key::set(validators);
         // TestConsensusConfig in bft/config/config.go.
@@ -153,7 +173,20 @@ impl Net {
             timer: None,
             last_timer: None,
             pending: None,
+            log: vec![],
+            replaying: false,
         }
+    }
+
+    /// A new node of the same validator, after the replay of `log`.
+    pub fn restarted(&self, log: Vec<Input>) -> Self {
+        let mut net = Net::new(self.keys.len() as u8);
+        net.replaying = true;
+        for input in log {
+            net.input(input);
+        }
+        net.replaying = false;
+        net
     }
 
     pub fn rs(&self) -> &RoundState {
@@ -162,7 +195,10 @@ impl Net {
 
     pub fn proposer(&self) -> usize {
         let proposer = &self.rs().validators.proposer().unwrap().address;
-        self.keys.iter().position(|k| k.address == *proposer).unwrap()
+        self.keys
+            .iter()
+            .position(|k| k.address == *proposer)
+            .unwrap()
     }
 
     /// Jumps into a round, like Go's `startTestRound`.
@@ -184,6 +220,16 @@ impl Net {
     fn run(&mut self, actions: Vec<Action>, mut inputs: VecDeque<Input>) {
         self.act(actions, &mut inputs);
         while let Some(input) = inputs.pop_front() {
+            if matches!(
+                input,
+                Input::Proposal { .. }
+                    | Input::BlockPart { .. }
+                    | Input::Vote { .. }
+                    | Input::PeerMaj23 { .. }
+                    | Input::Timeout(_)
+            ) {
+                self.log.push(input.clone());
+            }
             let actions = self.m.step(self.now, input).unwrap();
             self.act(actions, &mut inputs);
         }
@@ -192,38 +238,65 @@ impl Net {
     fn act(&mut self, actions: Vec<Action>, inputs: &mut VecDeque<Input>) {
         for action in actions {
             match action {
+                // Our own messages come from the log.
+                Action::CreateProposal { .. } | Action::SignVote { .. }
+                    if self.replaying => {}
                 Action::ScheduleTimeout(t) => {
                     if self.last_timer.is_none_or(|last| t.replaces(&last)) {
                         self.timer = Some(t);
                         self.last_timer = Some(t);
                     }
                 }
-                Action::CreateProposal { round, pol_round, valid, last_commit, .. } => {
+                Action::CreateProposal {
+                    round,
+                    pol_round,
+                    valid,
+                    last_commit,
+                    ..
+                } => {
                     let block = match valid {
                         Some((block, parts)) => full(block, (*parts).clone()),
                         None => {
-                            let commit = last_commit.as_ref().map(|c| c.to_commit());
+                            let commit =
+                                last_commit.as_ref().map(|c| c.to_commit());
                             self.make_block(vec![], commit.unwrap_or_default())
                         }
                     };
                     self.last_commits.push(last_commit);
-                    let proposal = self.sign_proposal(0, round, pol_round, &block);
-                    inputs.push_back(Input::Proposal { proposal, peer: None });
+                    let proposal =
+                        self.sign_proposal(0, round, pol_round, &block);
+                    inputs.push_back(Input::Proposal {
+                        proposal,
+                        peer: None,
+                    });
                     let height = self.rs().height;
                     for i in 0..block.id.parts.total {
                         let part = (**block.parts.part(i).unwrap()).clone();
-                        inputs.push_back(Input::BlockPart { height, round, part, peer: None });
+                        inputs.push_back(Input::BlockPart {
+                            height,
+                            round,
+                            part,
+                            peer: None,
+                        });
                     }
                 }
                 Action::CheckProposal { height, round, .. } => {
                     if !self.hold_check {
                         let accepted = self.accept;
-                        inputs.push_back(Input::ProposalChecked { height, round, accepted });
+                        inputs.push_back(Input::ProposalChecked {
+                            height,
+                            round,
+                            accepted,
+                        });
                     }
                 }
-                Action::SignVote { mut vote, block, extend } => {
-                    let for_block =
-                        vote.vote_type == VoteType::Precommit && !vote.block_id.is_zero();
+                Action::SignVote {
+                    mut vote,
+                    block,
+                    extend,
+                } => {
+                    let for_block = vote.vote_type == VoteType::Precommit
+                        && !vote.block_id.is_zero();
                     assert_eq!(block.is_some(), for_block);
                     self.extended += usize::from(extend);
                     self.keys[0].sign_vote(&mut vote, extend);
@@ -233,9 +306,18 @@ impl Net {
                 Action::VerifyExtension { vote, peer } => {
                     self.verified += 1;
                     let accepted = self.accept_extensions;
-                    inputs.push_back(Input::ExtensionVerified { vote, peer, accepted });
+                    inputs.push_back(Input::ExtensionVerified {
+                        vote,
+                        peer,
+                        accepted,
+                    });
                 }
-                Action::Commit { block, parts, seen_commit, round } => {
+                Action::Commit {
+                    block,
+                    parts,
+                    seen_commit,
+                    round,
+                } => {
                     assert_eq!(seen_commit.block_id.hash, block.hash());
                     assert_eq!(seen_commit.block_id.parts, *parts.header());
                     assert_eq!(seen_commit.round, round);
@@ -272,7 +354,8 @@ impl Net {
     pub fn fire(&mut self, step: Step) {
         let timeout = self.timer.take().expect("a timer");
         assert_eq!(timeout.step, step, "{timeout:?}");
-        let nanos = self.now.unix_nanos() as i64 + timeout.duration.as_nanos() as i64;
+        let nanos =
+            self.now.unix_nanos() as i64 + timeout.duration.as_nanos() as i64;
         self.now = Time::from_unix_nanos(nanos);
         self.input(Input::Timeout(timeout));
     }
@@ -299,7 +382,13 @@ impl Net {
         self.make_block(vec![vec![tag; bytes].into()], Commit::default())
     }
 
-    pub fn sign_proposal(&self, by: usize, round: i32, pol_round: i32, b: &FullBlock) -> Proposal {
+    pub fn sign_proposal(
+        &self,
+        by: usize,
+        round: i32,
+        pol_round: i32,
+        b: &FullBlock,
+    ) -> Proposal {
         let mut proposal = Proposal {
             height: self.height,
             round,
@@ -313,9 +402,18 @@ impl Net {
     }
 
     /// Validator `by` proposes `b` and sends its parts.
-    pub fn propose(&mut self, by: usize, round: i32, pol_round: i32, b: &FullBlock) {
+    pub fn propose(
+        &mut self,
+        by: usize,
+        round: i32,
+        pol_round: i32,
+        b: &FullBlock,
+    ) {
         let proposal = self.sign_proposal(by, round, pol_round, b);
-        self.input(Input::Proposal { proposal, peer: Some("peer".into()) });
+        self.input(Input::Proposal {
+            proposal,
+            peer: Some("peer".into()),
+        });
         self.parts(round, b);
     }
 
@@ -328,10 +426,21 @@ impl Net {
     pub fn part(&mut self, round: i32, b: &FullBlock, index: u32) {
         let part = (**b.parts.part(index).unwrap()).clone();
         let peer = Some("peer".into());
-        self.input(Input::BlockPart { height: self.height, round, part, peer });
+        self.input(Input::BlockPart {
+            height: self.height,
+            round,
+            part,
+            peer,
+        });
     }
 
-    pub fn sign(&self, by: usize, kind: VoteType, round: i32, id: &BlockId) -> Vote {
+    pub fn sign(
+        &self,
+        by: usize,
+        kind: VoteType,
+        round: i32,
+        id: &BlockId,
+    ) -> Vote {
         let enable = self.m.chain_state().vote_extensions_enable_height;
         let extend = enable != 0
             && enable <= self.height
@@ -340,16 +449,33 @@ impl Net {
         self.sign_ext(by, kind, round, id, extend)
     }
 
-    pub fn sign_ext(&self, by: usize, kind: VoteType, round: i32, id: &BlockId, e: bool) -> Vote {
+    pub fn sign_ext(
+        &self,
+        by: usize,
+        kind: VoteType,
+        round: i32,
+        id: &BlockId,
+        e: bool,
+    ) -> Vote {
         self.keys[by].vote(kind, self.height, round, id, e)
     }
 
     pub fn vote(&mut self, vote: Vote) {
-        self.input(Input::Vote { vote, peer: Some("peer".into()) });
+        self.input(Input::Vote {
+            vote,
+            peer: Some("peer".into()),
+        });
     }
 
-    pub fn votes(&mut self, kind: VoteType, round: i32, id: &BlockId, by: &[usize]) {
-        let votes: Vec<_> = by.iter().map(|&i| self.sign(i, kind, round, id)).collect();
+    pub fn votes(
+        &mut self,
+        kind: VoteType,
+        round: i32,
+        id: &BlockId,
+        by: &[usize],
+    ) {
+        let votes: Vec<_> =
+            by.iter().map(|&i| self.sign(i, kind, round, id)).collect();
         for vote in votes {
             self.vote(vote);
         }
@@ -387,6 +513,13 @@ impl Net {
 }
 
 fn full(block: Arc<Block>, parts: PartSet) -> FullBlock {
-    let id = BlockId { hash: block.hash(), parts: parts.header().clone() };
-    FullBlock { id, block, parts: Arc::new(parts) }
+    let id = BlockId {
+        hash: block.hash(),
+        parts: parts.header().clone(),
+    };
+    FullBlock {
+        id,
+        block,
+        parts: Arc::new(parts),
+    }
 }

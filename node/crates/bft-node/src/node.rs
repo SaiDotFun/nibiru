@@ -1,23 +1,43 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
-use nibiru_bft_crypto::NodeKey;
+use nibiru_bft_crypto::{NodeKey, PrivateKey};
+use nibiru_bft_mempool::Pool;
 use nibiru_bft_p2p::{NodeInfo, Switch, SwitchBuilder};
 use nibiru_bft_state::{handshake, Executor, Genesis, Store};
 use nibiru_bft_types::proto::abci::ExecTxResult;
 use nibiru_bft_types::{Bytes, Evidence, State, Vote};
 use nibiru_node_abci::Application;
+use tokio::sync::oneshot;
 use tokio::task::{spawn_blocking, JoinHandle};
 
-use crate::{Config, Result};
+use crate::validator::{
+    check_mainnet, refuse_mainnet, refuse_mainnet_application, Validator,
+};
+use crate::{statesync, Config, Result};
 
-/// A running node. It follows the chain by block sync, one block behind the
-/// newest, because a block is proven by the commit in the next one.
+/// What a node does once it has caught up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// Goes on by block sync, one block behind the newest, because a block is
+    /// proven by the commit in the next one.
+    #[default]
+    Follower,
+    /// Takes part in consensus. Signs, if it is in the validator set.
+    Validator,
+}
+
 pub struct Node {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub switch: Switch,
-    sync: JoinHandle<Result<()>>,
+    /// Takes transactions and passes them on. `None` for a follower.
+    /// Whoever calls `check_tx` must stop the node on `Rejected::App`: the
+    /// application has failed, and the pool cannot stop the node itself.
+    pub txs: Option<Arc<Pool>>,
+    /// `None` once `wait` has returned its result.
+    work: Option<JoinHandle<Result<()>>>,
 }
 
 impl Node {
@@ -25,75 +45,191 @@ impl Node {
     pub async fn start(
         config: &Config,
         app: Arc<dyn Application>,
+        role: Role,
     ) -> Result<Self> {
         let path = config.genesis_file();
         let json = std::fs::read(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let genesis = Genesis::from_json(&json)?;
-        let key = NodeKey::load_or_generate(&config.node_key_file())?.0;
+        if role == Role::Validator {
+            refuse_mainnet(&genesis.state.chain_id)?;
+            refuse_mainnet_application(&app).await?;
+        }
         let database = config.database();
         if let Some(dir) = database.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let store = Arc::new(Store::open(&database)?);
+        if role == Role::Validator {
+            if let Some(state) = store.state()? {
+                refuse_mainnet(&state.chain_id)?;
+            }
+            check_mainnet(&genesis.state.chain_id, &app).await?;
+        }
+        let key = NodeKey::load_or_generate(&config.node_key_file())?.0;
+
+        if config.statesync.enable && store.state()?.is_none() {
+            statesync::restore(config, &genesis, &key, &app, &store).await?;
+        }
 
         // Replaying blocks can take a while, and all of it blocks.
-        let (store, executor, state) = spawn_blocking(move || {
-            let store = Arc::new(Store::open(&database)?);
-            let state = handshake(&*app, &store, &genesis)?;
-            if state.chain_id != genesis.state.chain_id {
-                let (ours, file) = (&state.chain_id, &genesis.state.chain_id);
-                return Err(format!(
-                    "database is of chain {ours:?}, genesis of {file:?}"
-                )
-                .into());
-            }
-            let executor = Executor::new(
-                app,
-                store.clone(),
-                Arc::new(NoTxs),
-                Arc::new(NoEvidence),
-                None,
-            );
-            crate::Result::Ok((store, Arc::new(executor), state))
-        })
-        .await??;
+        let opened = {
+            let (config, app, store) =
+                (config.clone(), app.clone(), store.clone());
+            spawn_blocking(move || {
+                // First, because the handshake runs blocks on the application.
+                let file = &genesis.state.chain_id;
+                if let Some(ours) = store.state()?.map(|state| state.chain_id) {
+                    if ours != *file {
+                        return Err(format!(
+                            "database is of chain {ours:?}, genesis of {file:?}"
+                        )
+                        .into());
+                    }
+                }
+                let state = handshake(&*app, &store, &genesis)?;
+                let validator = match role {
+                    Role::Follower => None,
+                    Role::Validator => {
+                        Some(Validator::open(&config, &app, &store, &state)?)
+                    }
+                };
+                crate::Result::Ok((state, validator))
+            })
+        };
+        let (state, mut validator) = opened.await??;
 
-        let mut info = NodeInfo::new(
-            key.public().into(),
-            &state.chain_id,
-            &config.base.moniker,
-            config.advertised(),
-        );
-        info.app_version = state.version.app;
-        let mut builder = SwitchBuilder::new(config.switch().await?, key, info);
-        let events = builder.register(&[nibiru_bft_blocksync::CHANNEL], 100)?;
-        let (switch, _) = builder.start(config.listen()?).await?;
-        let sync = tokio::spawn(nibiru_bft_blocksync::follow(
-            events,
-            switch.clone(),
+        let (txs, evidence): (Arc<dyn TxPool>, Arc<dyn EvidencePool>) =
+            match &validator {
+                Some(validator) => validator.pools(),
+                None => (Arc::new(NoTxs), Arc::new(NoEvidence)),
+            };
+        let tolerance = Some(config.consensus.block_time_tolerance);
+        let executor = Arc::new(Executor::new(
+            app.clone(),
             store.clone(),
-            executor.clone(),
-            state,
+            txs,
+            evidence,
+            tolerance,
         ));
+
+        let mut builder = switch_builder(config, key, &state).await?;
+        statesync::serve(config, &mut builder, app)?;
+        let events = builder.register(&[nibiru_bft_blocksync::CHANNEL], 100)?;
+        if let Some(validator) = &mut validator {
+            validator.register(&mut builder)?;
+        }
+        let (switch, _) = builder.start(config.listen()?).await?;
+
+        let pool = validator.as_ref().map(Validator::txs);
+        let work = match validator {
+            None => {
+                let sync = tokio::spawn(nibiru_bft_blocksync::follow(
+                    events,
+                    switch.clone(),
+                    store.clone(),
+                    executor.clone(),
+                    state,
+                ));
+                let switch = switch.clone();
+                tokio::spawn(async move {
+                    or_stop(&switch, async { sync.await? }).await
+                })
+            }
+            Some(validator) => {
+                let (hand_over, synced) = oneshot::channel();
+                let sync = nibiru_bft_blocksync::catch_up(
+                    events,
+                    switch.clone(),
+                    store.clone(),
+                    executor.clone(),
+                    state,
+                    validator.address(),
+                    hand_over,
+                );
+                let consensus = validator.run(
+                    switch.clone(),
+                    store.clone(),
+                    executor.clone(),
+                    synced,
+                );
+                tokio::spawn(run_both(switch.clone(), sync, consensus))
+            }
+        };
         Ok(Self {
             store,
             executor,
             switch,
-            sync,
+            txs: pool,
+            work: Some(work),
         })
     }
 
-    /// Runs until block sync fails, which means that the node must stop.
+    /// Runs until a part fails, and returns why. By then every part has ended
+    /// and every connection is closed.
     pub async fn wait(&mut self) -> Result<()> {
-        (&mut self.sync).await?
+        let Some(work) = &mut self.work else {
+            return Ok(());
+        };
+        let ended = work.await;
+        self.work = None;
+        ended?
     }
 
-    /// Finishes the block in progress and closes every connection.
+    /// Finishes the block in progress and closes every connection. Returns an
+    /// error that `wait` has not returned.
     pub async fn stop(self) -> Result<()> {
-        // Block sync ends when the switch closes its queue.
+        // Everything ends when the switch closes the queues.
         self.switch.stop().await;
-        self.sync.await?
+        match self.work {
+            Some(work) => work.await?,
+            None => Ok(()),
+        }
     }
+}
+
+/// Stops the switch if `part` fails.
+pub(crate) async fn or_stop(
+    switch: &Switch,
+    part: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let ended = part.await;
+    if ended.is_err() {
+        switch.stop().await;
+    }
+    ended
+}
+
+/// Returns only when both have ended, because consensus can sign until then. If
+/// one fails, the other ends because the switch stops and closes its queues.
+async fn run_both(
+    switch: Switch,
+    sync: impl Future<Output = Result<()>> + Send + 'static,
+    consensus: impl Future<Output = Result<()>> + Send + 'static,
+) -> Result<()> {
+    // As tasks, so that a panic in one does not drop the other.
+    let (sync, consensus) = (tokio::spawn(sync), tokio::spawn(consensus));
+    let (sync, consensus) = tokio::join!(
+        or_stop(&switch, async { sync.await? }),
+        or_stop(&switch, async { consensus.await? }),
+    );
+    sync.and(consensus)
+}
+
+/// A switch with this node's settings and identity, and no channels yet.
+pub(crate) async fn switch_builder(
+    config: &Config,
+    key: PrivateKey,
+    state: &State,
+) -> Result<SwitchBuilder> {
+    let mut info = NodeInfo::new(
+        key.public().into(),
+        &state.chain_id,
+        &config.base.moniker,
+        config.advertised(),
+    );
+    info.app_version = state.version.app;
+    Ok(SwitchBuilder::new(config.switch().await?, key, info))
 }
 
 /// This node takes no transactions and proposes no blocks.
@@ -137,4 +273,106 @@ impl EvidencePool for NoEvidence {
     fn update(&self, _: &State, _: &[Evidence]) {}
 
     fn report_conflicting_votes(&self, _: Vote, _: Vote) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use nibiru_bft_p2p::{NodeId, SwitchConfig};
+    use nibiru_bft_types::proto::abci::*;
+    use nibiru_node_types::Result as AppResult;
+
+    use super::*;
+
+    /// Runs a consensus thread that goes on for a while after the switch has
+    /// closed its queue, next to `sync`.
+    async fn fail(sync: impl Future<Output = Result<()>> + Send + 'static) {
+        let key = PrivateKey::generate();
+        let id = NodeId::from(key.public());
+        let info = NodeInfo::new(id, "net", "test", "tcp://127.0.0.1:26656");
+        let mut builder = SwitchBuilder::new(SwitchConfig::default(), key, info);
+        let mut events = builder
+            .register(&[nibiru_bft_blocksync::CHANNEL], 1)
+            .unwrap();
+        let (switch, _) = builder.start(None).await.unwrap();
+        let ended = Arc::new(AtomicBool::new(false));
+        let consensus = {
+            let ended = ended.clone();
+            async move {
+                spawn_blocking(move || {
+                    while events.blocking_recv().is_some() {}
+                    std::thread::sleep(Duration::from_millis(200));
+                    ended.store(true, Ordering::SeqCst);
+                })
+                .await?;
+                Ok(())
+            }
+        };
+        let both = run_both(switch, sync, consensus);
+        let result = tokio::time::timeout(Duration::from_secs(20), both)
+            .await
+            .expect("both end");
+        assert!(result.is_err());
+        assert!(ended.load(Ordering::SeqCst), "consensus could still sign");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_consensus_when_block_sync_fails() {
+        fail(async { Err("the disk is full".into()) }).await;
+        fail(async { panic!("a bug in block sync") }).await;
+    }
+
+    /// Any call is a failure.
+    struct Untouched;
+
+    impl Application for Untouched {
+        fn info(&self, _: RequestInfo) -> AppResult<ResponseInfo> {
+            panic!("info")
+        }
+        fn query(&self, _: RequestQuery) -> AppResult<ResponseQuery> {
+            panic!("query")
+        }
+        fn check_tx(&self, _: RequestCheckTx) -> AppResult<ResponseCheckTx> {
+            panic!("check_tx")
+        }
+        fn init_chain(
+            &self,
+            _: RequestInitChain,
+        ) -> AppResult<ResponseInitChain> {
+            panic!("init_chain")
+        }
+        fn finalize_block(
+            &self,
+            _: RequestFinalizeBlock,
+        ) -> AppResult<ResponseFinalizeBlock> {
+            panic!("finalize_block")
+        }
+        fn commit(&self, _: RequestCommit) -> AppResult<ResponseCommit> {
+            panic!("commit")
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_the_database_of_another_chain_before_any_replay() {
+        let home = tempfile::tempdir().unwrap();
+        for dir in ["config", "data"] {
+            std::fs::create_dir(home.path().join(dir)).unwrap();
+        }
+        std::fs::write(home.path().join("config/config.toml"), "").unwrap();
+        let config = Config::load(home.path()).unwrap();
+        let json = include_bytes!("../../bft/testdata/chain/genesis.json");
+        std::fs::write(config.genesis_file(), json).unwrap();
+        let mut state = Genesis::from_json(json).unwrap().state;
+        state.chain_id = "other".into();
+        let store = Store::open(&config.database()).unwrap();
+        store.save_state(&state).unwrap();
+        drop(store);
+
+        let app = Arc::new(Untouched);
+        let started = Node::start(&config, app, Role::Follower).await;
+        let reason = started.err().expect("another chain").to_string();
+        assert!(reason.contains("database is of chain"), "{reason}");
+    }
 }

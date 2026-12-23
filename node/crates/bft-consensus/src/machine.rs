@@ -82,11 +82,16 @@ fn is(block: &Option<Arc<FullBlock>>, id: &BlockId) -> bool {
 
 impl ChainState {
     fn extensions_enabled(&self, height: i64) -> bool {
-        self.vote_extensions_enable_height != 0 && self.vote_extensions_enable_height <= height
+        self.vote_extensions_enable_height != 0
+            && self.vote_extensions_enable_height <= height
     }
 
     fn max_bytes(&self) -> i64 {
-        if self.max_block_bytes == -1 { MAX_BLOCK_SIZE } else { self.max_block_bytes }
+        if self.max_block_bytes == -1 {
+            MAX_BLOCK_SIZE
+        } else {
+            self.max_block_bytes
+        }
     }
 }
 
@@ -104,10 +109,14 @@ impl Machine {
     ) -> Result<Self, Halt> {
         if state.last_block_height > 0
             && !last_commit.as_ref().is_some_and(|c| {
-                c.height() == state.last_block_height && c.maj23().is_some_and(|id| !id.is_zero())
+                c.height() == state.last_block_height
+                    && c.maj23().is_some_and(|id| !id.is_zero())
             })
         {
-            return halt(format!("no commit for last block {}", state.last_block_height));
+            return halt(format!(
+                "no commit for last block {}",
+                state.last_block_height
+            ));
         }
         let rs = Self::new_height(&config, &state, last_commit, None, now);
         Ok(Machine {
@@ -139,14 +148,23 @@ impl Machine {
     }
 
     /// Handles one input. After `Err` the state is undefined: stop the node.
-    pub fn step(&mut self, now: Time, input: Input) -> Result<Vec<Action>, Halt> {
+    pub fn step(
+        &mut self,
+        now: Time,
+        input: Input,
+    ) -> Result<Vec<Action>, Halt> {
         self.now = now;
         self.handle(input)?;
         Ok(std::mem::take(&mut self.out))
     }
 
     #[cfg(test)]
-    pub(crate) fn enter_round_for_test(&mut self, now: Time, height: i64, round: i32) {
+    pub(crate) fn enter_round_for_test(
+        &mut self,
+        now: Time,
+        height: i64,
+        round: i32,
+    ) {
         self.now = now;
         self.enter_new_round(height, round).unwrap();
     }
@@ -165,16 +183,27 @@ impl Machine {
             }
             Input::Committed(state) => self.committed(state),
             Input::Vote { vote, peer } => self.try_add_vote(vote, peer, false),
-            Input::ExtensionVerified { vote, peer, accepted } => {
+            Input::ExtensionVerified {
+                vote,
+                peer,
+                accepted,
+            } => {
                 if !accepted {
                     self.reject(peer, Reject::Extension);
                     return Ok(());
                 }
                 self.try_add_vote(vote, peer, true)
             }
-            Input::PeerMaj23 { height, round, vote_type, block_id, peer } => {
+            Input::PeerMaj23 {
+                height,
+                round,
+                vote_type,
+                block_id,
+                peer,
+            } => {
                 if height == self.rs.height {
-                    if let Some(votes) = self.rs.votes.get_mut(round, vote_type) {
+                    if let Some(votes) = self.rs.votes.get_mut(round, vote_type)
+                    {
                         if !votes.set_peer_maj23(peer.clone(), block_id) {
                             self.reject(Some(peer), Reject::PeerMaj23);
                         }
@@ -194,12 +223,19 @@ impl Machine {
                 }
                 Ok(())
             }
-            Input::BlockPart { height, round, part, peer } => {
-                self.add_proposal_block_part(height, round, part, peer)
-            }
+            Input::BlockPart {
+                height,
+                round,
+                part,
+                peer,
+            } => self.add_proposal_block_part(height, round, part, peer),
             Input::Timeout(timeout) => self.handle_timeout(timeout),
             Input::TxsAvailable => self.handle_txs_available(),
-            Input::ProposalChecked { height, round, accepted } => {
+            Input::ProposalChecked {
+                height,
+                round,
+                accepted,
+            } => {
                 self.proposal_checked(height, round, accepted);
                 Ok(())
             }
@@ -217,8 +253,17 @@ impl Machine {
     }
 
     fn new_step(&mut self) {
-        let RoundState { height, round, step, .. } = self.rs;
-        self.publish(Event::NewRoundStep { height, round, step });
+        let RoundState {
+            height,
+            round,
+            step,
+            ..
+        } = self.rs;
+        self.publish(Event::NewRoundStep {
+            height,
+            round,
+            step,
+        });
     }
 
     fn valid_block_event(&mut self) {
@@ -228,11 +273,20 @@ impl Machine {
 
     fn schedule_timeout(&mut self, duration: Duration, round: i32, step: Step) {
         let height = self.rs.height;
-        self.out.push(Action::ScheduleTimeout(Timeout { duration, height, round, step }));
+        self.out.push(Action::ScheduleTimeout(Timeout {
+            duration,
+            height,
+            round,
+            step,
+        }));
     }
 
     fn schedule_round_0(&mut self) {
-        self.schedule_timeout(since(self.rs.start_time, self.now), 0, Step::NewHeight);
+        self.schedule_timeout(
+            since(self.rs.start_time, self.now),
+            0,
+            Step::NewHeight,
+        );
     }
 
     // Heights
@@ -251,7 +305,9 @@ impl Machine {
         let validators = Arc::new(state.validators.clone());
         // The wait counts from the commit decision, so executing the block is
         // part of it.
-        let wait = state.next_block_commit_wait.unwrap_or(config.timeout_commit);
+        let wait = state
+            .next_block_commit_wait
+            .unwrap_or(config.timeout_commit);
         RoundState {
             height,
             round: 0,
@@ -287,8 +343,13 @@ impl Machine {
             ));
         }
         let last_commit = self.rs.votes.take_precommits(self.rs.commit_round);
-        self.rs =
-            Self::new_height(&self.config, &state, last_commit, self.rs.commit_time, self.now);
+        self.rs = Self::new_height(
+            &self.config,
+            &state,
+            last_commit,
+            self.rs.commit_time,
+            self.now,
+        );
         self.state = state;
         self.committing = false;
         self.checking = None;
@@ -306,7 +367,12 @@ impl Machine {
     // Timers and the mempool
 
     fn handle_timeout(&mut self, t: Timeout) -> Done {
-        let RoundState { height, round, step, .. } = self.rs;
+        let RoundState {
+            height,
+            round,
+            step,
+            ..
+        } = self.rs;
         if t.height != height || (t.round, t.step) < (round, step) {
             return Ok(());
         }
@@ -326,7 +392,9 @@ impl Machine {
             Step::PrecommitWait => {
                 self.publish(Event::TimeoutWait { height, round });
                 self.enter_precommit(t.height, t.round);
-                let Some(next) = t.round.checked_add(1) else { return halt("out of rounds") };
+                let Some(next) = t.round.checked_add(1) else {
+                    return halt("out of rounds");
+                };
                 self.enter_new_round(t.height, next)
             }
             step => halt(format!("invalid timeout step {step:?}")),
@@ -341,7 +409,8 @@ impl Machine {
             // With a proof block due, enter_new_round proposes by itself.
             Step::NewHeight if !self.need_proof_block() => {
                 // 1 ms more, so that this fires after the NewHeight timeout.
-                let wait = since(self.rs.start_time, self.now) + Duration::from_millis(1);
+                let wait = since(self.rs.start_time, self.now)
+                    + Duration::from_millis(1);
                 self.schedule_timeout(wait, 0, Step::NewRound);
                 Ok(())
             }
@@ -353,7 +422,8 @@ impl Machine {
     /// An empty block is due anyway, to sign the genesis or a new app hash.
     fn need_proof_block(&self) -> bool {
         self.rs.height == self.state.initial_height
-            || self.state.last_header_app_hash.as_ref() != Some(&self.state.app_hash)
+            || self.state.last_header_app_hash.as_ref()
+                != Some(&self.state.app_hash)
     }
 
     // Steps
@@ -366,9 +436,12 @@ impl Machine {
         {
             return Ok(());
         }
-        let Some(next) = round.checked_add(1) else { return halt("out of rounds") };
+        let Some(next) = round.checked_add(1) else {
+            return halt("out of rounds");
+        };
         if rs.round < round {
-            Arc::make_mut(&mut rs.validators).increment_proposer_priority((round - rs.round) as u32);
+            Arc::make_mut(&mut rs.validators)
+                .increment_proposer_priority((round - rs.round) as u32);
         }
         rs.round = round;
         rs.step = Step::NewRound;
@@ -380,12 +453,19 @@ impl Machine {
         }
         rs.votes.set_round(next);
         rs.triggered_timeout_precommit = false;
-        let Some(proposer) = rs.validators.proposer() else { return halt("no validators") };
+        let Some(proposer) = rs.validators.proposer() else {
+            return halt("no validators");
+        };
         let proposer = proposer.address.clone();
-        self.publish(Event::NewRound { height, round, proposer });
+        self.publish(Event::NewRound {
+            height,
+            round,
+            proposer,
+        });
 
         let interval = self.config.create_empty_blocks_interval;
-        let wait_for_txs = !self.config.create_empty_blocks || !interval.is_zero();
+        let wait_for_txs =
+            !self.config.create_empty_blocks || !interval.is_zero();
         if wait_for_txs && round == 0 && !self.need_proof_block() {
             if !interval.is_zero() {
                 self.schedule_timeout(interval, round, Step::NewRound);
@@ -433,15 +513,22 @@ impl Machine {
 
     /// `(height, round, step)` is over, or not for this height.
     fn is_past(&self, height: i64, round: i32, step: Step) -> bool {
-        self.rs.height != height || (round, step) <= (self.rs.round, self.rs.step)
+        self.rs.height != height
+            || (round, step) <= (self.rs.round, self.rs.step)
     }
 
     /// We have the block and, if it was proposed before, the prevotes for it.
     fn is_proposal_complete(&self) -> bool {
-        let Some(proposal) = &self.rs.proposal else { return false };
+        let Some(proposal) = &self.rs.proposal else {
+            return false;
+        };
         self.rs.proposal_block.is_some()
             && (proposal.pol_round < 0
-                || self.rs.votes.prevotes(proposal.pol_round).is_some_and(|v| v.maj23().is_some()))
+                || self
+                    .rs
+                    .votes
+                    .prevotes(proposal.pol_round)
+                    .is_some_and(|v| v.maj23().is_some()))
     }
 
     fn enter_prevote(&mut self, height: i64, round: i32) {
@@ -457,7 +544,11 @@ impl Machine {
             let block = proposed.block.clone();
             self.checking = Some((round, proposed.id.clone()));
             self.precommit_next = false;
-            self.out.push(Action::CheckProposal { height, round, block });
+            self.out.push(Action::CheckProposal {
+                height,
+                round,
+                block,
+            });
         } else {
             self.sign_vote(VoteType::Prevote, BlockId::default(), None);
         }
@@ -469,11 +560,19 @@ impl Machine {
     /// The second half of `defaultDoPrevote`. A signer refuses a prevote after
     /// the precommit of the same round, so an answer that late is dropped.
     fn proposal_checked(&mut self, height: i64, round: i32, accepted: bool) {
-        if (height, round) != (self.rs.height, self.rs.round) || self.rs.step >= Step::Precommit {
+        if (height, round) != (self.rs.height, self.rs.round)
+            || self.rs.step >= Step::Precommit
+        {
             return;
         }
-        let Some((_, id)) = self.checking.take_if(|(r, _)| *r == round) else { return };
-        self.sign_vote(VoteType::Prevote, if accepted { id } else { BlockId::default() }, None);
+        let Some((_, id)) = self.checking.take_if(|(r, _)| *r == round) else {
+            return;
+        };
+        self.sign_vote(
+            VoteType::Prevote,
+            if accepted { id } else { BlockId::default() },
+            None,
+        );
         if std::mem::take(&mut self.precommit_next) {
             self.enter_precommit(height, round);
         }
@@ -497,10 +596,18 @@ impl Machine {
         if self.is_past(height, round, Step::Precommit) {
             return;
         }
-        let polka = self.rs.votes.prevotes(round).and_then(|v| v.maj23()).cloned();
+        let polka = self
+            .rs
+            .votes
+            .prevotes(round)
+            .and_then(|v| v.maj23())
+            .cloned();
         let at = (self.rs.height, self.rs.round);
         if polka.is_some() {
-            self.publish(Event::Polka { height: at.0, round: at.1 });
+            self.publish(Event::Polka {
+                height: at.0,
+                round: at.1,
+            });
         }
         let precommit = match polka {
             None => None,
@@ -512,13 +619,19 @@ impl Machine {
             }
             Some(id) if is(&self.rs.locked_block, &id) => {
                 self.rs.locked_round = round;
-                self.publish(Event::Relock { height: at.0, round: at.1 });
+                self.publish(Event::Relock {
+                    height: at.0,
+                    round: at.1,
+                });
                 self.rs.locked_block.clone()
             }
             Some(id) if is(&self.rs.proposal_block, &id) => {
                 self.rs.locked_round = round;
                 self.rs.locked_block = self.rs.proposal_block.clone();
-                self.publish(Event::Lock { height: at.0, round: at.1 });
+                self.publish(Event::Lock {
+                    height: at.0,
+                    round: at.1,
+                });
                 self.rs.locked_block.clone()
             }
             Some(id) => {
@@ -529,7 +642,11 @@ impl Machine {
             }
         };
         let id = precommit.as_ref().map(|b| b.id.clone()).unwrap_or_default();
-        self.sign_vote(VoteType::Precommit, id, precommit.map(|b| b.block.clone()));
+        self.sign_vote(
+            VoteType::Precommit,
+            id,
+            precommit.map(|b| b.block.clone()),
+        );
         self.rs.round = round;
         self.rs.step = Step::Precommit;
         self.new_step();
@@ -545,11 +662,17 @@ impl Machine {
     /// Drops the proposal block and starts collecting `id`, unless its parts
     /// are the ones being collected. Returns whether anything changed.
     fn collect_parts(&mut self, id: &BlockId) -> bool {
-        if self.rs.proposal_block_parts.as_ref().is_some_and(|p| *p.header() == id.parts) {
+        if self
+            .rs
+            .proposal_block_parts
+            .as_ref()
+            .is_some_and(|p| *p.header() == id.parts)
+        {
             return false;
         }
         self.rs.proposal_block = None;
-        self.rs.proposal_block_parts = PartSet::from_header(id.parts.clone()).ok().map(Arc::new);
+        self.rs.proposal_block_parts =
+            PartSet::from_header(id.parts.clone()).ok().map(Arc::new);
         true
     }
 
@@ -568,7 +691,12 @@ impl Machine {
         self.new_step();
     }
 
-    fn enter_commit(&mut self, height: i64, commit_round: i32, id: &BlockId) -> Done {
+    fn enter_commit(
+        &mut self,
+        height: i64,
+        commit_round: i32,
+        id: &BlockId,
+    ) -> Done {
         if self.rs.height != height || self.rs.step >= Step::Commit {
             return Ok(());
         }
@@ -594,9 +722,12 @@ impl Machine {
             return halt(format!("no precommits for commit round {round}"));
         };
         let Some(id) = votes.maj23().filter(|id| !id.is_zero()) else {
-            return halt(format!("commit round {round} has no +2/3 for a block"));
+            return halt(format!(
+                "commit round {round} has no +2/3 for a block"
+            ));
         };
-        let Some(full) = self.rs.proposal_block.as_ref().filter(|b| b.id == *id) else {
+        let Some(full) = self.rs.proposal_block.as_ref().filter(|b| b.id == *id)
+        else {
             return Ok(());
         };
         let Some(seen_commit) = votes.make_extended_commit() else {
@@ -616,18 +747,25 @@ impl Machine {
 
     fn set_proposal(&mut self, proposal: Proposal) -> Result<(), Reject> {
         let rs = &mut self.rs;
-        if rs.proposal.is_some() || (proposal.height, proposal.round) != (rs.height, rs.round) {
+        if rs.proposal.is_some()
+            || (proposal.height, proposal.round) != (rs.height, rs.round)
+        {
             return Ok(());
         }
-        if proposal.pol_round < -1 || proposal.pol_round >= proposal.round.max(0) {
+        if proposal.pol_round < -1 || proposal.pol_round >= proposal.round.max(0)
+        {
             return Err(Reject::ProposalPolRound);
         }
-        let proposer = rs.validators.proposer().ok_or(Reject::ProposalSignature)?;
+        let proposer =
+            rs.validators.proposer().ok_or(Reject::ProposalSignature)?;
         let bytes = proposal.sign_bytes(&self.state.chain_id);
         if !proposer.pub_key.verify(&bytes, &proposal.signature) {
             return Err(Reject::ProposalSignature);
         }
-        if proposal.validate_block_size(self.state.max_block_bytes).is_err() {
+        if proposal
+            .validate_block_size(self.state.max_block_bytes)
+            .is_err()
+        {
             return Err(Reject::TooManyParts);
         }
         // Parts are already set when +2/3 voted for a block we lack.
@@ -651,7 +789,9 @@ impl Machine {
         if height != self.rs.height {
             return Ok(());
         }
-        let Some(parts) = &mut self.rs.proposal_block_parts else { return Ok(()) };
+        let Some(parts) = &mut self.rs.proposal_block_parts else {
+            return Ok(());
+        };
         let index = part.index;
         match Arc::make_mut(parts).add(part) {
             Ok(true) => {}
@@ -665,7 +805,12 @@ impl Machine {
             }
         }
         let parts = parts.clone();
-        self.publish(Event::PartAdded { height, round, index, peer: peer.clone() });
+        self.publish(Event::PartAdded {
+            height,
+            round,
+            index,
+            peer: peer.clone(),
+        });
         let max_bytes = self.state.max_bytes();
         if parts.byte_size() as i64 > max_bytes {
             self.reject(peer, Reject::BlockTooLarge(max_bytes));
@@ -681,19 +826,35 @@ impl Machine {
                 return Ok(());
             }
         };
-        let id = BlockId { hash: block.hash(), parts: parts.header().clone() };
-        self.rs.proposal_block =
-            Some(Arc::new(FullBlock { id: id.clone(), block: Arc::new(block), parts }));
+        let id = BlockId {
+            hash: block.hash(),
+            parts: parts.header().clone(),
+        };
+        self.rs.proposal_block = Some(Arc::new(FullBlock {
+            id: id.clone(),
+            block: Arc::new(block),
+            parts,
+        }));
         let round = self.rs.round;
-        self.publish(Event::CompleteProposal { height, round, block_id: id });
+        self.publish(Event::CompleteProposal {
+            height,
+            round,
+            block_id: id,
+        });
         self.handle_complete_proposal()
     }
 
     fn handle_complete_proposal(&mut self) -> Done {
-        let RoundState { height, round, step, .. } = self.rs;
+        let RoundState {
+            height,
+            round,
+            step,
+            ..
+        } = self.rs;
         let polka = self.rs.votes.prevotes(round).and_then(|v| v.maj23());
         let has_polka = polka.is_some();
-        if polka.is_some_and(|id| !id.is_zero() && is(&self.rs.proposal_block, id))
+        if polka
+            .is_some_and(|id| !id.is_zero() && is(&self.rs.proposal_block, id))
             && self.rs.valid_round < round
         {
             self.rs.valid_round = round;
@@ -716,14 +877,22 @@ impl Machine {
 
     // Votes
 
-    fn try_add_vote(&mut self, vote: Vote, peer: Option<PeerId>, extension_ok: bool) -> Done {
+    fn try_add_vote(
+        &mut self,
+        vote: Vote,
+        peer: Option<PeerId>,
+        extension_ok: bool,
+    ) -> Done {
         match self.add_vote(vote, &peer, extension_ok) {
             Ok(done) => done,
             Err(error) => {
                 if let VoteError::Conflicting { existing, new, .. } = &error {
                     // Two of our own mean that the signer's state was reset.
                     if self.me.as_ref() != Some(&new.validator_address) {
-                        self.out.push(Action::ReportConflictingVotes(existing.clone(), new.clone()));
+                        self.out.push(Action::ReportConflictingVotes(
+                            existing.clone(),
+                            new.clone(),
+                        ));
                     }
                 }
                 self.reject(peer, Reject::Vote(error));
@@ -741,18 +910,26 @@ impl Machine {
         let height = self.rs.height;
         let kind = vote.vote_type;
         // A late precommit for the last block, during the commit wait.
-        if kind == VoteType::Precommit && vote.height.checked_add(1) == Some(height) {
+        if kind == VoteType::Precommit
+            && vote.height.checked_add(1) == Some(height)
+        {
             if self.rs.step != Step::NewHeight {
                 return Ok(Ok(()));
             }
-            let Some(last_commit) = &mut self.rs.last_commit else { return Ok(Ok(())) };
+            let Some(last_commit) = &mut self.rs.last_commit else {
+                return Ok(Ok(()));
+            };
             let vote = Arc::new(vote);
             let result = last_commit.add(vote.clone());
             let skip = self.config.skip_timeout_commit && last_commit.has_all();
             if !self.vote_added(&vote, peer, &result) {
                 return result.map(|_| Ok(()));
             }
-            let done = if skip { self.enter_new_round(height, 0) } else { Ok(()) };
+            let done = if skip {
+                self.enter_new_round(height, 0)
+            } else {
+                Ok(())
+            };
             return self.finish_vote(result, done);
         }
         if vote.height != height {
@@ -769,7 +946,10 @@ impl Machine {
             && self.me.as_ref() != Some(&vote.validator_address)
         {
             self.check_signatures(&vote)?;
-            self.out.push(Action::VerifyExtension { vote, peer: peer.clone() });
+            self.out.push(Action::VerifyExtension {
+                vote,
+                peer: peer.clone(),
+            });
             return Ok(Ok(()));
         }
 
@@ -781,8 +961,8 @@ impl Machine {
         let done = match kind {
             _ if self.committing => {
                 let commit = self.rs.votes.precommits(self.rs.commit_round);
-                self.skip_commit_wait =
-                    self.config.skip_timeout_commit && commit.is_some_and(|c| c.has_all());
+                self.skip_commit_wait = self.config.skip_timeout_commit
+                    && commit.is_some_and(|c| c.has_all());
                 Ok(())
             }
             VoteType::Prevote => self.prevote_added(vote.round),
@@ -798,10 +978,15 @@ impl Machine {
         peer: &Option<PeerId>,
         result: &Result<bool, VoteError>,
     ) -> bool {
-        let added =
-            matches!(result, Ok(true) | Err(VoteError::Conflicting { added: true, .. }));
+        let added = matches!(
+            result,
+            Ok(true) | Err(VoteError::Conflicting { added: true, .. })
+        );
         if added {
-            self.publish(Event::VoteAdded { vote: vote.clone(), peer: peer.clone() });
+            self.publish(Event::VoteAdded {
+                vote: vote.clone(),
+                peer: peer.clone(),
+            });
         }
         added
     }
@@ -821,12 +1006,20 @@ impl Machine {
     /// So that a peer cannot make us ask the application about forged votes.
     fn check_signatures(&self, vote: &Vote) -> Result<(), VoteError> {
         let index = vote.validator_index;
-        let validator = self.rs.validators.get(index).ok_or(VoteError::InvalidIndex(index))?;
+        let validator = self
+            .rs
+            .validators
+            .get(index)
+            .ok_or(VoteError::InvalidIndex(index))?;
         if validator.address != vote.validator_address {
             return Err(VoteError::InvalidAddress(index));
         }
         let (chain_id, key) = (&self.state.chain_id, &validator.pub_key);
-        if vote.verify(chain_id, key).and_then(|()| vote.verify_extension(chain_id, key)).is_err() {
+        if vote
+            .verify(chain_id, key)
+            .and_then(|()| vote.verify_extension(chain_id, key))
+            .is_err()
+        {
             return Err(VoteError::InvalidSignature);
         }
         Ok(())
@@ -834,7 +1027,9 @@ impl Machine {
 
     fn prevote_added(&mut self, vote_round: i32) -> Done {
         let RoundState { height, round, .. } = self.rs;
-        let Some(prevotes) = self.rs.votes.prevotes(vote_round) else { return Ok(()) };
+        let Some(prevotes) = self.rs.votes.prevotes(vote_round) else {
+            return Ok(());
+        };
         let polka = prevotes.maj23().cloned();
         let any = prevotes.has_two_thirds_any();
 
@@ -847,7 +1042,10 @@ impl Machine {
             {
                 self.unlock();
             }
-            if !id.is_zero() && self.rs.valid_round < vote_round && vote_round == round {
+            if !id.is_zero()
+                && self.rs.valid_round < vote_round
+                && vote_round == round
+            {
                 if is(&self.rs.proposal_block, id) {
                     self.rs.valid_round = vote_round;
                     self.rs.valid_block = self.rs.proposal_block.clone();
@@ -871,7 +1069,11 @@ impl Machine {
                 _ if any => self.enter_prevote_wait(height, vote_round),
                 _ => {}
             }
-        } else if self.rs.proposal.as_ref().is_some_and(|p| p.pol_round == vote_round)
+        } else if self
+            .rs
+            .proposal
+            .as_ref()
+            .is_some_and(|p| p.pol_round == vote_round)
             && self.is_proposal_complete()
         {
             self.enter_prevote(height, round);
@@ -881,7 +1083,9 @@ impl Machine {
 
     fn precommit_added(&mut self, vote_round: i32) -> Done {
         let height = self.rs.height;
-        let Some(precommits) = self.rs.votes.precommits(vote_round) else { return Ok(()) };
+        let Some(precommits) = self.rs.votes.precommits(vote_round) else {
+            return Ok(());
+        };
         let any = precommits.has_two_thirds_any();
         let all = precommits.has_all();
         match precommits.maj23().cloned() {
@@ -892,8 +1096,9 @@ impl Machine {
                     self.enter_precommit_wait(height, vote_round);
                 } else {
                     self.enter_commit(height, vote_round, &id)?;
-                    self.skip_commit_wait =
-                        self.committing && self.config.skip_timeout_commit && all;
+                    self.skip_commit_wait = self.committing
+                        && self.config.skip_timeout_commit
+                        && all;
                 }
             }
             None if self.rs.round <= vote_round && any => {
@@ -906,10 +1111,21 @@ impl Machine {
     }
 
     /// `signAddVote`: nothing unless we are a validator at this height.
-    fn sign_vote(&mut self, kind: VoteType, block_id: BlockId, block: Option<Arc<Block>>) {
+    fn sign_vote(
+        &mut self,
+        kind: VoteType,
+        block_id: BlockId,
+        block: Option<Arc<Block>>,
+    ) {
         let Some(me) = &self.me else { return };
-        let Some((index, _)) = self.rs.validators.get_by_address(me) else { return };
-        let block_time = self.rs.locked_block.as_ref().or(self.rs.proposal_block.as_ref());
+        let Some((index, _)) = self.rs.validators.get_by_address(me) else {
+            return;
+        };
+        let block_time = self
+            .rs
+            .locked_block
+            .as_ref()
+            .or(self.rs.proposal_block.as_ref());
         let timestamp = block_time.map_or(self.now, |b| {
             self.now.max(plus(b.block.header.time, TIME_IOTA))
         });
@@ -929,7 +1145,11 @@ impl Machine {
             extension: Bytes::new(),
             extension_signature: Bytes::new(),
         };
-        self.out.push(Action::SignVote { vote, block, extend });
+        self.out.push(Action::SignVote {
+            vote,
+            block,
+            extend,
+        });
     }
 }
 

@@ -12,8 +12,14 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 fn encodes_like_the_go_engine() {
     let hash = Bytes::from_static(HASH);
-    let header = PartSetHeader { total: 1, hash: hash.clone() };
-    let block_id = BlockId { hash: hash.clone(), parts: header.clone() };
+    let header = PartSetHeader {
+        total: 1,
+        hash: hash.clone(),
+    };
+    let block_id = BlockId {
+        hash: hash.clone(),
+        parts: header.clone(),
+    };
     let timestamp = Time::new(1_535_630_400, 0).unwrap();
     let step = NewRoundStep {
         height: 1,
@@ -25,7 +31,12 @@ fn encodes_like_the_go_engine() {
     let part = Part {
         index: 1,
         bytes: Bytes::from_static(b"test"),
-        proof: Proof { total: 1, index: 1, leaf_hash: hash, aunts: vec![] },
+        proof: Proof {
+            total: 1,
+            index: 1,
+            leaf_hash: hash,
+            aunts: vec![],
+        },
     };
     let proposal = Proposal {
         height: 1,
@@ -47,9 +58,13 @@ fn encodes_like_the_go_engine() {
         extension: Bytes::new(),
         extension_signature: Bytes::new(),
     };
-    let extended = Vote { extension: Bytes::from_static(b"extension"), ..vote.clone() };
+    let extended = Vote {
+        extension: Bytes::from_static(b"extension"),
+        ..vote.clone()
+    };
     let vote_type = VoteType::Prevote;
-    let (height, round, parts, votes) = (1, 1, BitArray::new(1), BitArray::new(1));
+    let (height, round, parts, votes) =
+        (1, 1, BitArray::new(1), BitArray::new(1));
 
     // Whether a peer may send it. Go's vectors skip some of the checks.
     let cases = [
@@ -100,8 +115,13 @@ fn encodes_like_the_go_engine() {
 #[test]
 fn refuses_invalid_messages() {
     use pb::message::Sum;
-    let refused = |sum| Message::decode(pb::Message { sum }.encode_to_vec().into()).is_err();
-    let bits = |bits, words| proto::libs::bits::BitArray { bits, elems: vec![0; words] };
+    let refused = |sum| {
+        Message::decode(pb::Message { sum }.encode_to_vec().into()).is_err()
+    };
+    let bits = |bits, words| proto::libs::bits::BitArray {
+        bits,
+        elems: vec![0; words],
+    };
 
     assert!(refused(None));
     assert!(Message::decode(Bytes::from_static(&[0xff])).is_err());
@@ -132,7 +152,11 @@ fn refuses_invalid_messages() {
         })))
     };
     assert!(!block(1, bits(1, 1)) && !block(1601, bits(1601, 26)));
-    assert!(block(0, bits(0, 0)) && block(2, bits(1, 1)) && block(1602, bits(1602, 26)));
+    assert!(
+        block(0, bits(0, 0))
+            && block(2, bits(1, 1))
+            && block(1602, bits(1602, 26))
+    );
     assert!(block(1, bits(1, 2)) && block(1, bits(-1, 0)));
 
     let pol = |votes| {
@@ -142,13 +166,25 @@ fn refuses_invalid_messages() {
             proposal_pol: Some(votes),
         })))
     };
-    assert!(!pol(bits(10_000, 157)) && pol(bits(10_001, 157)) && pol(bits(0, 0)));
+    assert!(
+        !pol(bits(10_000, 157)) && pol(bits(10_001, 157)) && pol(bits(0, 0))
+    );
 
     let has = |height, round, r#type, index| {
-        refused(Some(Sum::HasVote(pb::HasVote { height, round, r#type, index })))
+        refused(Some(Sum::HasVote(pb::HasVote {
+            height,
+            round,
+            r#type,
+            index,
+        })))
     };
     assert!(!has(0, 0, 1, 0) && !has(0, 0, 2, 0));
-    assert!(has(-1, 0, 1, 0) && has(0, -1, 1, 0) && has(0, 0, 3, 0) && has(0, 0, 1, -1));
+    assert!(
+        has(-1, 0, 1, 0)
+            && has(0, -1, 1, 0)
+            && has(0, 0, 3, 0)
+            && has(0, 0, 1, -1)
+    );
 }
 
 /// TestNewRoundStepMessageValidateHeight.
@@ -156,9 +192,15 @@ fn refuses_invalid_messages() {
 fn the_last_commit_round_fits_the_height() {
     let ok = |height, last_commit_round| {
         let step = Step::NewHeight;
-        NewRoundStep { height, round: 0, step, seconds_since_start: 0, last_commit_round }
-            .validate_height(10)
-            .is_ok()
+        NewRoundStep {
+            height,
+            round: 0,
+            step,
+            seconds_since_start: 0,
+            last_commit_round,
+        }
+        .validate_height(10)
+        .is_ok()
     };
     assert!(ok(10, -1) && ok(11, 0));
     assert!(!ok(9, -1) && !ok(10, 0) && !ok(11, -1));
@@ -167,14 +209,30 @@ fn the_last_commit_round_fits_the_height() {
 /// A peer can pad a message with fields that we do not know.
 #[test]
 fn a_decoded_field_does_not_keep_the_message_in_memory() {
-    let proof = Proof { total: 1, index: 0, leaf_hash: vec![1; 32].into(), aunts: vec![] };
-    let part = Part { index: 0, bytes: vec![7; 100].into(), proof };
-    let mut bytes = Message::BlockPart { height: 1, round: 0, part }.encode().to_vec();
+    let proof = Proof {
+        total: 1,
+        index: 0,
+        leaf_hash: vec![1; 32].into(),
+        aunts: vec![],
+    };
+    let part = Part {
+        index: 0,
+        bytes: vec![7; 100].into(),
+        proof,
+    };
+    let mut bytes = Message::BlockPart {
+        height: 1,
+        round: 0,
+        part,
+    }
+    .encode()
+    .to_vec();
     // Field 100 with 1000 bytes.
     bytes.extend([0xa2, 0x06, 0xe8, 0x07]);
     bytes.extend([0; 1000]);
     let bytes = Bytes::from(bytes);
-    let Ok(Message::BlockPart { part, .. }) = Message::decode(bytes.clone()) else {
+    let Ok(Message::BlockPart { part, .. }) = Message::decode(bytes.clone())
+    else {
         panic!("not a block part");
     };
     assert!(!bytes.as_ptr_range().contains(&part.bytes.as_ptr()));

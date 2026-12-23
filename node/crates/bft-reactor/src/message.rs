@@ -30,12 +30,30 @@ pub enum Message {
     },
     Proposal(Proposal),
     /// The prevotes that the sender has from the proposal's POL round.
-    ProposalPol { height: i64, pol_round: i32, votes: BitArray },
-    BlockPart { height: i64, round: i32, part: Part },
+    ProposalPol {
+        height: i64,
+        pol_round: i32,
+        votes: BitArray,
+    },
+    BlockPart {
+        height: i64,
+        round: i32,
+        part: Part,
+    },
     Vote(Vote),
-    HasVote { height: i64, round: i32, vote_type: VoteType, index: i32 },
+    HasVote {
+        height: i64,
+        round: i32,
+        vote_type: VoteType,
+        index: i32,
+    },
     /// The sender saw +2/3 votes for this block.
-    VoteSetMaj23 { height: i64, round: i32, vote_type: VoteType, block_id: BlockId },
+    VoteSetMaj23 {
+        height: i64,
+        round: i32,
+        vote_type: VoteType,
+        block_id: BlockId,
+    },
     /// The votes that the sender has for this block.
     VoteSetBits {
         height: i64,
@@ -58,13 +76,20 @@ pub struct NewRoundStep {
 
 impl NewRoundStep {
     /// The part of the check that needs the chain's first height.
-    pub fn validate_height(&self, initial_height: i64) -> std::result::Result<(), MessageError> {
+    pub fn validate_height(
+        &self,
+        initial_height: i64,
+    ) -> std::result::Result<(), MessageError> {
         let ok = match self.height.cmp(&initial_height) {
             std::cmp::Ordering::Less => false,
             std::cmp::Ordering::Equal => self.last_commit_round == -1,
             std::cmp::Ordering::Greater => self.last_commit_round >= 0,
         };
-        if ok { Ok(()) } else { Err(MessageError::Invalid("height or last commit round")) }
+        if ok {
+            Ok(())
+        } else {
+            Err(MessageError::Invalid("height or last commit round"))
+        }
     }
 }
 
@@ -84,20 +109,34 @@ pub enum MessageError {
 type Checked<T> = std::result::Result<T, MessageError>;
 
 fn not_negative(number: impl Into<i64>, what: &'static str) -> Checked<()> {
-    if number.into() < 0 { Err(MessageError::Invalid(what)) } else { Ok(()) }
+    if number.into() < 0 {
+        Err(MessageError::Invalid(what))
+    } else {
+        Ok(())
+    }
 }
 
-fn bits(bits: Option<proto::libs::bits::BitArray>, max: usize) -> Checked<BitArray> {
+fn bits(
+    bits: Option<proto::libs::bits::BitArray>,
+    max: usize,
+) -> Checked<BitArray> {
     let bits = BitArray::try_from(bits.unwrap_or_default())?;
-    if bits.size() > max { Err(MessageError::Invalid("bit array size")) } else { Ok(bits) }
+    if bits.size() > max {
+        Err(MessageError::Invalid("bit array size"))
+    } else {
+        Ok(bits)
+    }
 }
 
 impl Message {
     pub fn decode(bytes: Bytes) -> Checked<Self> {
         use pb::message::Sum;
-        // From a slice, prost copies each field. From `Bytes` it would share the
-        // buffer, and one small field would keep a padded message in memory.
-        let message = match pb::Message::decode(&bytes[..])?.sum.ok_or(MessageError::Unknown)? {
+        // This also copies what it keeps. A field that shares the buffer of a
+        // padded message would keep all of it in memory.
+        let message = match proto::decode::<pb::Message>(bytes)?
+            .sum
+            .ok_or(MessageError::Unknown)?
+        {
             Sum::NewRoundStep(m) => {
                 not_negative(m.height, "height")?;
                 not_negative(m.round, "round")?;
@@ -107,7 +146,10 @@ impl Message {
                 Self::NewRoundStep(NewRoundStep {
                     height: m.height,
                     round: m.round,
-                    step: m.step.try_into().map_err(|_| MessageError::Invalid("step"))?,
+                    step: m
+                        .step
+                        .try_into()
+                        .map_err(|_| MessageError::Invalid("step"))?,
                     seconds_since_start: m.seconds_since_start_time,
                     last_commit_round: m.last_commit_round,
                 })
@@ -128,7 +170,9 @@ impl Message {
                     is_commit: m.is_commit,
                 }
             }
-            Sum::Proposal(m) => Self::Proposal(m.proposal.unwrap_or_default().try_into()?),
+            Sum::Proposal(m) => {
+                Self::Proposal(m.proposal.unwrap_or_default().try_into()?)
+            }
             Sum::ProposalPol(m) => {
                 not_negative(m.height, "height")?;
                 not_negative(m.proposal_pol_round, "POL round")?;
@@ -136,21 +180,36 @@ impl Message {
                 if votes.size() == 0 {
                     return Err(MessageError::Invalid("POL votes"));
                 }
-                Self::ProposalPol { height: m.height, pol_round: m.proposal_pol_round, votes }
+                Self::ProposalPol {
+                    height: m.height,
+                    pol_round: m.proposal_pol_round,
+                    votes,
+                }
             }
             Sum::BlockPart(m) => {
                 not_negative(m.height, "height")?;
                 not_negative(m.round, "round")?;
                 let part = m.part.unwrap_or_default().try_into()?;
-                Self::BlockPart { height: m.height, round: m.round, part }
+                Self::BlockPart {
+                    height: m.height,
+                    round: m.round,
+                    part,
+                }
             }
-            Sum::Vote(m) => Self::Vote(m.vote.ok_or(MessageError::Invalid("vote"))?.try_into()?),
+            Sum::Vote(m) => Self::Vote(
+                m.vote.ok_or(MessageError::Invalid("vote"))?.try_into()?,
+            ),
             Sum::HasVote(m) => {
                 not_negative(m.height, "height")?;
                 not_negative(m.round, "round")?;
                 not_negative(m.index, "index")?;
                 let vote_type = m.r#type.try_into()?;
-                Self::HasVote { height: m.height, round: m.round, vote_type, index: m.index }
+                Self::HasVote {
+                    height: m.height,
+                    round: m.round,
+                    vote_type,
+                    index: m.index,
+                }
             }
             Sum::VoteSetMaj23(m) => {
                 not_negative(m.height, "height")?;
@@ -186,52 +245,78 @@ impl Message {
                 seconds_since_start_time: m.seconds_since_start,
                 last_commit_round: m.last_commit_round,
             }),
-            Self::NewValidBlock { height, round, header, parts, is_commit } => {
-                Sum::NewValidBlock(pb::NewValidBlock {
-                    height: *height,
-                    round: *round,
-                    block_part_set_header: Some(header.into()),
-                    block_parts: parts.into(),
-                    is_commit: *is_commit,
-                })
-            }
-            Self::Proposal(p) => Sum::Proposal(pb::Proposal { proposal: Some(p.into()) }),
-            Self::ProposalPol { height, pol_round, votes } => {
-                Sum::ProposalPol(pb::ProposalPol {
-                    height: *height,
-                    proposal_pol_round: *pol_round,
-                    proposal_pol: Some(Option::from(votes).unwrap_or_default()),
-                })
-            }
-            Self::BlockPart { height, round, part } => Sum::BlockPart(pb::BlockPart {
+            Self::NewValidBlock {
+                height,
+                round,
+                header,
+                parts,
+                is_commit,
+            } => Sum::NewValidBlock(pb::NewValidBlock {
+                height: *height,
+                round: *round,
+                block_part_set_header: Some(header.into()),
+                block_parts: parts.into(),
+                is_commit: *is_commit,
+            }),
+            Self::Proposal(p) => Sum::Proposal(pb::Proposal {
+                proposal: Some(p.into()),
+            }),
+            Self::ProposalPol {
+                height,
+                pol_round,
+                votes,
+            } => Sum::ProposalPol(pb::ProposalPol {
+                height: *height,
+                proposal_pol_round: *pol_round,
+                proposal_pol: Some(Option::from(votes).unwrap_or_default()),
+            }),
+            Self::BlockPart {
+                height,
+                round,
+                part,
+            } => Sum::BlockPart(pb::BlockPart {
                 height: *height,
                 round: *round,
                 part: Some(part.into()),
             }),
-            Self::Vote(vote) => Sum::Vote(pb::Vote { vote: Some(vote.into()) }),
-            Self::HasVote { height, round, vote_type, index } => Sum::HasVote(pb::HasVote {
+            Self::Vote(vote) => Sum::Vote(pb::Vote {
+                vote: Some(vote.into()),
+            }),
+            Self::HasVote {
+                height,
+                round,
+                vote_type,
+                index,
+            } => Sum::HasVote(pb::HasVote {
                 height: *height,
                 round: *round,
                 r#type: *vote_type as i32,
                 index: *index,
             }),
-            Self::VoteSetMaj23 { height, round, vote_type, block_id } => {
-                Sum::VoteSetMaj23(pb::VoteSetMaj23 {
-                    height: *height,
-                    round: *round,
-                    r#type: *vote_type as i32,
-                    block_id: Some(block_id.into()),
-                })
-            }
-            Self::VoteSetBits { height, round, vote_type, block_id, votes } => {
-                Sum::VoteSetBits(pb::VoteSetBits {
-                    height: *height,
-                    round: *round,
-                    r#type: *vote_type as i32,
-                    block_id: Some(block_id.into()),
-                    votes: Some(Option::from(votes).unwrap_or_default()),
-                })
-            }
+            Self::VoteSetMaj23 {
+                height,
+                round,
+                vote_type,
+                block_id,
+            } => Sum::VoteSetMaj23(pb::VoteSetMaj23 {
+                height: *height,
+                round: *round,
+                r#type: *vote_type as i32,
+                block_id: Some(block_id.into()),
+            }),
+            Self::VoteSetBits {
+                height,
+                round,
+                vote_type,
+                block_id,
+                votes,
+            } => Sum::VoteSetBits(pb::VoteSetBits {
+                height: *height,
+                round: *round,
+                r#type: *vote_type as i32,
+                block_id: Some(block_id.into()),
+                votes: Some(Option::from(votes).unwrap_or_default()),
+            }),
         };
         pb::Message { sum: Some(sum) }.encode_to_vec().into()
     }

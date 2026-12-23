@@ -4,9 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nibiru_bft_state::{init_chain_state, next_state, Store};
-use nibiru_bft_types::proto::{
-    abci, evidence as pbe, state as state_pb, types as pb, Message,
-};
+use nibiru_bft_types::proto::{abci, state as state_pb, types as pb, Message};
 use nibiru_bft_types::*;
 
 use crate::Pool;
@@ -100,7 +98,7 @@ pub fn vectors(chain: &Chain) -> Vec<Vector> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Evidence> {
-    pbe::Evidence::decode(bytes).unwrap().try_into()
+    pb::Evidence::decode(bytes).unwrap().try_into()
 }
 
 /// The valid evidence with this name.

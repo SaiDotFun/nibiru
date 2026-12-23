@@ -134,9 +134,9 @@ answers only for the calls marked with a star.
 
 Rules for the driver:
 
-1. Write a proposal, part, vote or timeout to the log before `step`. For our own
-   messages, sync the log to disk first, so we never act on a vote that a
-   crash could erase.
+1. Write a proposal, part, vote, claim of +2/3 votes or timeout to the log before
+   `step`. For our own messages, sync the log to disk first, so we never act on a
+   vote that a crash could erase.
 2. Do the actions in order. A signer that has signed a precommit refuses an
    earlier prevote, so order is part of safety.
 3. Sync the log before every signature. After a crash, replay then reaches the
@@ -147,16 +147,23 @@ Rules for the driver:
    it is invalid, stop the node: more than two thirds voted for a bad block.
 7. Answers are not logged. Replay does the actions again, and the signer's state
    file prevents a second, different signature.
+8. Every input that changes the machine is in the log, peers' claims of +2/3 votes
+   too, so a replay reaches the same lock. Drop a message that the log cannot
+   take. Three kinds of input are not logged: answers, which the replay asks for
+   again, `Start`, and `TxsAvailable`, which only starts a proposal.
+   When round 0 starts without its timeout (`skip_timeout_commit`), log that
+   timeout, so a replay starts the round at the same place.
 
 `Commit` does these steps in this order, and each may be the last before a
 crash: save the block and the commit we saw, sync an end-of-height record to the
 log, run `FinalizeBlock`, save its response, call the application's `Commit`,
 save the new state.
 
-One behavior differs from Go. If more than two thirds of prevotes arrive before
-the proposal, Go signs its prevote and then its precommit. In Rust the check of
-the proposal can finish after the precommit, and then the prevote is not
-sent. The round already has its majority of prevotes, so it still decides.
+If more than two thirds of prevotes arrive before the proposal, the node checks
+the proposal, signs its prevote and then its precommit, as Go does. The driver
+keeps this order: it answers `CheckProposal` before it takes the next input. In
+a driver that takes prevotes during the check, the precommit could come first,
+and then the prevote is not sent.
 
 Peer votes are checked inside the vote set, after the duplicate check, so a
 repeated vote costs no signature check.
