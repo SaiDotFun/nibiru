@@ -3,9 +3,11 @@ package keeper
 import (
 	"context"
 
+	dbm "github.com/cometbft/cometbft-db"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/dbadapter"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/prefix"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
@@ -22,6 +24,15 @@ type Querier struct {
 
 func NewQuerier(keeper Keeper) Querier {
 	return Querier{Keeper: keeper}
+}
+
+// pendingRewards returns what a delegation would be paid now. The Go path ends
+// the validator's period in the query's own context.
+func (k Keeper) pendingRewards(ctx sdk.Context, val stakingtypes.ValidatorI, del stakingtypes.DelegationI) (sdk.DecCoins, error) {
+	if addr, active := k.contractAddr(ctx); active {
+		return k.contractRewards(ctx, addr, val, del)
+	}
+	return k.CalculateDelegationRewards(ctx, val, del, k.IncrementValidatorPeriod(ctx, val)), nil
 }
 
 // Params queries params of distribution module
@@ -62,8 +73,10 @@ func (k Querier) ValidatorDistributionInfo(c context.Context, req *types.QueryVa
 		return nil, types.ErrNoDelegationExists
 	}
 
-	endingPeriod := k.IncrementValidatorPeriod(ctx, val)
-	rewards := k.CalculateDelegationRewards(ctx, val, del, endingPeriod)
+	rewards, err := k.pendingRewards(ctx, val, del)
+	if err != nil {
+		return nil, err
+	}
 
 	// validator's commission
 	validatorCommission := k.GetValidatorAccumulatedCommission(ctx, valAdr)
@@ -132,12 +145,22 @@ func (k Querier) ValidatorSlashes(c context.Context, req *types.QueryValidatorSl
 	}
 
 	ctx := sdk.UnwrapSDKContext(c)
-	store := ctx.KVStore(k.storeKey)
 	valAddr, err := sdk.ValAddressFromBech32(req.ValidatorAddress)
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid validator address")
 	}
-	slashesStore := prefix.NewStore(store, types.GetValidatorSlashEventPrefix(valAddr))
+	var slashesStore sdk.KVStore = prefix.NewStore(ctx.KVStore(k.storeKey), types.GetValidatorSlashEventPrefix(valAddr))
+	if addr, active := k.contractAddr(ctx); active {
+		// Page keys stay the same, because the copy uses the module's keys.
+		slashesStore = dbadapter.Store{DB: dbm.NewMemDB()}
+		skip := len(types.GetValidatorSlashEventPrefix(valAddr))
+		if err := k.contractSlashes(ctx, addr, valAddr, func(height uint64, event types.ValidatorSlashEvent) {
+			key := types.GetValidatorSlashEventKey(valAddr, height, event.ValidatorPeriod)
+			slashesStore.Set(key[skip:], k.cdc.MustMarshal(&event))
+		}); err != nil {
+			return nil, err
+		}
+	}
 
 	events, pageRes, err := query.GenericFilteredPaginate(k.cdc, slashesStore, req.Pagination, func(key []byte, result *types.ValidatorSlashEvent) (*types.ValidatorSlashEvent, error) {
 		if result.ValidatorPeriod < req.StartingHeight || result.ValidatorPeriod > req.EndingHeight {
@@ -195,8 +218,10 @@ func (k Querier) DelegationRewards(c context.Context, req *types.QueryDelegation
 		return nil, types.ErrNoDelegationExists
 	}
 
-	endingPeriod := k.IncrementValidatorPeriod(ctx, val)
-	rewards := k.CalculateDelegationRewards(ctx, val, del, endingPeriod)
+	rewards, err := k.pendingRewards(ctx, val, del)
+	if err != nil {
+		return nil, err
+	}
 
 	return &types.QueryDelegationRewardsResponse{Rewards: rewards}, nil
 }
@@ -226,14 +251,19 @@ func (k Querier) DelegationTotalRewards(c context.Context, req *types.QueryDeleg
 		func(_ int64, del stakingtypes.DelegationI) (stop bool) {
 			valAddr := del.GetValidatorAddr()
 			val := k.stakingKeeper.Validator(ctx, valAddr)
-			endingPeriod := k.IncrementValidatorPeriod(ctx, val)
-			delReward := k.CalculateDelegationRewards(ctx, val, del, endingPeriod)
+			var delReward sdk.DecCoins
+			if delReward, err = k.pendingRewards(ctx, val, del); err != nil {
+				return true
+			}
 
 			delRewards = append(delRewards, types.NewDelegationDelegatorReward(valAddr, delReward))
 			total = total.Add(delReward...)
 			return false
 		},
 	)
+	if err != nil {
+		return nil, err
+	}
 
 	return &types.QueryDelegationTotalRewardsResponse{Rewards: delRewards, Total: total}, nil
 }
