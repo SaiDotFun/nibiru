@@ -88,7 +88,8 @@ func TestContractMatchesNativeLoop(t *testing.T) {
 		due     bool
 		changes bool
 	}{
-		{boundary.Add(-time.Second), false, false},
+		// No deadline is stored until the first block after activation.
+		{boundary.Add(-time.Second), true, false},
 		{boundary, true, true}, // day and 30 min roll, mint pays
 		{boundary.Add(time.Minute), false, false},
 		{boundary.Add(time.Hour), true, true}, // week starts, 30 min rolls
@@ -160,15 +161,20 @@ func TestInactiveAdapterKeepsReadGas(t *testing.T) {
 
 func TestContractDueFallsBackWhenKeyIsMissing(t *testing.T) {
 	chain, ctx := newEpochsChain(t, true)
-	addr, _ := chain.EpochsKeeper.ContractAddr(ctx)
-	require.False(t, chain.EpochsKeeper.ContractDue(ctx, addr))
+	k := chain.EpochsKeeper
+	addr, _ := k.ContractAddr(ctx)
+	run := func() {
+		gas, err := k.RunContractEpochs(ctx, addr)
+		require.NoError(t, err)
+		require.Positive(t, gas)
+		// Nothing is due, so the call only rewrites the deadline.
+		require.Empty(t, ctx.EventManager().Events())
+		require.False(t, k.ContractDue(ctx, addr))
+	}
+	require.True(t, k.ContractDue(ctx, addr))
+	run()
 	store := ctx.KVStore(chain.GetKey(wasmtypes.StoreKey))
 	store.Delete(append(wasmtypes.GetContractStorePrefix(addr), "next_due_v1"...))
-	require.True(t, chain.EpochsKeeper.ContractDue(ctx, addr))
-	// A call with nothing due rewrites the deadline and changes nothing else.
-	gas, err := chain.EpochsKeeper.RunContractEpochs(ctx, addr)
-	require.NoError(t, err)
-	require.Positive(t, gas)
-	require.Empty(t, ctx.EventManager().Events())
-	require.False(t, chain.EpochsKeeper.ContractDue(ctx, addr))
+	require.True(t, k.ContractDue(ctx, addr))
+	run()
 }
