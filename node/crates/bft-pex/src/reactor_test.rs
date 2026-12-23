@@ -139,6 +139,19 @@ async fn two_new_nodes_that_know_only_each_other_stay_connected() {
     assert!(connected(), "did not stay connected");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_without_peers_dials_soon() {
+    let b = start(quick(), &[]).await;
+    let config = PexConfig {
+        period: Duration::from_secs(20),
+        ..Default::default()
+    };
+    // The first round is at most 2 s away, a later one would be at least 15 s.
+    let a = start(config, &[b.addr]).await;
+    let connected = until("connected", || a.switch.peer(&b.addr.id).is_some());
+    timeout(Duration::from_secs(10), connected).await.unwrap();
+}
+
 #[test]
 fn the_time_between_rounds_varies_within_bounds() {
     let period = Duration::from_secs(30);
@@ -149,6 +162,13 @@ fn the_time_between_rounds_varies_within_bounds() {
     assert!(least >= period.mul_f64(0.75) && least > period / 3);
     assert!(most <= period.mul_f64(1.25));
     assert!(most - least > period.mul_f64(0.4), "{least:?} to {most:?}");
+
+    // The first round comes sooner, most of all for a node without peers.
+    for (alone, limit) in [(true, period / 10), (false, period)] {
+        let waits = (0..1000).map(|_| until_first_round(period, alone));
+        let most = waits.max().unwrap();
+        assert!(most <= limit && most > limit / 2, "{most:?} of {limit:?}");
+    }
 }
 
 /// A peer without the reactor, to send what an honest one would not.

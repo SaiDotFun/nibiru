@@ -82,10 +82,17 @@ enum Dialed {
     Seeds,
 }
 
-/// The wait before a round, chosen anew each time. If two nodes that know only
-/// each other dial at the same moment, each can drop the connection that the
-/// other keeps, and with equal waits they would do so in every round. More than
-/// a third of the period, or peers would ban us for asking too often.
+/// The wait before the first round. Nodes restarted together should not all ask
+/// at once, but a node without peers should find some soon.
+fn until_first_round(period: Duration, alone: bool) -> Duration {
+    let most = if alone { period / 10 } else { period };
+    rand::thread_rng().gen_range(Duration::ZERO..=most)
+}
+
+/// The wait before each later round, chosen anew each time. If two nodes that
+/// know only each other dial at the same moment, each can drop the connection
+/// that the other keeps, and with equal waits they would do so in every round.
+/// More than a third of the period, or peers would ban us for asking too often.
 fn until_round(period: Duration) -> Duration {
     period.mul_f64(rand::thread_rng().gen_range(0.75..1.25))
 }
@@ -127,7 +134,9 @@ impl Pex {
     /// Runs until the switch stops, then saves the book.
     pub async fn run(mut self, switch: Switch) {
         let period = self.config.period;
-        let round = sleep(until_round(period));
+        let counts = switch.counts();
+        let alone = counts.inbound + counts.outbound + counts.dialing == 0;
+        let round = sleep(until_first_round(period, alone));
         tokio::pin!(round);
         let mut save =
             interval_at(Instant::now() + SAVE_INTERVAL, SAVE_INTERVAL);
