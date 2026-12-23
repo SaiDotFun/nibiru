@@ -175,8 +175,11 @@ fn replay(dir: &Path, file: &File) -> NodeApp {
             // The text of a failure is not part of consensus.
             got.log.clone_from(&want.log);
         }
-        // Go sets the wanted gas together with the transaction's meter.
-        if want.gas_wanted == 0 {
+        // Go sets the wanted gas together with the transaction's meter. Without
+        // one it reports what the block's own meter counted so far, and as
+        // wanted gas either 0 or, from the ante handler, that meter's missing
+        // limit, which reads as -1.
+        if want.gas_wanted <= 0 {
             want.gas_used = 0;
         }
         if got != want {
@@ -317,10 +320,16 @@ fn invalid_ethereum_transactions_and_queries_get_a_code() {
         }
         assert_ne!(app.simulate(tx).unwrap().code, 0);
     }
+    let header = Header {
+        height: 3,
+        ..Header::decode(&b64(&file.header)[..]).unwrap()
+    };
     let block = app
         .finalize_block(RequestFinalizeBlock {
             txs: invalid,
             height: 3,
+            time: header.time.clone(),
+            header: Some(header),
             ..Default::default()
         })
         .unwrap();

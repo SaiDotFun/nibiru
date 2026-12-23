@@ -49,3 +49,21 @@ fn reverts_say_why() {
     assert!(revert_text(&long).contains("undecodable"));
     assert_eq!(revert_text(&[]), "execution reverted");
 }
+
+#[test]
+fn a_client_can_only_lower_the_gas_limit() {
+    assert_eq!(gas_cap(0), GAS_CAP);
+    assert_eq!(gas_cap(30_000), 30_000);
+    assert_eq!(gas_cap(u64::MAX), GAS_CAP);
+    let args = CallArgs::parse(br#"{"gas":"0xffffffffffffffff"}"#).unwrap();
+    let msg = args.message(gas_cap(u64::MAX), 0, false).unwrap();
+    assert_eq!(msg.gas_limit, GAS_CAP);
+}
+
+#[test]
+fn an_estimate_stops_at_its_time_limit() {
+    let now = Instant::now();
+    assert!(check_time(now + ESTIMATE_TIME).is_ok());
+    let late = check_time(now).unwrap_err().to_string();
+    assert!(late.contains("DeadlineExceeded"), "{late}");
+}

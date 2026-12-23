@@ -112,10 +112,10 @@ pub(crate) fn is_zero_gas(
     Ok(contracts.any(|text| hex_address(text) == Some(to)))
 }
 
-fn header_hash(header: &Header) -> types::Result<B256> {
-    let header = bft::Header::try_from(header.clone())
-        .map_err(|e| types::Error::Store(format!("block header: {e}")))?;
-    Ok(B256::left_padding_from(&header.hash()))
+/// Zero for a header that consensus would refuse, as in Go.
+fn header_hash(header: &Header) -> B256 {
+    bft::Header::try_from(header.clone())
+        .map_or(B256::ZERO, |h| B256::left_padding_from(&h.hash()))
 }
 
 /// The account of the validator with a consensus address, or none.
@@ -164,12 +164,7 @@ pub(crate) fn with_block<T>(
                 None
             }),
         };
-        let hash = found.map(|h| header_hash(&h)).transpose();
-        hash.unwrap_or_else(|e| {
-            fault.replace(Some(e));
-            None
-        })
-        .unwrap_or_default()
+        found.map_or(B256::ZERO, |h| header_hash(&h))
     };
     let limits = new_limits_apply(state, ctx)?;
     let precompiles: [&dyn Precompile; 3] =

@@ -1,10 +1,12 @@
 //! `EthCall` and `EstimateGas` of `evm/evmstate/grpc_query.go`: messages that
 //! run on a stored state and leave nothing behind.
 
+use std::time::{Duration, Instant};
+
 use nibiru_node_evm::{transact, BlockConfig, Message, MessageError, Receipt};
 use nibiru_node_fees::{sdk, Accounts, BASE_FEE_WEI};
 use nibiru_node_store::Overlay;
-use nibiru_node_types::{self as types, KvRead};
+use nibiru_node_types::KvRead;
 use nibiru_std::proto::eth::evm::{
     EstimateGasResponse, EthCallRequest, Log, MsgEthereumTxResponse,
 };
@@ -12,15 +14,17 @@ use prost::Message as _;
 use revm::primitives::{hex, Address, Bytes, Log as EvmLog, B256, U256};
 use serde::Deserialize;
 
-use crate::block::consensus_params;
 use crate::evm::{is_zero_gas, with_block};
 use crate::{Error, QueryState, Result};
 
 const TX_GAS: u64 = 21_000;
 /// The most gas that one call may use, as in Go's default configuration.
-// shortcut: a call has no deadline, only this limit. Add one when the EVM crate
-// can stop a run.
+/// It limits the size of an answer as well, because memory costs gas.
+// shortcut: this is all that limits the time of one run. Add a deadline when
+// the EVM crate can stop a run.
 const GAS_CAP: u64 = 25_000_000;
+/// An estimate starts no further run after this time, Go's default for calls.
+const ESTIMATE_TIME: Duration = Duration::from_secs(5);
 /// How far above the lowest working limit an estimate may be.
 const TOLERANCE: f64 = 0.015;
 
@@ -162,19 +166,20 @@ fn revert_reason(output: &[u8]) -> Option<String> {
     }
 }
 
-/// `block` runs with the header's hash and without a gas meter for the block.
+/// Go's queries do not know the block's gas limit, so contracts read 0.
 fn in_block<T>(
     state: &QueryState,
     run: impl FnOnce(&BlockConfig<'_>) -> Result<T>,
 ) -> Result<T> {
-    let view: &dyn KvRead = &*state.view;
-    // An unlimited block has -1, and one without parameters has no gas.
-    let block = consensus_params(view)?.and_then(|p| p.block);
-    let gas = match block.map_or(0, |b| b.max_gas) {
-        -1 => u64::MAX,
-        max => u64::try_from(max).unwrap_or(0),
-    };
-    with_block(view, &state.ctx, None, gas, run)?
+    with_block(&*state.view, &state.ctx, None, 0, run)?
+}
+
+/// The most gas a run may use. Clients may only lower it.
+fn gas_cap(wanted: u64) -> u64 {
+    match wanted {
+        0 => GAS_CAP,
+        cap => cap.min(GAS_CAP),
+    }
 }
 
 fn nonce_of(view: &dyn KvRead, address: Address) -> Result<u64> {
@@ -182,7 +187,8 @@ fn nonce_of(view: &dyn KvRead, address: Address) -> Result<u64> {
     Ok(account.map_or(0, |a| a.base().sequence))
 }
 
-fn log(log: &EvmLog, index: usize, height: u64, block_hash: B256) -> Log {
+/// Go has no hash of the block here either.
+fn log(log: &EvmLog, index: usize, height: u64) -> Log {
     let topics = log.data.topics().iter();
     Log {
         address: log.address.to_string(),
@@ -190,7 +196,7 @@ fn log(log: &EvmLog, index: usize, height: u64, block_hash: B256) -> Log {
         data: log.data.data.0.clone(),
         block_number: height,
         tx_hash: hex::encode_prefixed(B256::ZERO),
-        block_hash: hex::encode_prefixed(block_hash),
+        block_hash: hex::encode_prefixed(B256::ZERO),
         index: index as u64,
         ..Default::default()
     }
@@ -202,12 +208,8 @@ pub(crate) fn call(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
     let args = CallArgs::parse(&request.args)?;
     let zero_gas = is_zero_gas(view, args.to)?;
     let nonce = nonce_of(view, args.from.unwrap_or_default())?;
-    let cap = match request.gas_cap {
-        0 => GAS_CAP,
-        cap => cap.min(GAS_CAP),
-    };
     let msg = args
-        .message(cap, nonce, zero_gas)
+        .message(gas_cap(request.gas_cap), nonce, zero_gas)
         .map_err(|e| status("InvalidArgument", e))?;
     in_block(state, |block| {
         let outcome =
@@ -216,11 +218,10 @@ pub(crate) fn call(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
                 e => status("Internal", e),
             })?;
         let height = block.ctx.height;
-        let hash = (block.block_hash)(height);
         let logs = outcome.logs.iter().enumerate();
         Ok(MsgEthereumTxResponse {
             hash: hex::encode_prefixed(B256::ZERO),
-            logs: logs.map(|(i, l)| log(l, i, height, hash)).collect(),
+            logs: logs.map(|(i, l)| log(l, i, height)).collect(),
             ret: outcome.receipt.output.0,
             vm_error: outcome.receipt.vm_error,
             gas_used: outcome.receipt.gas_used,
@@ -245,7 +246,7 @@ pub(crate) fn estimate(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
     let nonce = nonce_of(view, from)?;
     let wanted = args.gas.map(|gas| gas.to::<u64>());
     let high = wanted.filter(|gas| *gas >= TX_GAS).unwrap_or(cap);
-    let high = high.min(cap).min(GAS_CAP);
+    let high = high.min(gas_cap(cap));
     let msg = args
         .message(cap, nonce, zero_gas)
         .map_err(|e| status("Internal", e))?;
@@ -259,9 +260,11 @@ pub(crate) fn estimate(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
     account.base_mut().sequence = nonce + 1;
     Accounts::set(&mut store, &from[..], &account)?;
 
+    let end = Instant::now() + ESTIMATE_TIME;
     let gas = in_block(state, |block| {
         // `None` means that the message needs more gas to start.
         let run = |gas: u64| -> Result<Option<Receipt>> {
+            check_time(end)?;
             let msg = Message {
                 gas_limit: gas,
                 ..msg.clone()
@@ -279,6 +282,13 @@ pub(crate) fn estimate(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
         search(high, run)
     })?;
     Ok(EstimateGasResponse { gas }.encode_to_vec())
+}
+
+fn check_time(end: Instant) -> Result<()> {
+    if Instant::now() < end {
+        return Ok(());
+    }
+    Err(status("DeadlineExceeded", "the gas estimate took too long"))
 }
 
 /// Finds a gas limit near the lowest one that works, starting with one run at
