@@ -1,7 +1,7 @@
 //! Fills a search store with the whole chain while following new blocks.
 //!
-//! The first start indexes the latest block as the boundary. From then on one
-//! job follows the live source upward from the highest indexed block, and
+//! The first start indexes the latest block as the boundary, and so does a start
+//! after a long stop. From then on one job follows the live source upward from the highest indexed block, and
 //! another fills history downward from the lowest block joined to it.
 //!
 //! The store's coverage is the only checkpoint, so a process killed at any
@@ -283,20 +283,24 @@ fn accept(
     Ok(run)
 }
 
-/// Indexes the latest block if the store is empty. It becomes the boundary.
+/// Indexes the latest block as the boundary if the store is empty or more than
+/// a batch behind. After a long stop the live source may have pruned the
+/// missing blocks, so they become history for the archive to fill.
 fn seed<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
-    while store.coverage()?.is_empty() {
-        let Some(latest) = job.latest()? else {
-            return Ok(());
-        };
-        if latest < job.ctx.config.first_height.max(1) {
+    let top = store.coverage()?.last().map(|range| range.1);
+    let first = job.ctx.config.first_height.max(1);
+    while let Some(latest) = job.latest()? {
+        if top.is_some_and(|t| latest <= t + job.ctx.config.batch as u64) {
+            break;
+        }
+        if latest < first {
             job.ctx.sleep(job.ctx.config.poll);
             continue;
         }
-        let Some(block) = job.fetch(latest, 1, None)? else {
-            return Ok(());
-        };
-        store.append(&block)?;
+        if let Some(block) = job.fetch(latest, 1, None)? {
+            store.append(&block)?;
+        }
+        break;
     }
     Ok(())
 }

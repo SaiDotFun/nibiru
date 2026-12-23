@@ -250,6 +250,9 @@ fn fills_down_and_follows_up() {
     let (mut live, mut archive) = (Source::new(&head), Source::new(&head));
     std::thread::scope(|scope| {
         scope.spawn(|| {
+            while store.coverage().unwrap().is_empty() {
+                std::thread::yield_now();
+            }
             for _ in 0..40 {
                 std::thread::sleep(Duration::from_micros(300));
                 head.fetch_add(1, Relaxed);
@@ -312,6 +315,23 @@ fn fills_gaps_left_between_ranges() {
 }
 
 #[test]
+fn a_long_stop_is_filled_from_the_archive() {
+    fn pruned(height: u64) -> BlockRecord {
+        assert!(height >= 45, "the live source has pruned {height}");
+        block(0, height)
+    }
+    let head = AtomicU64::new(50);
+    let store = Store::with((1..=20).map(|h| block(0, h)));
+    let mut live = Source {
+        make: pruned,
+        ..Source::new(&head)
+    };
+    let mut archive = Source::new(&head);
+    run_until(&store, &mut live, &mut archive, 50, &config()).unwrap();
+    store.assert_holds(1, 50);
+}
+
+#[test]
 fn stops_when_the_archive_is_on_another_fork() {
     let head = AtomicU64::new(50);
     let store = Store::default();
@@ -359,14 +379,14 @@ fn stops_when_the_filled_range_does_not_join_the_one_below() {
 
 #[test]
 fn stops_when_the_live_source_leaves_the_indexed_tip() {
-    let head = AtomicU64::new(30);
+    let head = AtomicU64::new(25);
     let store = Store::with((1..=20).map(|h| block(0, h)));
     let mut live = Source {
         make: |h| block(1, h),
         ..Source::new(&head)
     };
     let result =
-        run_until(&store, &mut live, &mut Source::new(&head), 30, &config());
+        run_until(&store, &mut live, &mut Source::new(&head), 25, &config());
     assert!(matches!(result, Err(Error::Conflict(20))), "{result:?}");
     store.assert_holds(1, 20);
 }
