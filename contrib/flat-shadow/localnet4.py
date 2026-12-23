@@ -45,6 +45,9 @@ from localnet import (FAILED, OTHER, P2P_PORT, REPO, Evm, Failed, Localnet, atte
 
 COUNT = 4
 CHAIN_ID = "nibiru-localnet-0"
+# How a node exits below --flat-switch-height. It becomes a documented nonzero
+# code, so that a supervisor with Restart=on-failure starts the node again.
+SWITCH_EXIT = 0
 UPGRADE = "e2e-x-upgrade-next"  # app/upgrades/e2e_next.go
 # The bank account of the key that `cast` spends from.
 EVM_ACCOUNT = "nibi1ltez0kkshywzm675rkh8rj2eaf8et78cqjqrhc"
@@ -144,7 +147,8 @@ def halted(nets, H, *halt):
     done = [n for n in nets if n not in late]
     if not check(done, f"a node halts at height {H}"):
         raise Failed("no node halted")
-    equal([n.node.poll() for n in done], [0] * len(done), f"exit codes after height {H}")
+    code = SWITCH_EXIT if "--flat-shadow" in halt else 0  # --halt-height exits with 0.
+    equal([n.node.poll() for n in done], [code] * len(done), f"exit codes after height {H}")
     for net in late:
         net.stop()
     for net in late:
@@ -281,7 +285,7 @@ def catch_up(rest, net, H, iavl_hash, flat_import, what):
     net.start_flat()
     code = net.node.wait(120)
     log = net.output()
-    check(code != 0 and "Failed to process committed block" in log
+    check(code not in (0, SWITCH_EXIT) and "Failed to process committed block" in log
           and "runs on the flat store: restart the node to switch" in log,
           f"{what} stops at H+1, exit code {code}")
     # From a copy: opening the database can write to it, and the next start must find
