@@ -10,6 +10,7 @@ import (
 	"github.com/cockroachdb/pebble"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
@@ -17,18 +18,28 @@ import (
 // Adopt makes an imported database readable by publishing height as its latest
 // commit. Call it once, after the import has written and verified every live
 // record and summary. The stores are those with a summary record, so an empty
-// store needs one too. It returns the flat commit ID of the height, and refuses
-// a database that already has a commit.
+// store needs one too. It refuses a database that already has a commit.
+//
+// It returns the flat commit ID of the height. Store.LastCommitID reports the
+// source's ID there instead, because the next header carries the source's hash.
 func Adopt(db *pebble.DB, height int64, timestamp time.Time) (types.CommitID, error) {
 	if height <= 0 {
 		return types.CommitID{}, fmt.Errorf("adopt: invalid height %d", height)
 	}
-	latest, err := get(db, LatestKey())
+	latest, err := get(db, history.LatestKey())
 	if err != nil {
 		return types.CommitID{}, err
 	}
 	if latest != nil {
 		return types.CommitID{}, errors.New("adopt: the database already has a commit")
+	}
+	source, err := readCommitInfo(db, sourceKey())
+	if err != nil {
+		return types.CommitID{}, fmt.Errorf("adopt: import source: %w", err)
+	}
+	if source != nil && source.Version != height {
+		return types.CommitID{}, fmt.Errorf(
+			"adopt: the import has height %d, not %d", source.Version, height)
 	}
 	summaries, err := storedSummaries(db)
 	if err != nil {
