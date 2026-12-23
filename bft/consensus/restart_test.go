@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
+	cmtcons "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/consensus"
+	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
@@ -328,6 +331,70 @@ func TestHandshakeReturnsRestartError(t *testing.T) {
 
 	n.app.last = refusedHeight - 2
 	require.True(t, sm.NeedsRestart(n.handshake(t), refusedHeight))
+	n.requireStoppedBeforeRefused(t, cs)
+	n.requireRestartApplies(t)
+}
+
+// countingReactor counts the Receive calls that have not returned.
+type countingReactor struct {
+	*Reactor
+	receiving atomic.Int32
+}
+
+func (r *countingReactor) Receive(e p2p.Envelope) {
+	r.receiving.Add(1)
+	defer r.receiving.Add(-1)
+	r.Reactor.Receive(e)
+}
+
+// silentReactor has the consensus channels and ignores what it receives.
+type silentReactor struct{ p2p.BaseReactor }
+
+func (*silentReactor) GetChannels() []*p2p.ChannelDescriptor {
+	return (*Reactor)(nil).GetChannels()
+}
+
+// Nobody reads peerMsgQueue after the stop, so a peer that keeps sending fills
+// it and blocks Receive. The switch must stop anyway.
+func TestSwitchStopsWithFullPeerQueue(t *testing.T) {
+	n := newRestartNode(t, restartError(refusedHeight))
+	cs, _ := n.consensus(t)
+	conR := &countingReactor{Reactor: NewReactor(cs, false)}
+	conR.SetLogger(cs.Logger)
+	silent := &silentReactor{}
+	silent.BaseReactor = *p2p.NewBaseReactor("silent", silent)
+	reactors := []p2p.Reactor{conR, silent}
+	switches := p2p.MakeConnectedSwitches(n.config.P2P, 2, func(i int, sw *p2p.Switch) *p2p.Switch {
+		sw.AddReactor("CONSENSUS", reactors[i])
+		return sw
+	}, p2p.Connect2Switches)
+	waitStopped(t, cs)
+
+	vote := &types.Vote{
+		Type:             cmtproto.PrevoteType,
+		Height:           refusedHeight,
+		ValidatorAddress: make([]byte, 20),
+		Signature:        make([]byte, 64),
+	}
+	require.NoError(t, vote.ValidateBasic())
+	peer := switches[1].Peers().List()[0]
+	go func() {
+		for peer.IsRunning() {
+			peer.Send(p2p.Envelope{ChannelID: VoteChannel, Message: &cmtcons.Vote{Vote: vote.ToProto()}})
+		}
+	}()
+	require.Eventually(t, func() bool {
+		return len(cs.peerMsgQueue) == cap(cs.peerMsgQueue) && conR.receiving.Load() == 1
+	}, 30*time.Second, 10*time.Millisecond)
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- switches[0].Stop() }()
+	requireReactorStopped(t, stopped)
+	require.EqualValues(t, 1, conR.receiving.Load(), "Receive was not blocked")
+
+	// Release Receive and the sender.
+	<-cs.peerMsgQueue
+	require.NoError(t, switches[1].Stop())
 	n.requireStoppedBeforeRefused(t, cs)
 	n.requireRestartApplies(t)
 }
