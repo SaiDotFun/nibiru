@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build-cranelift-test-library:
     needs: changes-nibiru-go
-    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' || needs.changes-nibiru-go.outputs.ibc-go == 'true'
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' || needs.changes-nibiru-go.outputs.ibc-go == 'true' || needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -713,10 +713,15 @@ jobs:
           bash proto/buf.gen.rs.sh
 
   cosmos-sdk:
-    needs: changes-nibiru-go
-    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+    needs: [changes-nibiru-go, build-cranelift-test-library]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.cosmos-sdk == 'true') }}
     runs-on: ubuntu-latest
     steps:
+      # Without this, a failed library build skips the SDK tests without a failure.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-cranelift-test-library.result != 'success'
+        run: exit 1
+
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.cosmos-sdk != 'true'
         run: |
@@ -741,6 +746,14 @@ jobs:
         # casey/just: https://just.systems/man/en/chapter_6.html
         # taiki-e/install-action: https://github.com/taiki-e/install-action
         uses: taiki-e/install-action@just
+
+      # Tests that start the app load the library from this directory.
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
 
       - name: Run tests for lib/cosmos-sdk
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
