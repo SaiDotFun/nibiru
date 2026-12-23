@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/cockroachdb/pebble"
 
@@ -24,6 +25,11 @@ import (
 
 // defaultBatchBytes bounds one deletion batch, about 5,000 records.
 const defaultBatchBytes = 1 << 20
+
+// restFactor makes a background pass rest this many times as long as each
+// batch took. Without it, a long pass fills the database's write buffers and
+// block commits stall for seconds. A slower disk gets longer rests.
+const restFactor = 4
 
 var cutoffKey = flat.MetaKey("prune/cutoff")
 
@@ -137,8 +143,8 @@ func (p *Pruner) runDue() {
 			return
 		}
 		p.mu.Unlock()
-		// Prune records its own failure for the next Committed call.
-		_, _ = p.Prune(p.ctx, tip)
+		// prune records its own failure for the next Committed call.
+		_, _ = p.prune(p.ctx, tip, restFactor)
 	}
 }
 
@@ -170,15 +176,21 @@ func (p *Pruner) Pin(height int64) (release func(), err error) {
 	}), nil
 }
 
-// Prune runs one pass for the given tip and returns the number of history
-// records deleted. Cancelling ctx stops it between batches.
+// Prune runs one pass for the given tip at full speed and returns the number of
+// history records deleted. Cancelling ctx stops it between batches.
 func (p *Pruner) Prune(ctx context.Context, tip int64) (deleted int, err error) {
+	return p.prune(ctx, tip, 0)
+}
+
+func (p *Pruner) prune(
+	ctx context.Context, tip int64, rest time.Duration,
+) (deleted int, err error) {
 	p.passMu.Lock()
 	defer p.passMu.Unlock()
 
 	cutoff, err := p.advance(tip)
 	if err == nil {
-		deleted, err = p.deleteThrough(ctx, cutoff)
+		deleted, err = p.deleteThrough(ctx, cutoff, rest)
 	}
 	if err != nil && ctx.Err() == nil {
 		p.mu.Lock()
@@ -245,7 +257,9 @@ func oldestKept(opts pruningtypes.PruningOptions, tip int64) int64 {
 // deleteThrough deletes all history at heights up to and including cutoff.
 // Batches are not synced: a deletion lost in a crash is found again through
 // its list entry, which is deleted in the same batch.
-func (p *Pruner) deleteThrough(ctx context.Context, cutoff int64) (int, error) {
+func (p *Pruner) deleteThrough(
+	ctx context.Context, cutoff int64, rest time.Duration,
+) (int, error) {
 	if cutoff <= 0 {
 		return 0, nil
 	}
@@ -256,12 +270,19 @@ func (p *Pruner) deleteThrough(ctx context.Context, cutoff int64) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
+		began := time.Now()
 		n, next, err := p.deleteBatch(start, end)
 		total += n
 		if err != nil || n == 0 {
 			return total, err
 		}
 		start = next
+		if rest > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(rest * time.Since(began)):
+			}
+		}
 	}
 }
 

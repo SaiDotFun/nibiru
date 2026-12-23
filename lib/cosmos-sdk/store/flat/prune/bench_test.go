@@ -120,15 +120,8 @@ func BenchmarkCommitDuringCatchUp(b *testing.B) {
 				}
 				p, err := New(c.db, custom(0, 10), 0)
 				require.NoError(b, err)
-				ctx, cancel := context.WithCancel(context.Background())
-				done := make(chan int, 1)
 				if pruning {
-					go func(tip int64) {
-						deleted, _ := p.Prune(ctx, tip)
-						done <- deleted
-					}(c.height)
-				} else {
-					done <- 0
+					require.NoError(b, p.Committed(c.height))
 				}
 				var commits []time.Duration
 				for range 300 {
@@ -136,9 +129,8 @@ func BenchmarkCommitDuringCatchUp(b *testing.B) {
 					commits = append(commits, c.commit(b, pebble.Sync))
 					time.Sleep(25*time.Millisecond - time.Since(start))
 				}
-				cancel()
-				b.ReportMetric(float64(<-done), "deleted")
 				p.Close()
+				b.ReportMetric(float64(oldestLeft(b, c.db)-1), "blocks-deleted")
 				slices.Sort(commits)
 				b.ReportMetric(float64(commits[len(commits)/2].Microseconds()), "p50-µs")
 				b.ReportMetric(float64(commits[len(commits)*99/100].Microseconds()), "p99-µs")
