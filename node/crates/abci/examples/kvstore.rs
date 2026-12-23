@@ -3,7 +3,7 @@
 //!     cargo run --example kvstore -- unix:///tmp/kvstore.sock /tmp/kvstore
 //!
 //! A third argument, `background-sync`, lets `commit` return before its block
-//! is on disk.
+//! is on disk. The app stops when its stdin closes.
 //!
 //! It answers like the Go example in `bft/abci/example/kvstore`, except that its
 //! state is a `FlatStore`, which gives the app hash and snapshots for state
@@ -300,5 +300,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let app = KvStore::open(Path::new(&dir), background_sync)?;
     let server = Server::bind(&addr)?;
     println!("listening on {addr}");
-    server.serve(Arc::new(app))
+    let store = app.store.clone();
+    std::thread::spawn(move || server.serve(Arc::new(app)));
+    std::io::copy(&mut std::io::stdin(), &mut std::io::sink())?;
+    // The last block must be on disk before the process ends.
+    Ok(store.sync()?)
 }
