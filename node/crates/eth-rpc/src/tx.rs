@@ -130,6 +130,9 @@ pub fn unsigned_json(tx: &EthTx) -> Value {
 pub fn decode_raw(raw: &[u8]) -> Result<EthTx> {
     let fail =
         |e: &str| failed(format!("transaction decoding failed: {e}"));
+    if raw.first().is_some_and(|b| (3..0xc0).contains(b)) {
+        return Err(fail("transaction type not supported"));
+    }
     let mut rest = raw;
     let tx = TxEnvelope::decode_2718(&mut rest)
         .map_err(|e| fail(&e.to_string()))?;
@@ -410,3 +413,7 @@ impl CallArgs {
         tx
     }
 }
+
+#[cfg(test)]
+#[path = "tx_test.rs"]
+mod tests;

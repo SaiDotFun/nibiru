@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use alloy_primitives::B256;
 use axum::extract::ws::{Message, WebSocket};
-use futures::stream::FuturesUnordered;
+use futures::stream::{FuturesUnordered, SplitSink};
 use futures::{SinkExt, StreamExt};
 use nibiru_node_rpc::jsonrpc::{encode, reply, Call, Request, RpcError};
 use nibiru_search_evm::{rpc::log_json, Filter, Log};
@@ -34,11 +34,11 @@ const SUBSCRIPTIONS: usize = 100;
 const WRITE_TIME: Duration = Duration::from_secs(10);
 const PING: Duration = Duration::from_secs(30);
 
-/// What subscribers may want of a block.
+/// What subscribers may want of a block, as JSON that all of them share.
 pub(crate) struct Head {
-    header: Value,
-    txs: Vec<B256>,
-    logs: Vec<Log>,
+    pub header: Box<RawValue>,
+    pub txs: Vec<Box<RawValue>>,
+    pub logs: Vec<(Log, Box<RawValue>)>,
 }
 
 /// `None` stands for a block that could not be read.
@@ -80,18 +80,31 @@ async fn run(api: Weak<EthApi>, heads: Heads) {
 
 async fn send(api: &EthApi, heads: &Heads, view: Result<EvmView>) {
     let head = match view {
-        Err(_) => None,
-        Ok(view) => {
-            let receipts = view.evm.receipts.iter();
-            Some(Arc::new(Head {
-                header: api.header_json(&view).await,
-                txs: receipts.map(|r| B256::new(r.tx_hash)).collect(),
-                logs: view.evm.logs,
-            }))
-        }
+        Ok(view) => head(api, view).await,
+        Err(e) => Err(e),
     };
     // Fails if the last subscriber just left.
-    let _ = heads.send(head);
+    let _ = heads.send(head.ok().map(Arc::new));
+}
+
+async fn head(api: &EthApi, view: EvmView) -> Result<Head> {
+    let header = raw(&api.header_json(&view).await)?;
+    let receipts = view.evm.receipts.iter();
+    let txs = receipts.map(|r| raw(&json!(B256::new(r.tx_hash))));
+    let txs = txs.collect::<Result<_>>()?;
+    let logs = view.evm.logs.into_iter().map(|log| {
+        let json = raw(&log_json(&log))?;
+        Ok((log, json))
+    });
+    Ok(Head {
+        header,
+        txs,
+        logs: logs.collect::<Result<_>>()?,
+    })
+}
+
+fn raw(value: &Value) -> Result<Box<RawValue>> {
+    RawValue::from_string(encode(value)).map_err(failed)
 }
 
 enum Topic {
@@ -117,13 +130,18 @@ impl Topic {
         }
     }
 
-    fn results(&self, head: &Head) -> Vec<Value> {
+    /// The results for one block, which are read one at a time.
+    fn results<'a>(
+        &'a self,
+        head: &'a Head,
+    ) -> Box<dyn Iterator<Item = &'a RawValue> + Send + 'a> {
         match self {
-            Self::Heads => vec![head.header.clone()],
-            Self::Txs => head.txs.iter().map(|h| json!(h)).collect(),
+            Self::Heads => Box::new(std::iter::once(&*head.header)),
+            Self::Txs => Box::new(head.txs.iter().map(|t| &**t)),
             Self::Logs(filter) => {
-                let logs = head.logs.iter().filter(|l| matches(filter, l));
-                logs.map(log_json).collect()
+                let logs = head.logs.iter();
+                let logs = logs.filter(|(log, _)| matches(filter, log));
+                Box::new(logs.map(|(_, json)| &**json))
             }
         }
     }
@@ -139,7 +157,7 @@ pub(crate) async fn serve(server: Arc<Server>, socket: WebSocket) {
     let mut calls = FuturesUnordered::new();
     let mut ping = tokio::time::interval(PING);
     loop {
-        let out: Vec<Message> = tokio::select! {
+        let out: Message = tokio::select! {
             // Stops reading while enough calls run, so the client waits.
             message = stream.next(), if calls.len() < CALLS => {
                 let body = match message {
@@ -149,7 +167,7 @@ pub(crate) async fn serve(server: Arc<Server>, socket: WebSocket) {
                     _ => return,
                 };
                 match own_call(&body) {
-                    Some(call) => vec![answer(&call, &mut topics)],
+                    Some(call) => answer(&call, &mut topics),
                     None => {
                         let server = server.clone();
                         calls.push(async move {
@@ -163,23 +181,51 @@ pub(crate) async fn serve(server: Arc<Server>, socket: WebSocket) {
                 if reply.is_empty() {
                     continue;
                 }
-                vec![Message::Text(reply.into())]
+                Message::Text(reply.into())
             }
             head = heads.recv() => match head {
-                Ok(Some(head)) => notifications(&topics, &head),
+                Ok(Some(head)) => {
+                    // One at a time: many subscriptions to a large block
+                    // would fill the memory together.
+                    for (id, topic) in &topics {
+                        for result in topic.results(&head) {
+                            let message = notification(id, result);
+                            if !write(&mut sink, message).await {
+                                return;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // Nobody here missed anything.
                 _ if topics.is_empty() => continue,
                 _ => return,
             },
-            _ = ping.tick() => vec![Message::Ping(Default::default())],
+            _ = ping.tick() => Message::Ping(Default::default()),
         };
-        for message in out {
-            match timeout(WRITE_TIME, sink.send(message)).await {
-                Ok(Ok(())) => {}
-                _ => return,
-            }
+        if !write(&mut sink, out).await {
+            return;
         }
     }
+}
+
+/// Whether the client took the message.
+async fn write(
+    sink: &mut SplitSink<WebSocket, Message>,
+    message: Message,
+) -> bool {
+    matches!(timeout(WRITE_TIME, sink.send(message)).await, Ok(Ok(())))
+}
+
+fn notification(id: &str, result: &RawValue) -> Message {
+    // An ID is hexadecimal, so it needs no escapes.
+    Message::Text(
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"eth_subscription\",\
+             \"params\":{{\"subscription\":\"{id}\",\"result\":{result}}}}}"
+        )
+        .into(),
+    )
 }
 
 /// The call, if it is about subscriptions, which belong to the connection.
@@ -196,9 +242,7 @@ fn own_call(body: &[u8]) -> Option<Call> {
 }
 
 fn answer(call: &Call, topics: &mut Topics) -> Message {
-    let result = change(call, topics);
-    let raw = |v: Value| RawValue::from_string(v.to_string()).map_err(failed);
-    let result: Result<Box<RawValue>> = result.and_then(raw);
+    let result = change(call, topics).and_then(|v| raw(&v));
     let id = call.id.as_deref();
     let text = match &result {
         Ok(value) => reply(id, Ok(value)),
@@ -223,19 +267,4 @@ fn change(call: &Call, topics: &mut Topics) -> Result<Value> {
     let id = new_id();
     topics.insert(id.clone(), topic);
     Ok(json!(id))
-}
-
-fn notifications(topics: &Topics, head: &Head) -> Vec<Message> {
-    let mut out = vec![];
-    for (id, topic) in topics {
-        for result in topic.results(head) {
-            let message = json!({
-                "jsonrpc": "2.0",
-                "method": "eth_subscription",
-                "params": {"subscription": id, "result": result},
-            });
-            out.push(Message::Text(encode(&message).into()));
-        }
-    }
-    out
 }

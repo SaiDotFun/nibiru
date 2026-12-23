@@ -31,6 +31,38 @@ REVERTS = {
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
 
+# Differences on purpose, by method and the start of the parameters.
+KNOWN = {
+    ("txpool_", ""): "the Go node of the comparison does not serve txpool",
+    ("eth_getBlockByNumber", '["12x"'): "Go reads a bad number as block 0",
+    ("eth_feeHistory", '[1, "earliest"'): "Go names block 0, which is not one",
+    ("eth_feeHistory", '[1, "0x0"'): "Go names block 0, which is not one",
+    (
+        "eth_getTransactionCount",
+        f'["{ZERO}", "earliest"',
+    ): "Go answers 0 where the state is pruned",
+    (
+        "eth_getTransactionCount",
+        f'["{ZERO}", "0x0"',
+    ): "Go answers 0 where the state is pruned",
+}
+TEXT = "same error code, other text"
+
+
+def reason(case: dict) -> str | None:
+    """Why the answers may differ, or None if they must be equal."""
+    params = json.dumps(case["params"])
+    for (method, start), why in KNOWN.items():
+        if case["method"].startswith(method) and params.startswith(start):
+            return why
+    go, rust = case["go"].get("error"), case["rust"].get("error")
+    if go and rust and go["code"] == rust["code"]:
+        # Texts with the newest height differ between two moments.
+        if go != rust or "(current: " in go["message"]:
+            return TEXT
+    return None
+
+
 def post(url: str, body: Json) -> Json:
     request = urllib.request.Request(
         url,
@@ -79,10 +111,12 @@ class Forward(BaseHTTPRequestHandler):
         pass
 
 
-def requests(go: str, first: int, last: int) -> list[tuple[str, list]]:
+def requests(
+    go: str, first: int, last: int, also: list[int]
+) -> list[tuple[str, list]]:
     """Calls whose answers never change, for the blocks first..=last."""
     out: list[tuple[str, list]] = []
-    for height in range(first, last + 1):
+    for height in [*range(first, last + 1), *also]:
         at = hex(height)
         out.append(("eth_getBlockByNumber", [at, False]))
         block = call(go, "eth_getBlockByNumber", [at, True])["result"]
@@ -197,8 +231,9 @@ def main() -> None:
     parser.add_argument("binary")
     parser.add_argument("--go", default="https://evm-rpc.archive.nibiru.fi")
     parser.add_argument("--bft", default="https://rpc.archive.nibiru.fi")
-    parser.add_argument("--first", type=int, default=53_055_000)
+    parser.add_argument("--first", type=int, default=53_055_078)
     parser.add_argument("--count", type=int, default=3)
+    parser.add_argument("--also", type=int, nargs="*", default=[53_055_231])
     parser.add_argument("--write")
     args = parser.parse_args()
 
@@ -229,16 +264,22 @@ def main() -> None:
                 "rust": call(rust, method, params),
             }
 
-        todo = requests(args.go, args.first, args.first + args.count - 1)
+        todo = requests(
+            args.go, args.first, args.first + args.count - 1, args.also
+        )
         with ThreadPoolExecutor(8) as pool:
             cases = list(pool.map(both, todo))
     finally:
         service.terminate()
         service.wait()
 
+    for c in cases:
+        c["differs"] = reason(c)
     different = [c for c in cases if c["go"] != c["rust"]]
+    unexplained = [c for c in different if not c["differs"]]
     for c in different:
         print(c["method"], json.dumps(c["params"])[:150])
+        print("  why:", c["differs"] or "UNEXPLAINED")
         go, rust_reply = c["go"], c["rust"]
         a, b = go.get("result"), rust_reply.get("result")
         if isinstance(a, dict) and isinstance(b, dict):
@@ -250,8 +291,20 @@ def main() -> None:
         else:
             print("  go  ", json.dumps(go)[:400])
             print("  rust", json.dumps(rust_reply)[:400])
-    print(f"{len(cases)} requests, {len(different)} different")
+    print(
+        f"{len(cases)} requests, {len(different)} different, "
+        f"{len(unexplained)} unexplained"
+    )
     if args.write:
+        # The service also reads new blocks, which no request asked for.
+        newest = max([args.first + args.count, *args.also])
+        for key in list(proxy.seen):
+            method, params = json.loads(key)
+            height = int(params.get("height", 0))
+            if method in ("block", "block_results") and (
+                newest < height < 2**40
+            ):
+                del proxy.seen[key]
         for c in cases:
             del c["rust"]
         with open(args.write, "w") as f:
@@ -261,7 +314,9 @@ def main() -> None:
                 "cases": cases,
                 "bft": proxy.seen,
             }
-            json.dump(recorded, f, indent=0)
+            json.dump(recorded, f, separators=(",", ":"))
+    if unexplained:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

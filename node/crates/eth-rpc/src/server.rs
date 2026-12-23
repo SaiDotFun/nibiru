@@ -68,13 +68,10 @@ pub(crate) struct Server {
 /// Must be called inside a Tokio runtime, because it starts the task that
 /// feeds subscriptions.
 pub fn router(api: Arc<EthApi>, limits: ServerLimits) -> Router {
-    let server = Server {
-        heads: subscribe::follow(&api),
-        requests: Semaphore::new(limits.requests),
-        sockets: Arc::new(Semaphore::new(limits.sockets)),
-        api,
-        limits,
-    };
+    routes(Arc::new(Server::new(api, limits)))
+}
+
+fn routes(server: Arc<Server>) -> Router {
     // Web pages call this RPC from any origin, as they do the Go node's.
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -83,7 +80,7 @@ pub fn router(api: Arc<EthApi>, limits: ServerLimits) -> Router {
     Router::new()
         .route("/", post(handle).get(upgrade))
         .layer(cors)
-        .with_state(Arc::new(server))
+        .with_state(server)
 }
 
 async fn handle(
@@ -98,7 +95,7 @@ async fn handle(
         let body = to_bytes(request.into_body(), server.limits.body)
             .await
             .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-        Ok(server.answer(&body).await)
+        Ok::<_, StatusCode>(server.answer(&body).await)
     };
     match tokio::time::timeout(server.limits.time, answer).await {
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
@@ -132,6 +129,16 @@ async fn serve(
 }
 
 impl Server {
+    fn new(api: Arc<EthApi>, limits: ServerLimits) -> Self {
+        Self {
+            heads: subscribe::follow(&api),
+            requests: Semaphore::new(limits.requests),
+            sockets: Arc::new(Semaphore::new(limits.sockets)),
+            api,
+            limits,
+        }
+    }
+
     /// Like `handle`, for a message that is not a request of its own.
     pub(crate) async fn answer_within_limits(&self, body: &[u8]) -> String {
         let Ok(_permit) = self.requests.try_acquire() else {
@@ -164,8 +171,9 @@ impl Server {
     }
 
     async fn batch(&self, calls: &[Call]) -> String {
-        let mut replies =
-            stream::iter(calls).map(|c| self.call(c)).buffered(BATCH_AHEAD);
+        // Collected first, or the compiler cannot prove that this is `Send`.
+        let work: Vec<_> = calls.iter().map(|c| self.call(c)).collect();
+        let mut replies = stream::iter(work).buffered(BATCH_AHEAD);
         let mut out = String::new();
         let mut done = 0;
         while let Some(reply) = replies.next().await {

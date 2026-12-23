@@ -1,15 +1,15 @@
 //! The `debug` namespace: traces, which the node runs, and raw encodings.
 
-use alloy_consensus::proofs::ordered_trie_root_with_encoder;
+use alloy_consensus::proofs::ordered_trie_root_encoded;
 use alloy_consensus::Header;
 use alloy_primitives::{Address, Bloom, Bytes, B256, U256};
-use alloy_rlp::{BufMut, Encodable};
+use alloy_rlp::Encodable;
 use nibiru_std::proto::eth::evm as pb;
 use prost::Message as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::api::{EthApi, EvmView, FoundBlock};
+use crate::api::{tx_not_found, EthApi, EvmView, FoundBlock};
 use crate::error::{failed, method_not_found, Result};
 use crate::params::{self as p, BlockRef, BlockTag, Params};
 use crate::rlp;
@@ -146,7 +146,7 @@ impl EthApi {
         let (view, index) = self
             .find(hash)
             .await?
-            .ok_or_else(|| failed("ethereum tx not found"))?;
+            .ok_or_else(|| failed(tx_not_found(hash)))?;
         let target = &view.evm.receipts[index];
         // The node replays these first. They include transactions that failed
         // before execution, which have no receipt.
@@ -285,10 +285,7 @@ fn header(view: &EvmView) -> Header {
 fn block_rlp(view: &EvmView) -> Result<Vec<u8>> {
     let encoded: Vec<Vec<u8>> = view.txs()?.iter().map(rlp::encode).collect();
     let header = Header {
-        transactions_root: ordered_trie_root_with_encoder(
-            &encoded,
-            |tx: &Vec<u8>, out: &mut dyn BufMut| out.put_slice(tx),
-        ),
+        transactions_root: ordered_trie_root_encoded(&encoded),
         withdrawals_root: Some(alloy_consensus::EMPTY_ROOT_HASH),
         ..header(view)
     };

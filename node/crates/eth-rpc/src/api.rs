@@ -376,7 +376,7 @@ impl EthApi {
                 let hash = args(1)?.required(0, p::hash)?;
                 let (view, i) =
                     self.find(hash).await?.ok_or_else(|| {
-                        failed("tx not found: ethereum tx not found")
+                        failed(format!("tx not found: {}", tx_not_found(hash)))
                     })?;
                 if view.evm.receipts[i].failed {
                     return Err(failed(format!(
@@ -1111,6 +1111,11 @@ fn events(list: &[abci::Event]) -> Vec<Event> {
 
 /// The error Go's client makes of a failed query.
 fn query_error(r: &abci::ResponseQuery) -> RpcError {
+    // An error with its own gRPC status arrives wrapped in a general one.
+    if r.log.starts_with("rpc error: code = ") {
+        let log = r.log.strip_suffix(": unknown request");
+        return failed(log.unwrap_or(&r.log));
+    }
     let (status, log) = match (r.codespace.as_str(), r.code) {
         ("sdk", 43) => return overloaded(),
         ("sdk", 42) => ("Aborted", "block execution is awaiting commit"),
@@ -1120,6 +1125,10 @@ fn query_error(r: &abci::ResponseQuery) -> RpcError {
         _ => ("Unknown", r.log.as_str()),
     };
     failed(format!("rpc error: code = {status} desc = {log}"))
+}
+
+pub(crate) fn tx_not_found(hash: B256) -> String {
+    format!("GetTxByEthHash({hash}): ethereum transaction not found")
 }
 
 fn logs_of(evm: &EvmBlock, receipt: usize) -> &[Log] {

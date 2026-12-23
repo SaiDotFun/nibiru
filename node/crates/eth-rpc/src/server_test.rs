@@ -65,12 +65,19 @@ async fn listen(router: Router) -> String {
     address
 }
 
+/// The memory that this process holds, in MiB.
+fn memory() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmRSS")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024
+}
+
 /// The recorded node, the service, and the address of the service.
 async fn start(
     bft: HashMap<String, Value>,
     tip: u64,
     limits: ServerLimits,
-) -> (Arc<Replay>, Arc<EthApi>, String) {
+) -> (Arc<Replay>, Arc<Server>, String) {
     let bft = bft.into_iter().map(|(key, reply)| {
         // Sorts the keys of objects as `replay` does.
         let key: Value = serde_json::from_str(&key).unwrap();
@@ -85,8 +92,9 @@ async fn start(
     let backend = tokio::task::spawn_blocking(move || GoNode::connect(&url));
     let backend = Arc::new(backend.await.unwrap().unwrap());
     let api = Arc::new(EthApi::new(backend, Limits::default()).await.unwrap());
-    let address = listen(router(api.clone(), limits)).await;
-    (node, api, address)
+    let server = Arc::new(Server::new(api, limits));
+    let address = listen(routes(server.clone())).await;
+    (node, server, address)
 }
 
 /// Sends one HTTP request and returns the status and the body.
@@ -117,15 +125,21 @@ async fn ask(address: &str, body: Value) -> Value {
 async fn answers_like_go() {
     let all = recorded();
     let tip = all.first + all.count - 1;
-    let (_, api, _) = start(all.bft, tip, ServerLimits::default()).await;
+    let (_, server, _) = start(all.bft, tip, ServerLimits::default()).await;
     let mut wrong = vec![];
     for case in all.cases {
-        let got = match api.call(&case.method, &case.params).await {
+        let got = match server.api.call(&case.method, &case.params).await {
             Ok(result) => json!({ "result": result }),
             Err(error) => json!({ "error": error }),
         };
-        let same = got == case.go;
-        if same == case.differs.is_some() {
+        let fine = match case.differs.as_deref() {
+            None => got == case.go,
+            Some("same error code, other text") => {
+                got["error"]["code"] == case.go["error"]["code"]
+            }
+            Some(_) => got != case.go,
+        };
+        if !fine {
             wrong.push(format!(
                 "{} {}\n  go   {}\n  rust {}\n  differs: {:?}",
                 case.method, case.params, case.go, got, case.differs
@@ -194,7 +208,9 @@ async fn enforces_its_limits() {
 async fn filters_report_each_block_once() {
     let all = recorded();
     let (first, last) = (all.first, all.first + all.count - 1);
-    let (node, api, _) = start(all.bft, first, ServerLimits::default()).await;
+    let (node, server, _) =
+        start(all.bft, first, ServerLimits::default()).await;
+    let api = &server.api;
     let no = json!([]);
     let mut ids = vec![];
     for (method, params) in [
@@ -249,7 +265,9 @@ async fn filters_report_each_block_once() {
 async fn subscriptions_follow_the_chain() {
     let all = recorded();
     let (first, last) = (all.first, all.first + all.count - 1);
-    let (node, api, at) = start(all.bft, first, ServerLimits::default()).await;
+    let (node, server, at) =
+        start(all.bft, first, ServerLimits::default()).await;
+    let api = &server.api;
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{at}"))
         .await
         .unwrap();
@@ -293,4 +311,69 @@ async fn subscriptions_follow_the_chain() {
             assert_eq!(value, &block[key], "{key} of {height}");
         }
     }
+}
+
+async fn a_log(
+    api: &EthApi,
+    first: u64,
+    count: u64,
+) -> nibiru_search_evm::Log {
+    let filter = nibiru_search_evm::Filter {
+        addresses: vec![],
+        topics: vec![],
+    };
+    let range = (first, first + count - 1);
+    let (logs, _) = api.scan_logs(range.0, range.1, &filter).await.unwrap();
+    logs[0].clone()
+}
+
+/// Ten thousand subscriptions to all logs of a block with 3000 of them. Built
+/// all at once, the messages would take 20 GB.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_log_subscriptions_use_little_memory() {
+    const SOCKETS: usize = 100;
+    const TOPICS: usize = 100;
+    let all = recorded();
+    let (_, server, at) =
+        start(all.bft, all.first, ServerLimits::default()).await;
+
+    let mut clients = vec![];
+    for _ in 0..SOCKETS {
+        let url = format!("ws://{at}");
+        let (mut ws, _) =
+            tokio_tungstenite::connect_async(url).await.unwrap();
+        for id in 0..TOPICS {
+            let call = json!({"id": id, "method": "eth_subscribe",
+                "params": ["logs"]});
+            ws.send(Message::text(call.to_string())).await.unwrap();
+            while !ws.next().await.unwrap().unwrap().is_text() {}
+        }
+        clients.push(ws);
+    }
+
+    let log = nibiru_search_evm::Log {
+        data: vec![7; 256],
+        ..a_log(&server.api, all.first, all.count).await
+    };
+    let json = nibiru_search_evm::rpc::log_json(&log).to_string();
+    let json = RawValue::from_string(json).unwrap();
+    let head = subscribe::Head {
+        header: RawValue::from_string("{}".into()).unwrap(),
+        txs: vec![],
+        logs: vec![(log, json); 3000],
+    };
+    let before = memory();
+    server.heads.send(Some(Arc::new(head))).ok().unwrap();
+    let mut most = before;
+    // The clients take some messages and then stop reading.
+    for ws in &mut clients {
+        for _ in 0..20 {
+            ws.next().await.unwrap().unwrap();
+        }
+        most = most.max(memory());
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    most = most.max(memory());
+    println!("{before} MiB before the block, at most {most} MiB after");
+    assert!(most - before < 200, "{before} MiB, then {most} MiB");
 }

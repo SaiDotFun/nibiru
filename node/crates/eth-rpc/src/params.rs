@@ -80,9 +80,10 @@ fn fixed<const N: usize>(v: &Value) -> Parsed<[u8; N]> {
     let bytes = bytes(v)?;
     bytes[..].try_into().map_err(|_| {
         format!(
-            "hex string has length {}, want {}",
+            "hex string has length {}, want {} for common.{}",
             2 * bytes.len(),
-            2 * N
+            2 * N,
+            if N == 20 { "Address" } else { "Hash" }
         )
     })
 }
@@ -253,4 +254,67 @@ fn topic(v: &Value) -> Parsed<Vec<[u8; 32]>> {
 
 pub fn text_owned(v: &Value) -> Parsed<String> {
     text(v).map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn heights_and_tags() {
+        let height = |v| block_tag(&v).map(BlockTag::height);
+        // A query at height 0 reads the newest state, so 0 must become 1.
+        for first in [json!("earliest"), json!("0x0"), json!(0), json!("0")] {
+            assert_eq!(height(first), Ok(Some(1)));
+        }
+        for newest in ["latest", "pending", "safe", "finalized"] {
+            assert_eq!(height(json!(newest)), Ok(None));
+        }
+        assert_eq!(height(json!("0x7fffffffffffffff")), Ok(Some(i64::MAX as u64)));
+        for bad in [
+            json!("0x8000000000000000"),
+            json!(u64::MAX),
+            json!("0xffffffffffffffffff"),
+            json!(-1),
+            json!(1.5),
+            json!("12x"),
+            json!(""),
+            json!("0x"),
+            json!({}),
+        ] {
+            assert!(height(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn block_references() {
+        let hash = B256::repeat_byte(1);
+        for by_hash in [json!(hash), json!({ "blockHash": hash })] {
+            assert_eq!(block_ref(&by_hash), Ok(BlockRef::Hash(hash)));
+        }
+        assert_eq!(
+            block_ref(&json!({"blockNumber": "0x5"})),
+            Ok(BlockRef::Tag(BlockTag::Number(5)))
+        );
+        let both = json!({"blockNumber": "0x5", "blockHash": hash});
+        assert!(block_ref(&both).is_err());
+        assert!(block_ref(&json!({})).is_err());
+    }
+
+    #[test]
+    fn log_queries() {
+        let word = format!("0x{}", "ab".repeat(32));
+        let q = json!({"topics": [null, word, [word, word], [word, null], []]});
+        assert!(log_query(&q).is_err(), "five topics");
+        let q = json!({"topics": [null, word, [word, word], [word, null]]});
+        let (blocks, filter) = log_query(&q).unwrap();
+        assert_eq!(blocks, Blocks::Range(BlockTag::Latest, BlockTag::Latest));
+        let sizes: Vec<_> = filter.topics.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [0, 1, 2, 0]);
+        let many = vec![word; MAX_ALTERNATIVES + 1];
+        assert!(log_query(&json!({ "topics": [many] })).is_err());
+        assert!(log_query(&json!({ "address": "0x12" })).is_err());
+    }
 }
