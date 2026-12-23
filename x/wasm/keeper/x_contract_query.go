@@ -26,7 +26,7 @@ func (r XQueryRouter) HandleQuery(ctx sdk.Context, caller sdk.AccAddress, reques
 	if request.Custom == nil {
 		return r.next.HandleQuery(ctx, caller, request)
 	}
-	role := r.keeper.xRole(ctx, caller)
+	role := r.keeper.xRoleNoGas(ctx, caller)
 	if role == "" {
 		return r.next.HandleQuery(ctx, caller, request)
 	}

@@ -180,11 +180,12 @@ func TestXGrantMintBurn(t *testing.T) {
 func TestXGrantUnauthorizedSenders(t *testing.T) {
 	f := newXFixture(t)
 	f.grant(t, XGrant{Module: xTestModule, Mint: []string{"tf/a"}})
-	// An ordinary contract has no grants, also when the system contract calls it.
+	// An ordinary contract has no grants, also when the system contract calls
+	// it, and keeps the unknown-message error it got before grants existed.
 	err := f.exec(t, f.ctx, f.user, f.plain, custom(t, mintOp("tf/a", 1, f.user)))
-	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.ErrorIs(t, err, types.ErrUnknownMsg)
 	err = f.exec(t, f.ctx, f.user, f.system, execMsg(t, f.plain, custom(t, mintOp("tf/a", 1, f.user))))
-	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.ErrorIs(t, err, types.ErrUnknownMsg)
 	require.EqualValues(t, 0, f.balance(f.user, "tf/a"))
 
 	// The grant belongs to the system contract, whoever calls it.
@@ -310,7 +311,7 @@ func TestXGrantActAsModule(t *testing.T) {
 
 	f.grant(t, XGrant{Module: xTestModule, SendFromModule: true})
 	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, send), sdkerrors.ErrUnauthorized)
-	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.plain, send), sdkerrors.ErrUnauthorized)
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.plain, send), types.ErrUnknownMsg)
 
 	f.grant(t, XGrant{Module: xTestModule, ActAsModule: true})
 	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, send))
@@ -325,4 +326,50 @@ func TestXGrantActAsModule(t *testing.T) {
 	// Custom messages cannot be wrapped, so grants never chain.
 	wrapped := custom(t, map[string]any{"as_module": map[string]any{"msg": map[string]any{"custom": mintOp("tf/a", 1, f.user)}}})
 	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, wrapped), sdkerrors.ErrUnauthorized)
+}
+
+func TestXGrantDenomMetadata(t *testing.T) {
+	f := newXFixture(t)
+	f.grant(t, XGrant{Metadata: []string{"tf/*"}})
+	meta := func(base string) wvm.SubMsg {
+		return custom(t, map[string]any{"set_denom_metadata": map[string]any{"metadata": map[string]any{
+			"base": base, "display": base, "name": "A", "symbol": "A",
+			"denom_units": []map[string]any{{"denom": base, "exponent": 0}},
+		}}})
+	}
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, meta("tf/a")))
+	got, ok := f.keepers.BankKeeper.GetDenomMetaData(f.ctx, "tf/a")
+	require.True(t, ok)
+	require.Equal(t, "A", got.Symbol)
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, meta("unibi")), sdkerrors.ErrUnauthorized)
+	bad := custom(t, map[string]any{"set_denom_metadata": map[string]any{"metadata": map[string]any{"base": "tf/b"}}})
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, bad), types.ErrInvalid)
+}
+
+func TestXGrantBurnFromSignedCaller(t *testing.T) {
+	f := newXFixture(t)
+	burn := custom(t, XMsg{Burn: &XBurn{Denom: "unibi", Amount: sdkmath.NewInt(4), From: f.user.String()}})
+	f.grant(t, XGrant{Module: xTestModule})
+	require.ErrorIs(t, f.exec(t, f.signedBy(t, f.user, f.system), f.user, f.system, burn), sdkerrors.ErrUnauthorized)
+
+	// Any denom, but only the signer's own coins through a direct call.
+	f.grant(t, XGrant{Module: xTestModule, SendFromCaller: true})
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, burn), sdkerrors.ErrUnauthorized)
+	require.NoError(t, f.exec(t, f.signedBy(t, f.user, f.system), f.user, f.system, burn))
+	require.EqualValues(t, 996, f.balance(f.user, "unibi"))
+}
+
+// Once XHost is wired, an ordinary contract's custom message must cost the
+// same gas as before, because gas used is part of the block results hash.
+func TestXGrantGasUnchangedWithoutRole(t *testing.T) {
+	f := newXFixture(t)
+	msg := custom(t, mintOp("tf/a", 1, f.user))
+	gasUsed := func() uint64 {
+		ctx := f.ctx.WithGasMeter(sdk.NewGasMeter(10_000_000))
+		require.ErrorIs(t, f.exec(t, ctx, f.user, f.plain, msg), types.ErrUnknownMsg)
+		return ctx.GasMeter().GasConsumed()
+	}
+	wired := gasUsed()
+	f.host.keeper = nil
+	require.Equal(t, gasUsed(), wired)
 }

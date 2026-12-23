@@ -14,6 +14,7 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
@@ -34,6 +35,8 @@ type XGrant struct {
 	// ActAsModule lets the contract send any standard CosmosMsg with its
 	// module account as sender, so authority checks keep today's address.
 	ActAsModule bool `json:"act_as_module,omitempty"`
+	// Metadata lists denom patterns whose bank metadata the contract sets.
+	Metadata []string `json:"metadata,omitempty"`
 }
 
 // SetXGrant replaces a registered role's grant, during genesis or a software
@@ -45,7 +48,7 @@ func (k Keeper) SetXGrant(ctx sdk.Context, role string, grant XGrant) error {
 	if grant.Module == "" && (len(grant.Mint) > 0 || len(grant.Burn) > 0 || grant.SendFromModule || grant.ActAsModule) {
 		return types.ErrInvalid.Wrap("X grant needs a module account")
 	}
-	for _, pattern := range append(append([]string{}, grant.Mint...), grant.Burn...) {
+	for _, pattern := range append(append(append([]string{}, grant.Mint...), grant.Burn...), grant.Metadata...) {
 		if err := sdk.ValidateDenom(strings.TrimSuffix(pattern, "*")); err != nil {
 			return types.ErrInvalid.Wrapf("X grant denom %q: %s", pattern, err)
 		}
@@ -86,6 +89,12 @@ type XMsg struct {
 	SendFromModule *XSendFromModule `json:"send_from_module,omitempty"`
 	SendFromCaller *XSendFromCaller `json:"send_from_caller,omitempty"`
 	AsModule       *XAsModule       `json:"as_module,omitempty"`
+	// SetDenomMetadata replaces bank metadata for a denom in Grant.Metadata.
+	SetDenomMetadata *XSetDenomMetadata `json:"set_denom_metadata,omitempty"`
+}
+
+type XSetDenomMetadata struct {
+	Metadata banktypes.Metadata `json:"metadata"`
 }
 
 // XAsModule dispatches one standard message with the module account as
@@ -128,6 +137,7 @@ type XBankKeeper interface {
 	SendCoinsFromModuleToAccount(ctx sdk.Context, module string, to sdk.AccAddress, amt sdk.Coins) error
 	SendCoinsFromAccountToModule(ctx sdk.Context, from sdk.AccAddress, module string, amt sdk.Coins) error
 	BlockedAddr(addr sdk.AccAddress) bool
+	SetDenomMetaData(ctx sdk.Context, md banktypes.Metadata)
 }
 
 // XAccountKeeper resolves accounts for the grants.
@@ -158,7 +168,8 @@ func NewXHost(next Messenger, k *Keeper, bank XBankKeeper, accounts XAccountKeep
 }
 
 // DispatchMsg marks every message a contract sends so that contracts it
-// reaches know they were not called directly by a transaction.
+// reaches know they were not called directly by a transaction. Contracts
+// without a role get the same error and gas as before grants existed.
 func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, msg wvm.CosmosMsg) ([]sdk.Event, [][]byte, error) {
 	if msg.Custom == nil {
 		return h.next.DispatchMsg(ctx.WithValue(xNestedKey{}, true), actor, port, msg)
@@ -166,14 +177,35 @@ func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, 
 	if call, ok := ctx.Value(callbackKey{}).(callback); ok && call.actor.Equals(actor) {
 		return nil, nil, DispatchXMessage(ctx, actor, msg.Custom)
 	}
-	if module, inner, ok, err := h.asModule(ctx, actor, msg.Custom); ok || err != nil {
-		if err != nil {
-			return nil, nil, err
+	role := ""
+	if h.keeper != nil {
+		role = h.keeper.xRoleNoGas(ctx, actor)
+	}
+	if role == "" {
+		return nil, nil, types.ErrUnknownMsg
+	}
+	grant := h.keeper.XGrantOf(ctx, role)
+	dec := json.NewDecoder(bytes.NewReader(msg.Custom))
+	dec.DisallowUnknownFields()
+	var op XMsg
+	if err := dec.Decode(&op); err != nil {
+		return nil, nil, sdkioerrors.Wrap(types.ErrUnknownMsg, err.Error())
+	}
+	if op.count() != 1 {
+		return nil, nil, types.ErrUnknownMsg.Wrap("X contract message needs exactly one operation")
+	}
+	if op.AsModule != nil {
+		if !grant.ActAsModule {
+			return nil, nil, unauthorized("%s may not act as its module account", role)
 		}
-		return h.next.DispatchMsg(ctx.WithValue(xNestedKey{}, true), module, "", inner)
+		if op.AsModule.Msg.Custom != nil {
+			return nil, nil, unauthorized("as_module cannot wrap a custom message")
+		}
+		module := authtypes.NewModuleAddress(grant.Module)
+		return h.next.DispatchMsg(ctx.WithValue(xNestedKey{}, true), module, "", op.AsModule.Msg)
 	}
 	events := sdk.NewEventManager()
-	if err := h.apply(ctx.WithEventManager(events), actor, msg.Custom); err != nil {
+	if err := h.apply(ctx.WithEventManager(events), actor, role, grant, op); err != nil {
 		return nil, nil, err
 	}
 	return events.Events(), nil, nil
@@ -183,72 +215,50 @@ func unauthorized(format string, args ...any) error {
 	return sdkioerrors.Wrapf(sdkerrors.ErrUnauthorized, "X contract: "+format, args...)
 }
 
-// asModule reports whether raw is an as_module message and, if the role may
-// act as its module account, returns that account and the inner message.
-func (h *XHost) asModule(ctx sdk.Context, actor sdk.AccAddress, raw json.RawMessage) (sdk.AccAddress, wvm.CosmosMsg, bool, error) {
-	var probe map[string]json.RawMessage
-	if json.Unmarshal(raw, &probe) != nil || len(probe) != 1 || probe["as_module"] == nil {
-		return nil, wvm.CosmosMsg{}, false, nil
+func (m XMsg) count() (n int) {
+	for _, set := range []bool{m.Mint != nil, m.Burn != nil, m.SendFromModule != nil,
+		m.SendFromCaller != nil, m.AsModule != nil, m.SetDenomMetadata != nil} {
+		if set {
+			n++
+		}
 	}
-	if h.keeper == nil {
-		return nil, wvm.CosmosMsg{}, true, unauthorized("no grants")
-	}
-	role := h.keeper.xRole(ctx, actor)
-	if role == "" {
-		return nil, wvm.CosmosMsg{}, true, unauthorized("%s is not a system contract", actor)
-	}
-	grant := h.keeper.XGrantOf(ctx, role)
-	if !grant.ActAsModule {
-		return nil, wvm.CosmosMsg{}, true, unauthorized("%s may not act as its module account", role)
-	}
-	var op XAsModule
-	if err := json.Unmarshal(probe["as_module"], &op); err != nil {
-		return nil, wvm.CosmosMsg{}, true, sdkioerrors.Wrap(types.ErrUnknownMsg, err.Error())
-	}
-	if op.Msg.Custom != nil {
-		return nil, wvm.CosmosMsg{}, true, unauthorized("as_module cannot wrap a custom message")
-	}
-	return authtypes.NewModuleAddress(grant.Module), op.Msg, true, nil
+	return n
 }
 
-func (h *XHost) apply(ctx sdk.Context, actor sdk.AccAddress, raw json.RawMessage) error {
-	if h.keeper == nil {
-		return unauthorized("no grants")
-	}
-	role := h.keeper.xRole(ctx, actor)
-	if role == "" {
-		return unauthorized("%s is not a system contract", actor)
-	}
-	grant := h.keeper.XGrantOf(ctx, role)
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	var msg XMsg
-	if err := dec.Decode(&msg); err != nil {
-		return sdkioerrors.Wrap(types.ErrUnknownMsg, err.Error())
-	}
+func (h *XHost) apply(ctx sdk.Context, actor sdk.AccAddress, role string, grant XGrant, op XMsg) error {
 	switch {
-	case msg.Mint != nil && msg.Burn == nil && msg.SendFromModule == nil && msg.SendFromCaller == nil:
-		return h.mint(ctx, role, grant, *msg.Mint)
-	case msg.Burn != nil && msg.Mint == nil && msg.SendFromModule == nil && msg.SendFromCaller == nil:
-		return h.burn(ctx, actor, role, grant, *msg.Burn)
-	case msg.SendFromModule != nil && msg.Mint == nil && msg.Burn == nil && msg.SendFromCaller == nil:
+	case op.Mint != nil:
+		return h.mint(ctx, role, grant, *op.Mint)
+	case op.Burn != nil:
+		return h.burn(ctx, actor, role, grant, *op.Burn)
+	case op.SetDenomMetadata != nil:
+		md := op.SetDenomMetadata.Metadata
+		if !denomAllowed(grant.Metadata, md.Base) {
+			return unauthorized("%s may not set metadata for %q", role, md.Base)
+		}
+		if err := md.Validate(); err != nil {
+			return sdkioerrors.Wrap(types.ErrInvalid, err.Error())
+		}
+		h.bank.SetDenomMetaData(ctx, md)
+		return nil
+	case op.SendFromModule != nil:
 		if !grant.SendFromModule {
 			return unauthorized("%s may not spend its module account", role)
 		}
-		to, coins, err := parseSend(msg.SendFromModule.To, msg.SendFromModule.Amount)
+		to, coins, err := parseSend(op.SendFromModule.To, op.SendFromModule.Amount)
 		if err != nil {
 			return err
 		}
 		return h.bank.SendCoinsFromModuleToAccount(ctx, grant.Module, to, coins)
-	case msg.SendFromCaller != nil && msg.Mint == nil && msg.Burn == nil && msg.SendFromModule == nil:
+	default:
 		if !grant.SendFromCaller {
 			return unauthorized("%s may not spend from its caller", role)
 		}
-		from, err := sdk.AccAddressFromBech32(msg.SendFromCaller.From)
+		from, err := sdk.AccAddressFromBech32(op.SendFromCaller.From)
 		if err != nil {
 			return err
 		}
-		to, coins, err := parseSend(msg.SendFromCaller.To, msg.SendFromCaller.Amount)
+		to, coins, err := parseSend(op.SendFromCaller.To, op.SendFromCaller.Amount)
 		if err != nil {
 			return err
 		}
@@ -257,7 +267,6 @@ func (h *XHost) apply(ctx sdk.Context, actor sdk.AccAddress, raw json.RawMessage
 		}
 		return h.bank.SendCoins(ctx, from, to, coins)
 	}
-	return types.ErrUnknownMsg.Wrap("X contract message needs exactly one operation")
 }
 
 func parseSend(toStr string, coins sdk.Coins) (sdk.AccAddress, sdk.Coins, error) {
@@ -317,10 +326,10 @@ func (h *XHost) mint(ctx sdk.Context, role string, grant XGrant, op XMint) error
 	return h.bank.SendCoinsFromModuleToAccount(ctx, grant.Module, to, coins)
 }
 
+// burn takes a granted denom from the contract or any user account, as token
+// admins may. Any other denom may be burned only from a caller who signed a
+// direct call, when the role may spend from its caller.
 func (h *XHost) burn(ctx sdk.Context, actor sdk.AccAddress, role string, grant XGrant, op XBurn) error {
-	if !denomAllowed(grant.Burn, op.Denom) {
-		return unauthorized("%s may not burn %q", role, op.Denom)
-	}
 	coins, err := parseCoin(op.Denom, op.Amount)
 	if err != nil {
 		return err
@@ -328,6 +337,14 @@ func (h *XHost) burn(ctx sdk.Context, actor sdk.AccAddress, role string, grant X
 	from := actor
 	if op.From != "" {
 		if from, err = sdk.AccAddressFromBech32(op.From); err != nil {
+			return err
+		}
+	}
+	if !denomAllowed(grant.Burn, op.Denom) {
+		if !grant.SendFromCaller || op.From == "" {
+			return unauthorized("%s may not burn %q", role, op.Denom)
+		}
+		if err := h.calledBySigner(ctx, actor, from); err != nil {
 			return err
 		}
 	}

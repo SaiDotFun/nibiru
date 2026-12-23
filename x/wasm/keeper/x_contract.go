@@ -19,6 +19,12 @@ func (k Keeper) xRole(ctx sdk.Context, addr sdk.AccAddress) string {
 	return string(ctx.KVStore(k.storeKey).Get(append(types.XRolePrefix, addr...)))
 }
 
+// xRoleNoGas looks the role up without charging gas, so that contracts
+// without a role pay what they paid before grants and role routing existed.
+func (k Keeper) xRoleNoGas(ctx sdk.Context, addr sdk.AccAddress) string {
+	return k.xRole(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()), addr)
+}
+
 // RegisterXContract binds one role to one instance during genesis or a software
 // upgrade. A code upgrade at the same address preserves the binding.
 func (k Keeper) RegisterXContract(ctx sdk.Context, role string, addr sdk.AccAddress) error {
