@@ -333,6 +333,24 @@ func TestCompareLimitsItsReads(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(begun), time.Duration(h.reads.Load()-1)*time.Second/2000)
 }
 
+func TestCompareReportsProgress(t *testing.T) {
+	f := newFollower(t, 3, pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+	var calls []Progress // unguarded, so -race fails if two calls overlap
+	records, err := Compare(t.Context(), f.db, f.flat, 3, CompareOptions{
+		Workers: 4, shardRecords: testShard, Progress: func(p Progress) { calls = append(calls, p) },
+	})
+	require.NoError(t, err)
+	require.Greater(t, len(calls), 1)
+	var done int64
+	for _, p := range calls {
+		require.Equal(t, "compare", p.Phase)
+		require.Greater(t, p.Done, done)
+		require.Equal(t, records, p.Total)
+		done = p.Done
+	}
+	require.Equal(t, records, done)
+}
+
 // BenchmarkCompare reads 1M records of 32-byte keys and 100-byte values.
 func BenchmarkCompare(b *testing.B) {
 	const records = 1_000_000
