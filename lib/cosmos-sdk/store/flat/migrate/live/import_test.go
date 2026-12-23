@@ -27,6 +27,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
@@ -150,8 +151,8 @@ func requireImported(t *testing.T, c *chain, dst dbm.DB, height int64) {
 		delete(want, string(k))
 	}
 	require.Empty(t, want, "missing keys")
-	require.Equal(t, []string{metaOldest, metaComplete, metaSource}, meta)
-	oldest, err := dst.Get(flat.MetaKey(metaOldest))
+	require.Equal(t, []string{string(backfill.OldestKey()[1:]), metaComplete, metaSource}, meta)
+	oldest, err := dst.Get(backfill.OldestKey())
 	require.NoError(t, err)
 	require.Equal(t, binary.BigEndian.AppendUint64(nil, uint64(height)), oldest)
 }
@@ -358,86 +359,155 @@ func TestResumeAfterKill(t *testing.T) {
 	requireImported(t, c, dst, 10)
 }
 
-func TestImportDetectsDamage(t *testing.T) {
-	ctx := context.Background()
-	opts := Options{Workers: 2, shardRecords: testShard}
-	firstKey := func(t *testing.T, db dbm.DB, prefix string) []byte {
-		it, err := db.Iterator([]byte(prefix), nil)
-		require.NoError(t, err)
-		defer it.Close()
-		require.True(t, it.Valid() && bytes.HasPrefix(it.Key(), []byte(prefix)))
-		return it.Key()
+func flipLast(t *testing.T, db dbm.DB, key []byte) {
+	t.Helper()
+	v, err := db.Get(key)
+	require.NoError(t, err)
+	v = bytes.Clone(v)
+	v[len(v)-1] ^= 1
+	require.NoError(t, db.Set(key, v))
+}
+
+func firstKey(t *testing.T, db dbm.DB, prefix []byte) []byte {
+	t.Helper()
+	it, err := dbm.IteratePrefix(db, prefix)
+	require.NoError(t, err)
+	defer it.Close()
+	require.True(t, it.Valid())
+	return it.Key()
+}
+
+func recopied(res *Result) (n int64) {
+	for _, s := range res.Stores {
+		n += s.Recopied
 	}
-	flipLast := func(t *testing.T, db dbm.DB, key []byte) {
-		v, err := db.Get(key)
-		require.NoError(t, err)
-		v = bytes.Clone(v)
-		v[len(v)-1] ^= 1
-		require.NoError(t, db.Set(key, v))
-	}
-	for name, damage := range map[string]func(t *testing.T, db dbm.DB){
-		"fast index value": func(t *testing.T, db dbm.DB) {
-			flipLast(t, db, firstKey(t, db, "s/k:bank2/f"))
-		},
-		"fast index entry missing": func(t *testing.T, db dbm.DB) {
-			require.NoError(t, db.Delete(firstKey(t, db, "s/k:wasm/f")))
-		},
-		"fast index entry added": func(t *testing.T, db dbm.DB) {
-			require.NoError(t, db.Set([]byte("s/k:wasm/f\xff\xff\xff\xff\xff\xff\xff"), []byte{2, 1, 9}))
-		},
-		"root pointer": func(t *testing.T, db dbm.DB) {
-			key := append([]byte("s/k:wasm/r"), binary.BigEndian.AppendUint64(nil, 10)...)
-			flipLast(t, db, key)
-		},
-		"root node": func(t *testing.T, db dbm.DB) {
-			key := append([]byte("s/k:wasm/r"), binary.BigEndian.AppendUint64(nil, 10)...)
-			root, err := db.Get(key)
-			require.NoError(t, err)
-			flipLast(t, db, append([]byte("s/k:wasm/n"), root...))
-		},
+	return n
+}
+
+// The hashed tree is intact, so damage to anything else is repaired from it.
+func TestImportRepairsFromTheTree(t *testing.T) {
+	fast := []byte("s/k:wasm/f")
+	live := flat.LiveKey("wasm", nil)
+	for name, tc := range map[string]struct {
+		source func(t *testing.T, src dbm.DB)
+		flat   func(t *testing.T, dst dbm.DB) // after the copy
+	}{
+		"nothing": {},
+		"fast index value": {source: func(t *testing.T, src dbm.DB) {
+			// version 1, value of one byte
+			require.NoError(t, src.Set(firstKey(t, src, fast), []byte{2, 1, 9}))
+		}},
+		"fast index encoding": {source: func(t *testing.T, src dbm.DB) {
+			require.NoError(t, src.Set(firstKey(t, src, fast), []byte{2, 9}))
+		}},
+		"fast index entry missing": {source: func(t *testing.T, src dbm.DB) {
+			require.NoError(t, src.Delete(firstKey(t, src, fast)))
+		}},
+		"fast index entry added": {source: func(t *testing.T, src dbm.DB) {
+			require.NoError(t, src.Set(append(bytes.Clone(fast), bytes.Repeat([]byte{0xff}, 9)...), []byte{2, 1, 9}))
+		}},
+		"flat record added": {flat: func(t *testing.T, dst dbm.DB) {
+			require.NoError(t, dst.Set(append(bytes.Clone(live), bytes.Repeat([]byte{0xff}, 9)...), []byte{1}))
+		}},
+		"flat record missing": {flat: func(t *testing.T, dst dbm.DB) {
+			require.NoError(t, dst.Delete(firstKey(t, dst, live)))
+		}},
+		"flat record value": {flat: func(t *testing.T, dst dbm.DB) {
+			require.NoError(t, dst.Set(firstKey(t, dst, live), bytes.Repeat([]byte{7}, 99)))
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newChain(t, dbm.NewMemDB(), true)
 			c.commitTo(10)
-			// Give the single-record store a value that can be damaged.
-			c.store.GetKVStore(c.keys["bank2"]).Set([]byte{0}, []byte("value"))
-			if name == "fast index value" {
-				c.commit()
+			if tc.source != nil {
+				tc.source(t, c.db)
 			}
-			damage(t, c.db)
 			dst := dbm.NewMemDB()
-			_, err := Import(ctx, c.db, dst, opts)
-			require.ErrorIs(t, err, flat.ErrCorrupt)
-			res, err := Completed(dst)
+			res, err := Import(context.Background(), c.db, dst, Options{
+				Workers: 1, shardRecords: testShard,
+				Progress: func(p Progress) {
+					if tc.flat != nil && p.Phase == "copy" && p.Done == p.Total {
+						tc.flat(t, dst)
+					}
+				},
+			})
 			require.NoError(t, err)
-			require.Nil(t, res)
+			requireImported(t, c, dst, 10)
+			want := int64(1)
+			if name == "nothing" {
+				want = 0
+			}
+			require.Equal(t, want, recopied(res))
 		})
 	}
-
-	t.Run("flat records after the copy", func(t *testing.T) {
-		c := newChain(t, dbm.NewMemDB(), true)
-		c.commitTo(10)
-		for name, damage := range map[string]func(dst dbm.DB) error{
-			"extra record": func(dst dbm.DB) error {
-				return dst.Set(flat.LiveKey("wasm", bytes.Repeat([]byte{0xff}, 9)), []byte{1})
-			},
-			"missing record": func(dst dbm.DB) error {
-				return dst.Delete(firstKey(t, dst, string(flat.LiveKey("wasm", nil))))
-			},
-		} {
-			dst := dbm.NewMemDB()
-			withDamage := opts
-			withDamage.Workers = 1
-			withDamage.Progress = func(p Progress) {
-				if p.Phase == "copy" && p.Done == p.Total {
-					require.NoError(t, damage(dst))
-				}
-			}
-			_, err := Import(ctx, c.db, dst, withDamage)
-			require.ErrorIs(t, err, flat.ErrCorrupt, name)
-		}
-	})
 }
+
+// Damage to the tree stops the import. Repairing the source is enough to
+// finish it.
+func TestImportStopsAtDamagedTree(t *testing.T) {
+	c := newChain(t, dbm.NewMemDB(), true)
+	c.commitTo(10)
+	rootKey := append([]byte("s/k:wasm/r"), binary.BigEndian.AppendUint64(nil, 10)...)
+	root, err := c.db.Get(rootKey)
+	require.NoError(t, err)
+	rootNode := append([]byte("s/k:wasm/n"), root...)
+	tr, err := openTree(c.db, "wasm", 10, root)
+	require.NoError(t, err)
+	shards, err := tr.shards(testShard)
+	require.NoError(t, err)
+	// Reached only in the verify phase, because the copy uses the fast index.
+	inner, err := tr.node(shards[1].hash)
+	require.NoError(t, err)
+	deep := append([]byte("s/k:wasm/n"), inner.Left...)
+
+	dst := dbm.NewMemDB()
+	for _, key := range [][]byte{rootKey, rootNode, deep} {
+		flipLast(t, c.db, key)
+		_, err := Import(context.Background(), c.db, dst, Options{shardRecords: testShard})
+		require.ErrorIs(t, err, flat.ErrCorrupt)
+		res, err := Completed(dst)
+		require.NoError(t, err)
+		require.Nil(t, res)
+		flipLast(t, c.db, key)
+	}
+	_, err = Import(context.Background(), c.db, dst, Options{shardRecords: testShard})
+	require.NoError(t, err)
+	requireImported(t, c, dst, 10)
+}
+
+// A binary with another subtree size finds markers for subtrees that share a
+// first key with its own but hold other records.
+func TestResumeWithAnotherShardSize(t *testing.T) {
+	c := newChain(t, dbm.NewMemDB(), true)
+	c.commitTo(10)
+	for _, sizes := range [][2]int64{{200, 20}, {20, 200}} {
+		for _, phase := range []string{"copy", "verify"} {
+			dst := dbm.NewMemDB()
+			ctx, cancel := context.WithCancel(context.Background())
+			// Stops before the last subtree, or with every one verified.
+			failing := &failingSync{DB: dst}
+			_, err := Import(ctx, c.db, failing, Options{Workers: 1, shardRecords: sizes[0], Progress: func(p Progress) {
+				if phase == "copy" && p.Done > p.Total/2 {
+					cancel()
+				}
+			}})
+			cancel()
+			require.Error(t, err)
+			_, err = Import(context.Background(), c.db, dst, Options{Workers: 1, shardRecords: sizes[1]})
+			require.NoError(t, err)
+			requireImported(t, c, dst, 10)
+		}
+	}
+}
+
+// failingSync refuses the synced batch that publishes an import.
+type failingSync struct{ dbm.DB }
+
+func (f *failingSync) NewBatch() dbm.Batch { return failingBatch{f.DB.NewBatch()} }
+
+type failingBatch struct{ dbm.Batch }
+
+func (failingBatch) WriteSync() error { return fs.ErrInvalid }
 
 func TestImportRefusals(t *testing.T) {
 	ctx := context.Background()
@@ -461,12 +531,12 @@ func TestImportRefusals(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	c.commitTo(7)
 	_, err = Import(ctx, c.db, dst, Options{Height: 7})
-	require.ErrorContains(t, err, "unfinished import of height 5")
+	require.ErrorContains(t, err, "holds an import of height 5")
 	_, err = Import(ctx, c.db, dst, Options{shardRecords: testShard})
 	require.NoError(t, err)
 	requireImported(t, c, dst, 5)
 	_, err = Import(ctx, c.db, dst, Options{Height: 7})
-	require.ErrorContains(t, err, "already holds height 5")
+	require.ErrorContains(t, err, "holds an import of height 5")
 
 	// Another chain's database cannot finish an import.
 	dst = dbm.NewMemDB()
@@ -478,6 +548,10 @@ func TestImportRefusals(t *testing.T) {
 	other.commitTo(5)
 	_, err = Import(ctx, other.db, dst, Options{})
 	require.ErrorContains(t, err, "not the one this import started from")
+	_, err = Import(ctx, c.db, dst, Options{shardRecords: testShard})
+	require.NoError(t, err)
+	_, err = Import(ctx, other.db, dst, Options{})
+	require.ErrorContains(t, err, "not the one this import started from", "finished import")
 }
 
 func TestImportSkipsListedMemoryStores(t *testing.T) {
