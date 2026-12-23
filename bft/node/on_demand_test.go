@@ -106,6 +106,18 @@ func TestOnDemandBlocks(t *testing.T) {
 	}
 	wg.Wait()
 
+	// A tx the mempool already knows is refused without losing the others.
+	result, err = submit(types.Tx("first=1"), types.Tx("plain=1"), types.Tx("third=1"))
+	require.NoError(t, err)
+	require.Len(t, result.Txs, 3)
+	require.Zero(t, result.Txs[0].Code)
+	require.NotZero(t, result.Txs[1].Code)
+	require.Contains(t, result.Txs[1].Log, "tx already exists in cache")
+	require.Zero(t, result.Txs[2].Code)
+	block := n.blockStore.LoadBlock(result.Height)
+	require.GreaterOrEqual(t, block.Txs.Index(types.Tx("first=1")), 0)
+	require.GreaterOrEqual(t, block.Txs.Index(types.Tx("third=1")), 0)
+
 	// CheckTx rejects a malformed tx without a block or an error.
 	before = height()
 	result, err = submit(types.Tx("malformed"))

@@ -15,7 +15,10 @@ import (
 )
 
 const (
-	onDemandTimeout      = 5 * time.Second
+	onDemandTimeout = 5 * time.Second
+	// maxProposalHold stays below the default timeout_propose of 3 s, so a slow
+	// batch does not make the validator vote nil.
+	maxProposalHold      = 2 * time.Second
 	onDemandPollInterval = time.Millisecond
 )
 
@@ -36,26 +39,27 @@ func (env *Environment) AddOnDemandRoutes(routes RoutesMap, blocks OnDemandBlock
 
 // submitBlock checks txs in order, commits those that pass CheckTx together in
 // one block, and returns once the app has committed that block. With no txs it
-// commits a block anyway, so a caller can move the chain forward. It returns an
-// error if the accepted txs did not all land in the same block.
+// commits a block anyway, so a caller can move the chain forward. A tx that the
+// mempool refuses gets a result with a nonzero code, and the rest still go in.
+// It returns an error if the accepted txs did not all land in the same block.
 func (env *Environment) submitBlock(ctx context.Context, blocks OnDemandBlocks, txs []types.Tx) (*ctypes.ResultSubmitBlock, error) {
 	ctx, cancel := context.WithTimeout(ctx, onDemandTimeout)
 	defer cancel()
 
 	result := &ctypes.ResultSubmitBlock{Txs: make([]*ctypes.ResultBroadcastTx, 0, len(txs))}
-	var (
-		accepted []types.Tx
-		err      error
-	)
+	var accepted []types.Tx
 	// Read the height before the hold. Consensus can wait for the hold with its
 	// state locked, so reading that state inside the hold would deadlock.
 	start := env.ConsensusState.GetLastHeight()
 	blocks.HoldProposals(func() {
-		for i, tx := range txs {
-			var check *abci.ResponseCheckTx
-			if check, err = env.checkTxSync(ctx, tx); err != nil {
-				err = fmt.Errorf("tx %d: %w", i, err)
-				return
+		holdCtx, cancel := context.WithTimeout(ctx, maxProposalHold)
+		defer cancel()
+		for _, tx := range txs {
+			check, err := env.checkTxSync(holdCtx, tx)
+			if err != nil {
+				// Earlier txs are already in the mempool, so report this one
+				// and go on instead of failing the whole call.
+				check = &abci.ResponseCheckTx{Code: 1, Codespace: "mempool", Log: err.Error()}
 			}
 			result.Txs = append(result.Txs, &ctypes.ResultBroadcastTx{
 				Code: check.Code, Data: check.Data, Log: check.Log, Codespace: check.Codespace, Hash: tx.Hash(),
@@ -65,9 +69,6 @@ func (env *Environment) submitBlock(ctx context.Context, blocks OnDemandBlocks, 
 			}
 		}
 	})
-	if err != nil {
-		return nil, err
-	}
 	if len(txs) > 0 && len(accepted) == 0 {
 		return result, nil
 	}
@@ -102,6 +103,10 @@ func (env *Environment) submitBlock(ctx context.Context, blocks OnDemandBlocks, 
 		}
 		select {
 		case <-ctx.Done():
+			if len(accepted) > 0 {
+				return nil, fmt.Errorf("no block after height %d has the %d txs that passed CheckTx, "+
+					"which the mempool can still drop: %w", start, len(accepted), ctx.Err())
+			}
 			return nil, fmt.Errorf("waiting for a block after height %d: %w", start, ctx.Err())
 		case <-ticker.C:
 		}
@@ -109,6 +114,9 @@ func (env *Environment) submitBlock(ctx context.Context, blocks OnDemandBlocks, 
 }
 
 func (env *Environment) checkTxSync(ctx context.Context, tx types.Tx) (*abci.ResponseCheckTx, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("CheckTx not run: %w", err)
+	}
 	resCh := make(chan *abci.ResponseCheckTx, 1)
 	if err := env.Mempool.CheckTx(tx, func(res *abci.ResponseCheckTx) { resCh <- res }, mempl.TxInfo{}); err != nil {
 		return nil, err
