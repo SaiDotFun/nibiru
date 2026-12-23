@@ -15,12 +15,20 @@ import (
 // laneRulesUpgradeName is the software upgrade that activates lane rules.
 const laneRulesUpgradeName = "v2.26.0"
 
+// commitBlock runs write on the state of the next height and commits it.
+func (f *laneE2EFixture) commitBlock(write func(ctx sdk.Context)) {
+	store := f.deps.App.CommitMultiStore()
+	header := f.deps.Ctx().BlockHeader()
+	header.Height = f.height()
+	header.Time = laneE2EBlockTime
+	write(sdk.NewContext(store, header, false, f.deps.App.Logger()))
+	store.Commit()
+}
+
 // activateLaneRules applies the activating upgrade through the real upgrade
 // keeper and commits it, so the next proposal height enforces lane rules.
-func (f *laneE2EFixture) activateLaneRules(t testing.TB) {
-	t.Helper()
+func (f *laneE2EFixture) activateLaneRules() {
 	keeper := f.deps.App.UpgradeKeeper
-	ctx := f.deps.Ctx().WithBlockHeight(f.deps.App.LastBlockHeight())
 	if !keeper.HasHandler(laneRulesUpgradeName) {
 		keeper.SetUpgradeHandler(laneRulesUpgradeName, func(
 			_ sdk.Context, _ upgradetypes.Plan, versions module.VersionMap,
@@ -28,10 +36,11 @@ func (f *laneE2EFixture) activateLaneRules(t testing.TB) {
 			return versions, nil
 		})
 	}
-	keeper.ApplyUpgrade(ctx, upgradetypes.Plan{
-		Name: laneRulesUpgradeName, Height: ctx.BlockHeight(),
+	f.commitBlock(func(ctx sdk.Context) {
+		keeper.ApplyUpgrade(ctx, upgradetypes.Plan{
+			Name: laneRulesUpgradeName, Height: ctx.BlockHeight(),
+		})
 	})
-	f.deps.App.Commit()
 }
 
 // TestProcessProposalEnforcesOracleFirst proves a block that runs an unrelated
@@ -48,7 +57,7 @@ func TestProcessProposalEnforcesOracleFirst(t *testing.T) {
 
 			require.True(t, f.process(trade, pb), "stock behavior before the upgrade")
 
-			f.activateLaneRules(t)
+			f.activateLaneRules()
 			require.False(t, f.process(trade, pb), "unrelated tx before an oracle call")
 			require.False(t, f.process(pb, trade, x, pa), "unrelated tx between oracle calls")
 			require.True(t, f.process(pb, trade), "oracle first")
@@ -63,7 +72,7 @@ func TestProcessProposalEnforcesOracleFirst(t *testing.T) {
 // was promoted. Other feeders' calls lead the block, so they are unaffected.
 func TestLaneRulesPrepareProposal(t *testing.T) {
 	f := newLaneE2EFixture(t, true)
-	f.activateLaneRules(t)
+	f.activateLaneRules()
 	x := f.tx(t, f.feederA, 0, 1_000, false, f.other, `{"claim":{}}`)
 	pa := f.tx(t, f.feederA, 1, 0, false, f.oracle, setPricesMsg)
 	paBadSig := f.tx(t, f.feederA, 1, 0, true, f.oracle, setPricesMsg)
@@ -100,17 +109,17 @@ func TestProcessProposalEnforcesPriorityLaneBytes(t *testing.T) {
 	trade := f.tx(t, f.traders[0], 0, 1_000, false, f.other, `{"claim":{}}`)
 
 	setMaxBytes := func(maxBytes int64) {
-		ctx := f.deps.Ctx()
-		params := f.deps.App.GetConsensusParams(ctx)
-		params.Block.MaxBytes = maxBytes
-		f.deps.App.StoreConsensusParams(ctx, params)
+		f.commitBlock(func(ctx sdk.Context) {
+			params := f.deps.App.GetConsensusParams(ctx)
+			params.Block.MaxBytes = maxBytes
+			f.deps.App.StoreConsensusParams(ctx, params)
+		})
 	}
 	setMaxBytes(4 * proposalTxsSize(pb, fill))
-	f.activateLaneRules(t)
+	f.activateLaneRules()
 	require.True(t, f.process(pb, fill, trade), "at the cap")
 
 	setMaxBytes(4*proposalTxsSize(pb, fill) - 1)
-	f.deps.App.Commit()
 	require.False(t, f.process(pb, fill, trade), "over the cap")
 	txs, accepted := f.prepareAndProcess(1_000_000, pb, fill, trade)
 	require.Equal(t, [][]byte{pb, trade}, txs)
@@ -131,7 +140,7 @@ func TestLaneRulesRealPropertyPassesProcess(t *testing.T) {
 	for _, resolved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("resolved=%t", resolved), func(t *testing.T) {
 			f := newLaneE2EFixture(t, resolved)
-			f.activateLaneRules(t)
+			f.activateLaneRules()
 			rng := rand.New(rand.NewPCG(seed, seed^0x5851f42d4c957f2d))
 			reordered, complete := 0, 0
 			for iteration := range iterations {
