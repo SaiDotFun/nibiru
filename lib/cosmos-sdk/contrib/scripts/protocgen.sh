@@ -19,4 +19,3 @@ cd ..
 cp -r github.com/cosmos/cosmos-sdk/* ./
 rm -rf github.com
 
-./contrib/scripts/protocgen-pulsar.sh

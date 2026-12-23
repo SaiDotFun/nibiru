@@ -1689,6 +1689,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nibiru-bft-mempool"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "nibiru-bft",
+ "nibiru-bft-crypto",
+ "nibiru-bft-p2p",
+ "nibiru-bft-types",
+ "nibiru-node-abci",
+ "nibiru-node-types",
+ "prost",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "nibiru-bft-node"
 version = "0.1.0"
 dependencies = [
@@ -1772,6 +1789,23 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "nibiru-bft-statesync"
+version = "0.1.0"
+dependencies = [
+ "nibiru-bft",
+ "nibiru-bft-crypto",
+ "nibiru-bft-p2p",
+ "nibiru-bft-types",
+ "nibiru-node-abci",
+ "nibiru-node-types",
+ "rand 0.8.8",
+ "sha2 0.10.9",
  "thiserror",
  "tokio",
  "tracing",

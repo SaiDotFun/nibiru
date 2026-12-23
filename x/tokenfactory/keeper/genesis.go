@@ -29,6 +29,13 @@ func (k Keeper) InitGenesis(ctx sdk.Context, genState types.GenesisState) {
 
 // ExportGenesis returns the tokenfactory module's exported genesis.
 func (k Keeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
+	if addr, active := k.ContractAddr(ctx); active {
+		genesis, err := k.contractGenesis(ctx, addr)
+		if err != nil {
+			panic(err)
+		}
+		return genesis
+	}
 	genDenoms := []types.GenesisDenom{}
 	// iterator := k.GetAllDenomsIterator(ctx)
 	iter := k.Store.Denoms.Iterate(ctx, collections.Range[string]{})
