@@ -88,7 +88,7 @@ func (n *node) start() *Shadow {
 // compares every record of every store with IAVL.
 func (n *node) stopCaughtUp(s *Shadow) {
 	n.t.Helper()
-	for end := time.Now().Add(time.Minute); s.Height() != n.height; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(3 * time.Minute); s.Height() != n.height; time.Sleep(10 * time.Millisecond) { // -race is slow
 		require.NoError(n.t, s.guard.Err(), "the copy stopped at height %d", s.Height())
 		if time.Now().After(end) {
 			stacks := make([]byte, 1<<20)

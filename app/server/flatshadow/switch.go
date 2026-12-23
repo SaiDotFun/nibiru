@@ -3,7 +3,6 @@ package flatshadow
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -24,7 +23,6 @@ import (
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 )
 
 // SwitchFlag is the first height that runs on the flat store. The node stops
@@ -83,6 +81,10 @@ func ChooseStore(
 	if err != nil {
 		return false, err
 	}
+	if recovering && source.last.Version == 0 {
+		return false, fmt.Errorf("%s exists, so the flat store is being replaced, but application.db has no state "+
+			"to build it from: %s", s.path(damagedName), joinAgain)
+	}
 	if recovering && height != source.last.Version+1 {
 		// Any other height would run blocks on application.db that this node has
 		// run on the flat store, and so spoil the state it recovers from.
@@ -94,7 +96,7 @@ func ChooseStore(
 		return side == flatswitch.Flat, err
 	}
 
-	if err := errors.Join(s.refuseUpgrade(height), s.refuseDiffers()); err != nil {
+	if err := errors.Join(s.refuseUpgrade(appDB, height), s.refuseDiffers()); err != nil {
 		return false, err
 	}
 	s.compareAtSwitch = compare
@@ -102,6 +104,7 @@ func ChooseStore(
 	if err = s.finish(ctx, source, height); errors.Is(err, flatswitch.ErrNotReady) {
 		s.logger.Error("importing the stopped application again", "reason", err.Error())
 		if err = s.rebuild(ctx, appDB, source); err == nil {
+			s.rebuilt = true
 			err = s.finish(ctx, source, height)
 		}
 	}
@@ -112,28 +115,6 @@ func ChooseStore(
 	}
 	atStep("finished")
 	return true, nil
-}
-
-// refuseUpgrade fails if a chain upgrade is waiting at height. Its changes to the
-// set of stores are not tested together with a switch.
-func (s *Shadow) refuseUpgrade(height int64) error {
-	raw, err := os.ReadFile(filepath.Join(s.dataDir, upgradetypes.UpgradeInfoFilename))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	var plan struct {
-		Name   string
-		Height int64
-	}
-	if err := json.Unmarshal(raw, &plan); err != nil {
-		return fmt.Errorf("%s: %w", upgradetypes.UpgradeInfoFilename, err)
-	}
-	if plan.Height == height {
-		return fmt.Errorf("--%s: upgrade %q runs at height %d; choose a later height", SwitchFlag, plan.Name, height)
-	}
-	return nil
 }
 
 // recorded is the height of a finished switch, or 0.
@@ -252,8 +233,14 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 			return s.compareStopped(ctx, source.db, raw, imported.Height, height)
 		},
 	}, source, height)
-	if pebble.IsCorruptionError(err) {
-		return notReady(err) // a damaged table of the copy
+	return importAfter(err)
+}
+
+// importAfter lets a damaged table of the copy lead to a new import. A difference
+// must not, also if it carries a failed read of the keys that differ.
+func importAfter(err error) error {
+	if !differs(err) && pebble.IsCorruptionError(err) {
+		return notReady(err)
 	}
 	return err
 }

@@ -541,8 +541,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 				if err := flatshadow.AttachGate(app, switchAt, func() {
 					logger.Info("stopping to switch to the flat store; start the node again if no supervisor does", "height", switchAt, "exit_code", flatshadow.SwitchExitCode)
 					if note := shadow.Note(); note != "" {
-						logger.Error(note+": the next start imports the stopped application first, "+
-							"which takes longer and needs 10 GiB of free disk space", "height", switchAt)
+						logger.Error(note, "height", switchAt)
 					}
 					stopForSwitch(switchDue, switchStopLimit, os.Exit, logger)
 				}); err != nil {

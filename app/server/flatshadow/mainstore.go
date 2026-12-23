@@ -120,14 +120,21 @@ func OwnsStore(dataDir string) (bool, error) {
 // replaced too.
 const replacedFile = "replaced"
 
+const joinAgain = "join the chain again by state sync, as a new node does, and keep priv_validator_state.json"
+
 // WayBack tells the operator what to do about a damaged flat store that is the
 // node's state. Renaming it is the explicit step: a store that is only missing,
 // for example on a disk that is not mounted, is never replaced.
 func WayBack(dataDir string) string {
 	s := &Shadow{dataDir: dataDir}
-	const join = "join the chain again by state sync, as a new node does, and keep priv_validator_state.json"
-	if old, err := exists(s.path("application")); err == nil && !old {
-		return "If its state is damaged, it cannot be built again here, because this node has no application.db: " + join
+	source, flag := "application.db, if that still has the state from before the switch,", "the same --"+SwitchFlag
+	// A start after its deletion has made an empty one.
+	if height, err := oldHeight(dataDir); errors.Is(err, os.ErrNotExist) || err == nil && height == 0 {
+		return "If its state is damaged, it cannot be built again here, because this node has no application.db " +
+			"with the state from before the switch: " + joinAgain
+	} else if err == nil {
+		source = fmt.Sprintf("application.db, which ends at height %d,", height)
+		flag = fmt.Sprintf("--%s=%d", SwitchFlag, height+1)
 	}
 	first := ""
 	if taken, _ := exists(s.path(damagedName)); taken {
@@ -135,10 +142,22 @@ func WayBack(dataDir string) string {
 			"(if the damaged store was moved into it, take that out), then ", s.path(damagedName))
 	}
 	return fmt.Sprintf("If its state is damaged and this node switched with --%s, the node can build it again from "+
-		"application.db and the blocks since the switch, as long as neither was deleted or pruned: %srename %s to %s "+
-		"and start the node with the same --%s. If the chain was upgraded since the switch, start with the program "+
+		"%s and the blocks since the switch, as long as neither was deleted or pruned: %srename %s to %s "+
+		"and start the node with %s. If the chain was upgraded since the switch, start with the program "+
 		"from before the upgrade. Otherwise %s",
-		SwitchFlag, first, s.path(flatName), s.path(damagedName), SwitchFlag, join)
+		SwitchFlag, source, first, s.path(flatName), s.path(damagedName), flag, joinAgain)
+}
+
+// oldHeight is the last height in application.db, which a switched node leaves at
+// the one before the switch. It fails while a process has the database open.
+func oldHeight(dataDir string) (height int64, err error) {
+	db, err := OpenFrozen(dataDir)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	source, err := openSource(db, log.NewNopLogger())
+	return source.last.Version, err
 }
 
 // recovering reports whether the operator has renamed a damaged flat store and
@@ -228,6 +247,9 @@ func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
 	}
 	if recorded, err := flatswitch.Recorded(raw); err != nil || recorded != 0 {
 		return err // a finished switch
+	}
+	if err := s.refuseDiffers(); err != nil {
+		return err
 	}
 	// A copy that followed the node reports a flat hash for its last height,
 	// where the next header carries the IAVL hash.

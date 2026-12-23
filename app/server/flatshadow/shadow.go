@@ -69,8 +69,11 @@ type Shadow struct {
 	cancel          context.CancelFunc
 	switchAt        int64 // 0 without a planned switch
 	compareAtSwitch bool
+	rebuilt         bool          // this start has imported the stopped application
 	progress        progress      // for the status
 	told            chan struct{} // closed when no status is written any more
+	lastPlan        error         // the last answer about a planned upgrade
+	planReadAt      time.Time
 	done            chan struct{}
 	store           atomic.Pointer[multi.Store] // set while following
 	imported        atomic.Int64                // progress reports of the running import
@@ -263,11 +266,20 @@ func (s *Shadow) remind() {
 // Note says, for the operator, what the next start has to do for the switch.
 // It runs inside the node's commit, so it must not wait for the copy.
 func (s *Shadow) Note() string {
+	const imports = ": the next start imports the stopped application first, which takes longer and needs 10 GiB of free disk space"
+	s.progress.mu.Lock()
+	compared := s.progress.compared
+	s.progress.mu.Unlock()
+	if err := s.refuseDiffers(); err != nil {
+		return "the next start will refuse the switch: " + err.Error()
+	}
 	switch {
 	case s.guard.Err() != nil:
-		return "there is no usable flat copy"
+		return "there is no usable flat copy" + imports
 	case s.store.Load() == nil: // not Height, which can wait for the copy's commit
-		return "the flat copy is still being imported"
+		return "the flat copy is still being imported" + imports
+	case compared != "":
+		return compared + ": the next start finishes the comparison first, while the node is down, which can take minutes"
 	default:
 		return ""
 	}

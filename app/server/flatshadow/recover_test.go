@@ -143,7 +143,38 @@ func TestWayBackWithoutTheOldDatabase(t *testing.T) {
 	require.Contains(t, WayBack(dir), "state sync")
 	require.NotContains(t, WayBack(dir), "rename")
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "application.db"), 0o700))
-	require.Contains(t, WayBack(dir), "rename")
+	require.Contains(t, WayBack(dir), "if that still has the state", "it cannot be read")
+}
+
+func TestWayBackAfterTheOldDatabaseWasDeleted(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s := n.start()
+	n.blocks(1)
+	n.stopCaughtUp(s)
+	require.Contains(t, WayBack(n.dir), "rename", "the node has it open")
+	require.NoError(t, n.db.Close())
+	at := n.height + 1
+	n.requireSwitch()
+	require.Contains(t, WayBack(n.dir), "ends at height 3")
+	require.Contains(t, WayBack(n.dir), "--flat-switch-height=4")
+
+	// The next start makes an empty database.
+	require.NoError(t, os.RemoveAll(filepath.Join(n.dir, "application.db")))
+	flat, err := choose(n.dir, at)
+	require.NoError(t, err)
+	require.True(t, flat)
+	require.DirExists(t, filepath.Join(n.dir, "application.db"))
+	require.Contains(t, WayBack(n.dir), "state sync")
+	require.NotContains(t, WayBack(n.dir), "rename")
+
+	require.NoError(t, os.Rename(filepath.Join(n.dir, "flat.db"), filepath.Join(n.dir, "flat-damaged.db")))
+	for _, height := range []int64{0, 1, at} {
+		flat, err = choose(n.dir, height)
+		require.ErrorContains(t, err, "state sync")
+		require.False(t, flat)
+	}
+	require.NoDirExists(t, filepath.Join(n.dir, "flat.db"))
 }
 
 // A node that never switched, or runs on an import, has nothing to replace.
