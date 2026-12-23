@@ -5,7 +5,6 @@
     "bank",
     "capability",
     "consensus",
-    "crisis",
     "distribution",
     "epochs",
     "evidence",
@@ -17,7 +16,6 @@
     "ibc",
     "inflation",
     "interchainaccounts",
-    "oracle",
     "params",
     "slashing",
     "staking",
@@ -41,7 +39,6 @@
     "feegrant",
     "params",
     "epochs",
-    "oracle",
     "inflation",
     "sudo",
     "transfer",
@@ -51,7 +48,6 @@
     "evm",
     "wasm",
     "tokenfactory",
-    "crisis",
     "genmsg",
     "consensus"
   ],
@@ -69,7 +65,6 @@
     "feegrant",
     "params",
     "epochs",
-    "oracle",
     "inflation",
     "sudo",
     "transfer",
@@ -79,7 +74,6 @@
     "evm",
     "wasm",
     "tokenfactory",
-    "crisis",
     "genmsg",
     "consensus"
   ],
@@ -97,7 +91,6 @@
     "feegrant",
     "params",
     "epochs",
-    "oracle",
     "inflation",
     "sudo",
     "transfer",
@@ -107,7 +100,6 @@
     "evm",
     "wasm",
     "tokenfactory",
-    "crisis",
     "genmsg",
     "consensus"
   ],
@@ -125,7 +117,6 @@
     "feegrant",
     "params",
     "epochs",
-    "oracle",
     "inflation",
     "sudo",
     "transfer",
@@ -135,7 +126,6 @@
     "evm",
     "wasm",
     "tokenfactory",
-    "crisis",
     "genmsg",
     "consensus"
   ],
@@ -144,7 +134,6 @@
     "bank",
     "capability",
     "consensus",
-    "crisis",
     "distribution",
     "epochs",
     "evidence",
@@ -156,7 +145,6 @@
     "ibc",
     "inflation",
     "interchainaccounts",
-    "oracle",
     "params",
     "slashing",
     "staking",
@@ -173,7 +161,6 @@
     "*types.KVStoreKey bank",
     "*types.KVStoreKey capability",
     "*types.KVStoreKey consensus",
-    "*types.KVStoreKey crisis",
     "*types.KVStoreKey distribution",
     "*types.KVStoreKey epochs",
     "*types.KVStoreKey evidence",
@@ -184,7 +171,6 @@
     "*types.KVStoreKey icacontroller",
     "*types.KVStoreKey icahost",
     "*types.KVStoreKey inflation",
-    "*types.KVStoreKey oracle",
     "*types.KVStoreKey params",
     "*types.KVStoreKey slashing",
     "*types.KVStoreKey staking",
@@ -627,11 +613,11 @@
     ]
   },
   "app_hashes": [
-    "6653f9cb38d875765c7dc541488557395d9fe049e745099bcf0d54bfffffdef0",
-    "7f75e0ae4f870c8aed6e6362f15274463c8aedee925aba4ff8fdaa27fb7bfe03",
-    "2aa8d5edaad7e5ef8b59befc16a1f8f919808d15c784b1d0dd0ec1de03fe3f36",
-    "57cf59953b1b0f23ee735cf7b4e1ba71b20265134642b80538d8cffc30e9664a",
-    "058cb38abc83427c776c8889805819dbdce693362c777509219d3d76b2ae3c03"
+    "30ff6d83b356553619a11593b5adfffff1aa85606d13886904515b5bba503723",
+    "0bd13f5b27ff204eba203fc27ff10804eea38014658dcd9bc1c094540fd5180f",
+    "ef173861203ea788cc346ff00e619e197c3a416d12d5264cb975c3cd50b9dac8",
+    "cb7bd7c157f5d93ab01531b7eaa8db878b3e43bf154694392ea994cee7da08c7",
+    "7f620d68afb0db2f1e27022f8c9510a0b5293c9143bc2b9fad9a92d3ddff2417"
   ],
-  "export_sha256": "74d6a22902d313e7fb7b01410111908c69dbd706b404e3d129e342459ac7b82c"
+  "export_sha256": "916fa38f6875f7fe3e7208bd2eeec3d2f14c07e8f1b6afff572941080ec8c6d5"
 }
