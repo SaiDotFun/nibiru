@@ -75,7 +75,7 @@ func buildWiringReport(t *testing.T) wiringReport {
 		OrderEndBlocker:   mm.OrderEndBlockers,
 		OrderInitGenesis:  mm.OrderInitGenesis,
 		OrderExport:       mm.OrderExportGenesis,
-		OrderMigrations:   mm.OrderMigrations,
+		OrderMigrations:   module.DefaultMigrationsOrder(mm.ModuleNames()),
 		ModuleAccPerms:    map[string][]string{},
 		Authorities: map[string]string{
 			"auth":         nibiru.AccountKeeper.GetAuthority(),
@@ -84,9 +84,6 @@ func buildWiringReport(t *testing.T) wiringReport {
 			"distribution": nibiru.DistrKeeper.GetAuthority(),
 		},
 		Interfaces: map[string][]string{},
-	}
-	if r.OrderMigrations == nil {
-		r.OrderMigrations = module.DefaultMigrationsOrder(mm.ModuleNames())
 	}
 	for name := range mm.Modules {
 		r.Modules = append(r.Modules, name)
