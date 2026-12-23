@@ -243,7 +243,7 @@ func (s nodeSpec) config() *cfg.Config {
 	config.P2P.AddrBookStrict = false
 	// Large blocks need time to reach the other nodes, so later rounds wait
 	// longer, and the send limit of 5 MB/s is raised.
-	config.Consensus.TimeoutPropose = 500 * time.Millisecond
+	config.Consensus.TimeoutPropose = 3 * time.Second
 	config.Consensus.TimeoutProposeDelta = 500 * time.Millisecond
 	config.P2P.SendRate = 200_000_000
 	config.P2P.RecvRate = 200_000_000
@@ -398,12 +398,15 @@ func (c *chainNode) height(t *testing.T) int64 {
 
 func (c *chainNode) waitFor(t *testing.T, height int64) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for c.height(t) < height {
-		if time.Now().After(deadline) {
-			t.Fatalf("stuck at height %d, want %d", c.height(t), height)
-		}
+	// A busy machine makes blocks slowly, so only a minute without one fails.
+	last, since := c.height(t), time.Now()
+	for last < height {
 		time.Sleep(10 * time.Millisecond)
+		if now := c.height(t); now > last {
+			last, since = now, time.Now()
+		} else if time.Since(since) > time.Minute {
+			t.Fatalf("no block for a minute at height %d, want %d", last, height)
+		}
 	}
 }
 
@@ -513,7 +516,7 @@ func TestFourValidators(t *testing.T) {
 		n.requireValue(t, "key199", "value199")
 	}
 	var previous []byte
-	counts := map[string]int{}
+	counts, extraRounds := map[string]int{}, 0
 	for h := int64(1); h <= last; h++ {
 		want, err := nodes[0].rpc.BlockResults(ctx, &h)
 		require.NoError(t, err)
@@ -526,6 +529,9 @@ func TestFourValidators(t *testing.T) {
 			count, ok := strings.CutPrefix(string(block.Block.Txs[0]), fmt.Sprintf("extensions=%d/", h-1))
 			require.True(t, ok, "height %d: %s", h, block.Block.Txs[0])
 			counts[count]++
+			if block.Block.LastCommit.Round > 0 {
+				extraRounds++
+			}
 		}
 		for i, n := range nodes[1:] {
 			got, err := n.rpc.BlockResults(ctx, &h)
@@ -533,7 +539,7 @@ func TestFourValidators(t *testing.T) {
 			require.Equal(t, want.AppHash, got.AppHash, "height %d, node %d", h, i+1)
 		}
 	}
-	t.Logf("equal app hashes on four nodes at heights 1 to %d; blocks by number of extensions: %v", last, counts)
+	t.Logf("equal app hashes on four nodes at heights 1 to %d; blocks by number of extensions: %v; %d needed another round", last, counts, extraRounds)
 	require.Positive(t, counts["4"], "no block saw all four extensions")
 	require.Equal(t, int(last-1), counts["3"]+counts["4"], "a block needs three of four votes")
 }
