@@ -33,7 +33,8 @@ const (
 	defaultConnections = 1
 	defaultTxSizeBytes = 1024
 
-	localVersion = "cometbft/e2e-node:local-version"
+	// LocalVersion is the image built by just bft e2e-image.
+	LocalVersion = "cometbft/e2e-node:local-version"
 )
 
 type (
@@ -192,7 +193,7 @@ func NewTestnetFromManifest(manifest Manifest, file string, ifd InfrastructureDa
 		testnet.ABCIProtocol = string(ProtocolBuiltin)
 	}
 	if testnet.UpgradeVersion == "" {
-		testnet.UpgradeVersion = localVersion
+		testnet.UpgradeVersion = LocalVersion
 	}
 	if testnet.LoadTxConnections == 0 {
 		testnet.LoadTxConnections = defaultConnections
@@ -216,7 +217,7 @@ func NewTestnetFromManifest(manifest Manifest, file string, ifd InfrastructureDa
 		}
 		v := nodeManifest.Version
 		if v == "" {
-			v = localVersion
+			v = LocalVersion
 		}
 
 		node := &Node{
