@@ -370,10 +370,16 @@ impl EthTx {
     /// The signer, or `None` when the signature is invalid or made for
     /// another chain.
     pub fn sender(&self, eth_chain_id: u64) -> Option<Address> {
-        let (chain_id, parity) = self.replay_protection()?;
+        let (chain_id, _) = self.replay_protection()?;
         if chain_id.is_some_and(|id| low_u64(&id) != Some(eth_chain_id)) {
             return None;
         }
+        self.signer()
+    }
+
+    /// The signer on whatever chain the transaction names.
+    pub fn signer(&self) -> Option<Address> {
+        let (chain_id, parity) = self.replay_protection()?;
         let digest = keccak(&self.signing_payload(chain_id.as_ref()));
         let signature = Signature::from_scalars(self.r, self.s).ok()?;
         if signature.normalize_s().is_some() {

@@ -1,16 +1,17 @@
 //! The EVM index on disk and its queries.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use fjall::config::PinningPolicy;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable, Snapshot};
 use nibiru_search_codec::{gaps, require, Coverage, Link};
 use nibiru_search_types::{BlockRecord, Error, Result};
 use prost::Message;
 
-use crate::block::{EvmBlock, Log, Receipt};
+use crate::block::{receipt_hashes, EvmBlock, Log, Receipt};
 use crate::bloom::Bloom;
 use crate::tx::{Address, Hash};
 
@@ -18,6 +19,9 @@ use crate::tx::{Address, Hash};
 type At = (u64, u32);
 
 const COVERAGE: &str = "coverage";
+const CHAIN_ID: &str = "chain_id";
+/// Memory for new rows of one table before they go to disk.
+const WRITE_BUFFER: u64 = 16 << 20;
 
 fn storage(e: impl Display) -> Error {
     Error::Storage(e.to_string())
@@ -38,6 +42,14 @@ struct Tables {
     logs: Keyspace,
     /// [`term`] and [`At`] of every log, without a value.
     terms: Keyspace,
+}
+
+impl Tables {
+    /// Every table, with `meta` at the end.
+    fn all(&self) -> [&Keyspace; 7] {
+        let Self { meta, blocks, heights, receipts, tx_hashes, logs, terms } = self;
+        [blocks, heights, receipts, tx_hashes, logs, terms, meta]
+    }
 }
 
 /// Which logs to return. An empty list matches everything.
@@ -96,26 +108,65 @@ pub struct EvmIndex {
     tables: Tables,
     /// Held while appending: a batch builds on the rows before it.
     writer: Mutex<()>,
+    chain_id: String,
+    /// Blocks [`EvmIndex::catch_up`] left out, with the hashes a client could
+    /// ask for: that of the block and those of its receipts.
+    skipped: Mutex<BTreeMap<u64, Vec<Hash>>>,
     start: u64,
 }
 
 impl EvmIndex {
-    /// Opens or creates the index in a directory. `start` is the first height
-    /// it is meant to hold. Until every height from there on is indexed, a
-    /// hash that is not found gives `NotCovered` instead of `None`.
-    pub fn open(path: impl AsRef<Path>, start: u64) -> Result<Self> {
+    /// Opens or creates the index of a chain in a directory. An index of another
+    /// chain is refused. One that does not name its chain was made by an older
+    /// version: it is emptied, and [`EvmIndex::catch_up`] fills it again.
+    ///
+    /// `start` is the first height the index is meant to hold. Until every height
+    /// from there on is indexed, a hash that is not found gives `NotCovered`
+    /// instead of `None`.
+    pub fn open(path: impl AsRef<Path>, chain_id: &str, start: u64) -> Result<Self> {
         let db = Database::builder(path).open().map_err(storage)?;
-        let table = |name| db.keyspace(name, KeyspaceCreateOptions::default).map_err(storage);
-        let tables = Tables {
-            meta: table("meta")?,
-            blocks: table("blocks")?,
-            heights: table("heights")?,
-            receipts: table("receipts")?,
-            tx_hashes: table("tx_hashes")?,
-            logs: table("logs")?,
-            terms: table("terms")?,
+        let options = || KeyspaceCreateOptions::default().max_memtable_size(WRITE_BUFFER);
+        // Files that arrive in height order would keep the filter and index of
+        // their first level in memory until a restart.
+        let by_height = || {
+            options()
+                .filter_block_pinning_policy(PinningPolicy::all(false))
+                .index_block_pinning_policy(PinningPolicy::all(false))
         };
-        Ok(Self { db, tables, writer: Mutex::new(()), start })
+        let tables = Tables {
+            meta: db.keyspace("meta", options).map_err(storage)?,
+            blocks: db.keyspace("blocks", by_height).map_err(storage)?,
+            heights: db.keyspace("heights", options).map_err(storage)?,
+            receipts: db.keyspace("receipts", by_height).map_err(storage)?,
+            tx_hashes: db.keyspace("tx_hashes", options).map_err(storage)?,
+            logs: db.keyspace("logs", by_height).map_err(storage)?,
+            terms: db.keyspace("terms", options).map_err(storage)?,
+        };
+        match tables.meta.get(CHAIN_ID).map_err(storage)? {
+            Some(id) if &id[..] == chain_id.as_bytes() => {}
+            Some(id) => {
+                let id = String::from_utf8_lossy(&id);
+                return Err(Error::Storage(format!(
+                    "the Ethereum index is of chain {id}, not {chain_id}. Delete it, and it is \
+                     filled again"
+                )));
+            }
+            None => {
+                // Last, so that a stop on the way starts this again.
+                for table in tables.all() {
+                    table.clear().map_err(storage)?;
+                }
+                tables.meta.insert(CHAIN_ID, chain_id).map_err(storage)?;
+                db.persist(PersistMode::SyncAll).map_err(storage)?;
+            }
+        }
+        let (writer, skipped) = (Mutex::new(()), Mutex::default());
+        Ok(Self { db, tables, writer, chain_id: chain_id.into(), skipped, start })
+    }
+
+    /// The Cosmos ID of the chain this index belongs to.
+    pub fn chain_id(&self) -> &str {
+        &self.chain_id
     }
 
     /// Commits the blocks and the coverage together, and returns once they are
@@ -133,6 +184,10 @@ impl EvmIndex {
         let mut coverage = old.coverage()?;
         for block in blocks {
             let height = block.height;
+            if block.chain_id != self.chain_id {
+                let (id, own) = (&block.chain_id, &self.chain_id);
+                return Err(Error::Storage(format!("block {height} is of chain {id}, not {own}")));
+            }
             let new = coverage.insert(Link::from(block), |height| match new_blocks.get(&height) {
                 Some(hash) => Ok(*hash),
                 None => Ok(old.block(height)?.0),
@@ -180,26 +235,84 @@ impl EvmIndex {
         batch.commit().map_err(storage)
     }
 
+    /// Fails unless every indexed block is also in the store this index is filled
+    /// from. `covered` is that store's coverage and `hash` reads the hash of one
+    /// of its blocks. Call it before answering: an index left over from another
+    /// chain would give that chain's logs. Blocks of a range link to each other,
+    /// so the hash of its last block stands for all of them.
+    pub fn verify(
+        &self,
+        covered: &[(u64, u64)],
+        hash: impl Fn(u64) -> Result<Option<Hash>>,
+    ) -> Result<()> {
+        for range in self.read().coverage()?.ranges() {
+            let inside = covered.iter().any(|(from, to)| *from <= range.from && range.to <= *to);
+            if !inside || hash(range.to)? != Some(range.hash) {
+                let (from, to) = (range.from, range.to);
+                return Err(Error::Storage(format!(
+                    "the Ethereum index holds blocks {from} to {to}, which the main index does not \
+                     have. Delete the Ethereum index, and it is filled again"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Indexes up to `max` blocks that another store already holds, newest
-    /// first, and returns how many. `covered` is that store's coverage and
-    /// `load` reads one of its blocks. Zero means there is nothing left, so a
-    /// service calls this until then and again when new blocks arrive. A new or
-    /// deleted index fills this way without asking a node.
+    /// first, and returns how many heights it dealt with. `covered` is that
+    /// store's coverage and `load` reads one of its blocks. Zero means there is
+    /// nothing left, so a service calls this until then and again when new
+    /// blocks arrive. A new or deleted index fills this way without asking a
+    /// node.
+    ///
+    /// A block with events that do not parse is left out until the index is
+    /// opened again. It stays out of the coverage, so queries over it fail.
     pub fn catch_up(
         &self,
         covered: &[(u64, u64)],
         max: u64,
         load: impl Fn(u64) -> Result<BlockRecord>,
     ) -> Result<u64> {
-        let own = self.coverage()?;
+        let done = self.dealt_with(self.coverage()?);
         let missing = covered
             .iter()
             .rev()
-            .find_map(|&(from, to)| gaps(&own, from.max(self.start), to).next_back());
+            .find_map(|&(from, to)| gaps(&done, from.max(self.start), to).next_back());
         let Some((from, to)) = missing else { return Ok(0) };
         let from = from.max((to + 1).saturating_sub(max.max(1)));
-        self.append(&(from..=to).map(load).collect::<Result<Vec<_>>>()?)?;
+        let mut blocks = (from..=to).map(load).collect::<Result<Vec<_>>>()?;
+        match self.append(&blocks) {
+            Err(Error::Source(_)) => {
+                blocks.retain(|block| {
+                    let good = EvmBlock::derive(block).is_ok();
+                    if !good {
+                        let mut hashes = receipt_hashes(block);
+                        hashes.push(block.hash);
+                        self.skipping().insert(block.height, hashes);
+                    }
+                    good
+                });
+                self.append(&blocks)?;
+            }
+            other => other?,
+        }
         Ok(to - from + 1)
+    }
+
+    /// Heights of the blocks that [`EvmIndex::catch_up`] left out.
+    pub fn skipped(&self) -> Vec<u64> {
+        self.skipping().keys().copied().collect()
+    }
+
+    fn skipping(&self) -> MutexGuard<'_, BTreeMap<u64, Vec<Hash>>> {
+        self.skipped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds the skipped heights to covered ranges.
+    fn dealt_with(&self, mut covered: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+        covered.extend(self.skipping().keys().map(|height| (*height, *height)));
+        covered.sort_unstable();
+        covered
     }
 
     /// Inclusive ranges of indexed heights, ascending.
@@ -211,25 +324,29 @@ impl EvmIndex {
     pub fn receipt(&self, hash: &Hash) -> Result<Option<(Receipt, Vec<Log>)>> {
         let r = self.read();
         match r.tx(hash)? {
-            Some(at) => Ok(r.receipts(at.0, at.1, at.1)?.pop()),
-            None => self.absent(&r),
+            Some(at) => Ok(r.receipts(at.0, at.1, at.1, &|| Ok(()))?.pop()),
+            None => self.absent(&r, hash),
         }
     }
 
     /// Receipts of a block in transaction order. `None` means there is no
-    /// block with that hash.
-    pub fn block_receipts(&self, id: BlockId) -> Result<Option<Vec<(Receipt, Vec<Log>)>>> {
+    /// block with that hash. `check` stops the search with the error it returns.
+    pub fn block_receipts(
+        &self,
+        id: BlockId,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<Vec<(Receipt, Vec<Log>)>>> {
         let r = self.read();
         let height = match id {
             BlockId::Latest => self.head(&r)?,
             BlockId::Number(n) => n.max(1),
             BlockId::Hash(h) => match r.height(&h)? {
                 Some(height) => height,
-                None => return self.absent(&r),
+                None => return self.absent(&r, &h),
             },
         };
         require(&r.coverage()?.heights(), height, height)?;
-        r.receipts(height, 0, u32::MAX).map(Some)
+        r.receipts(height, 0, u32::MAX, check).map(Some)
     }
 
     /// Logs of one block. Fails if no block has that hash. `check` stops the
@@ -244,7 +361,7 @@ impl EvmIndex {
         let height = match r.height(hash)? {
             Some(height) => height,
             None => {
-                self.absent::<()>(&r)?;
+                self.absent::<()>(&r, hash)?;
                 return Err(Error::Query(format!("block 0x{} not found", hex::encode(hash))));
             }
         };
@@ -288,11 +405,16 @@ impl EvmIndex {
         r.coverage()?.heights().last().map(|c| c.1).ok_or(nothing)
     }
 
-    /// The answer for a hash that is not in the index.
-    fn absent<T>(&self, r: &Reader) -> Result<Option<T>> {
+    /// The answer for a hash that is not in the index: an error if a height is
+    /// still to be indexed or if the hash belongs to a skipped block.
+    fn absent<T>(&self, r: &Reader, hash: &Hash) -> Result<Option<T>> {
         let head = self.head(r)?;
-        match gaps(&r.coverage()?.heights(), self.start, head).next() {
-            Some((from, to)) => Err(Error::NotCovered { from, to }),
+        let done = self.dealt_with(r.coverage()?.heights());
+        if let Some((from, to)) = gaps(&done, self.start, head).next() {
+            return Err(Error::NotCovered { from, to });
+        }
+        match self.skipping().iter().find(|(_, hashes)| hashes.contains(hash)) {
+            Some((height, _)) => Err(Error::NotCovered { from: *height, to: *height }),
             None => Ok(None),
         }
     }
@@ -347,11 +469,13 @@ impl Reader<'_> {
         height: u64,
         first: u32,
         last: u32,
+        check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<(Receipt, Vec<Log>)>> {
         let block_hash = self.block(height)?.0;
         let mut out = Vec::new();
         let (from, to) = (key(&[], (height, first)), key(&[], (height, last)));
         for row in self.range(&self.tables.receipts, from, to) {
+            check()?;
             let (at, row) = row?;
             let row = ReceiptRow::decode(&row[..]).map_err(|_| corrupt())?;
             let mut own = Vec::new();
@@ -402,11 +526,12 @@ impl Reader<'_> {
             // Move `at` forward until every clause has a log exactly there.
             let mut moved = true;
             while moved {
-                check()?;
                 moved = false;
                 for clause in &mut clauses {
                     let mut next = None;
                     for cursor in clause.iter_mut() {
+                        // A filter can name thousands of addresses.
+                        check()?;
                         let found = cursor.seek(self, at, to)?;
                         next = [next, found].into_iter().flatten().min();
                     }

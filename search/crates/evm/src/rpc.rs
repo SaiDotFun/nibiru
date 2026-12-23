@@ -5,6 +5,7 @@ use nibiru_search_types::Error;
 use serde_json::{json, Value};
 
 use crate::block::{Log, Receipt};
+use crate::tx::{EthTx, Hash, Kind, U256};
 use crate::bloom::Bloom;
 use crate::index::{BlockId, EvmIndex, Filter, Limits};
 
@@ -27,8 +28,12 @@ impl From<Error> for RpcError {
 type Parsed<T> = Result<T, String>;
 
 /// The methods [`call`] answers.
-pub const METHODS: [&str; 3] =
-    ["eth_getLogs", "eth_getTransactionReceipt", "eth_getBlockReceipts"];
+pub const METHODS: [&str; 4] = [
+    "eth_getLogs",
+    "eth_getTransactionReceipt",
+    "eth_getTransactionLogs",
+    "eth_getBlockReceipts",
+];
 
 /// Answers one call. `None` means the method is not one of [`METHODS`].
 /// `params` is the `params` member of the request, or null without one.
@@ -48,14 +53,37 @@ pub fn call(
             };
             Ok(logs.iter().map(log_json).collect())
         }),
-        "eth_getTransactionReceipt" => argument(params, |p| fixed(p, "hash"))
-            .and_then(|hash| Ok(index.receipt(&hash)?.map_or(Value::Null, |(r, logs)| receipt_json(&r, &logs)))),
+        "eth_getTransactionReceipt" => hash_argument(params).and_then(|hash| {
+            check()?;
+            Ok(index.receipt(&hash)?.map_or(Value::Null, |(r, logs)| receipt_json(&r, &logs)))
+        }),
+        // Unlike a receipt, Go answers a miss and a failed transaction with an
+        // error here.
+        "eth_getTransactionLogs" => hash_argument(params).and_then(|hash| {
+            check()?;
+            let refused = |why: &str| {
+                Err(RpcError { code: -32000, message: format!("{why}{}", data(&hash)) })
+            };
+            match index.receipt(&hash)? {
+                None => refused("tx not found: ethereum transaction not found, hash: "),
+                Some((r, _)) if r.failed => refused("eth tx did not succeed: txHash "),
+                Some((_, logs)) => Ok(logs.iter().map(log_json).collect()),
+            }
+        }),
         "eth_getBlockReceipts" => argument(params, block_id).and_then(|id| {
-            let receipts = index.block_receipts(id)?;
-            Ok(receipts.map_or(Value::Null, |all| all.iter().map(|(r, logs)| receipt_json(r, logs)).collect()))
+            let receipts = index.block_receipts(id, check)?;
+            let json = |all: Vec<(Receipt, Vec<Log>)>| {
+                all.iter().map(|(r, logs)| receipt_json(r, logs)).collect()
+            };
+            Ok(receipts.map_or(Value::Null, json))
         }),
         _ => return None,
     })
+}
+
+/// The transaction hash that is the only argument of a method.
+pub fn hash_argument(params: &Value) -> Result<Hash, RpcError> {
+    argument(params, |p| fixed(p, "hash"))
 }
 
 /// Parses the only argument of a method.
@@ -178,6 +206,59 @@ fn data(bytes: &[u8]) -> String {
 
 fn quantity(n: impl Into<u64>) -> String {
     format!("{:#x}", n.into())
+}
+
+/// A quantity of up to 256 bits.
+fn big(n: &U256) -> String {
+    let digits = hex::encode(n);
+    match digits.trim_start_matches('0') {
+        "" => "0x0".into(),
+        digits => format!("0x{digits}"),
+    }
+}
+
+/// The transaction as `eth_getTransactionByHash` reports it. `included` is its
+/// receipt, or `None` while it waits in the mempool. `chain_id` is that of the
+/// chain, which stands for the one a legacy transaction does not name.
+pub fn transaction_json(tx: &EthTx, chain_id: u64, included: Option<&Receipt>) -> Value {
+    let (offered, fees) = match &tx.kind {
+        Kind::Legacy { gas_price } | Kind::AccessList { gas_price } => (gas_price, None),
+        Kind::DynamicFee { tip_cap, fee_cap } => (fee_cap, Some((tip_cap, fee_cap))),
+    };
+    let mut out = json!({
+        "blockHash": included.map(|r| data(&r.block_hash)),
+        "blockNumber": included.map(|r| quantity(r.block_number)),
+        "transactionIndex": included.map(|r| quantity(r.index)),
+        // Go ignores a signature it cannot recover and reports the zero address.
+        "from": data(&tx.signer().unwrap_or_default()),
+        "gas": quantity(tx.gas),
+        // Wallets see a price of zero once a transaction is in a block.
+        "gasPrice": if included.is_some() { "0x0".into() } else { big(offered) },
+        "hash": data(&tx.hash),
+        "input": data(&tx.input),
+        "nonce": quantity(tx.nonce),
+        "to": tx.to.map(|to| data(&to)),
+        "value": big(&tx.value),
+        "type": quantity(tx.type_id()),
+        "chainId": quantity(chain_id),
+        "v": big(&tx.v),
+        "r": big(&tx.r),
+        "s": big(&tx.s),
+    });
+    if let Some((tip_cap, fee_cap)) = fees {
+        out["maxPriorityFeePerGas"] = big(tip_cap).into();
+        out["maxFeePerGas"] = big(fee_cap).into();
+    }
+    if !matches!(tx.kind, Kind::Legacy { .. }) {
+        out["chainId"] = big(&tx.chain_id).into();
+        let entry = |(address, keys): &(_, Vec<Hash>)| {
+            let address: &[u8; 20] = address;
+            let keys: Vec<_> = keys.iter().map(|k| data(k)).collect();
+            json!({ "address": data(address), "storageKeys": keys })
+        };
+        out["accessList"] = tx.access_list.iter().map(entry).collect();
+    }
+    out
 }
 
 pub fn log_json(l: &Log) -> Value {
