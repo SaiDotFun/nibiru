@@ -142,51 +142,63 @@ func orderOracleLane(lane []proposalTx) []proposalTx {
 		}
 	}
 
+	// waiting lists, per signer, the indexes in rest that are not placed yet.
+	waiting := make(map[string][]int)
+	for i, item := range rest {
+		for _, signer := range item.signers {
+			waiting[signer] = append(waiting[signer], i)
+		}
+	}
+	placed := make([]bool, len(rest))
 	// Every promoted transaction precedes the oracle call that promoted it, so
 	// this loop places all of rest.
-	placed := make([]bool, len(rest))
 	for i, call := range rest {
 		if !call.oracleCall {
 			continue
 		}
-		var waiting []proposalTx
-		var index []int
-		for j := range i {
-			if !placed[j] {
-				waiting = append(waiting, rest[j])
-				index = append(index, j)
+		// Collect the transactions before call that share a signer with it,
+		// then those before each of them, and so on.
+		group := []int{i}
+		placed[i] = true
+		for next := 0; next < len(group); next++ {
+			before := group[next]
+			for _, signer := range rest[before].signers {
+				indexes := waiting[signer]
+				for len(indexes) > 0 && indexes[0] < before {
+					if !placed[indexes[0]] {
+						placed[indexes[0]] = true
+						group = append(group, indexes[0])
+					}
+					indexes = indexes[1:]
+				}
+				waiting[signer] = indexes
 			}
 		}
-		for _, k := range oracleCallPredecessors(waiting, call) {
-			ordered = append(ordered, waiting[k])
-			placed[index[k]] = true
+		slices.Sort(group)
+		for _, index := range group {
+			ordered = append(ordered, rest[index])
 		}
-		ordered = append(ordered, call)
-		placed[i] = true
 	}
 	return ordered
 }
 
-// oracleCallPredecessors returns the ascending indexes of the txs that share a
-// signer with call, directly or through a chain of later txs. These are the
-// transactions that call justifies ahead of it.
-func oracleCallPredecessors(txs []proposalTx, call proposalTx) (indexes []int) {
+// justifiesAll reports whether call is a reason for every one of txs to precede
+// it: each shares a signer with call, directly or through a chain of later txs.
+func justifiesAll(call proposalTx, txs []proposalTx) bool {
 	if len(txs) == 0 {
-		return nil
+		return true
 	}
 	signers := make(map[string]bool)
 	for _, signer := range call.signers {
 		signers[signer] = true
 	}
-	for i := len(txs) - 1; i >= 0; i-- {
-		if !slices.ContainsFunc(txs[i].signers, func(s string) bool { return signers[s] }) {
-			continue
+	for _, tx := range slices.Backward(txs) {
+		if !slices.ContainsFunc(tx.signers, func(s string) bool { return signers[s] }) {
+			return false
 		}
-		indexes = append(indexes, i)
-		for _, signer := range txs[i].signers {
+		for _, signer := range tx.signers {
 			signers[signer] = true
 		}
 	}
-	slices.Reverse(indexes)
-	return indexes
+	return true
 }

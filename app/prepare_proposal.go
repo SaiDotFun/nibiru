@@ -224,8 +224,7 @@ func NewEVMPrepareProposalHandler(
 				if !proposalCapacityAllows(priorityBytes, size, priorityMaxBytes) {
 					continue
 				}
-				if enforceLanes && candidate.oracleCall &&
-					len(oracleCallPredecessors(unjustified, candidate)) < len(unjustified) {
+				if enforceLanes && candidate.oracleCall && !justifiesAll(candidate, unjustified) {
 					// The call would follow a transaction with no reason to
 					// precede it. It waits for the next block.
 					continue
