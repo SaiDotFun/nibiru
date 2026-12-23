@@ -8,6 +8,7 @@ import (
 	"golang.org/x/net/netutil"
 
 	srvconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
 
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
@@ -30,7 +31,7 @@ func AddCommands(
 }
 
 // NodeCommands builds a fresh set of the commands for operating a node:
-// start, tendermint (alias bft), export, and rollback. Each call returns new
+// start, tendermint (alias bft), export, rollback, and convert-db. Each call returns new
 // command objects, so the set can be attached to more than one parent.
 func NodeCommands(
 	opts StartOptions,
@@ -61,6 +62,7 @@ func NodeCommands(
 		tendermintCmd,
 		sdkserver.ExportCmd(appExport, opts.DefaultNodeHome),
 		sdkserver.NewRollbackCmd(opts.AppCreator, opts.DefaultNodeHome),
+		dbconvert.Command(),
 	}
 }
 
