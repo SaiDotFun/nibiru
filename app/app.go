@@ -88,7 +88,6 @@ import (
 	ibcwasm "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm"
 	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
 	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
-	ibctesting "github.com/NibiruChain/nibiru/v2/lib/ibc-go/testing"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
@@ -197,7 +196,6 @@ var (
 
 var (
 	_ servertypes.Application = (*NibiruApp)(nil)
-	_ ibctesting.TestingApp   = (*NibiruApp)(nil)
 )
 
 // NibiruApp extends an ABCI application, but with most of its parameters
