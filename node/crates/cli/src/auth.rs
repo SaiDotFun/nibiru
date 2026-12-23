@@ -439,7 +439,7 @@ fn bit_count(bits: &CompactBitArray) -> usize {
 /// Checks a signature, or all parts of a multisig one.
 fn verify(tx: &Tx, key: &PubKey, data: &Data, signer: &SignerData) -> Result<()> {
     match (key, data.sum.as_ref().context("a signature has no data")?) {
-        (PubKey::Multisig { threshold, keys }, data::Sum::Multi(multi)) => {
+        (PubKey::Multisig { threshold, keys, .. }, data::Sum::Multi(multi)) => {
             let bits = multi.bitarray.clone().unwrap_or_default();
             let signed: Vec<_> =
                 keys.iter().enumerate().filter(|(i, _)| has_bit(&bits, *i)).collect();

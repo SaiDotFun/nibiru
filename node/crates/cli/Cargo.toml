@@ -15,6 +15,7 @@ nibiru-node-fees = { path = "../fees" }
 nibiru-node-grpc = { path = "../grpc" }
 nibiru-node-rpc = { path = "../rpc" }
 nibiru-node-tx = { path = "../tx" }
+nibiru-node-types = { path = "../types" }
 nibiru-bft-types = { path = "../bft-types" }
 nibiru-std.workspace = true
 prost.workspace = true

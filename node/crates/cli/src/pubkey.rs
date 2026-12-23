@@ -5,6 +5,7 @@ use bech32::{Bech32, Hrp};
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use nibiru_node_tx::PubKey;
+use nibiru_node_types::AnyMsg;
 use prost::Message;
 use prost_types::Any;
 use sha2::{Digest, Sha256};
@@ -46,7 +47,11 @@ pub fn decoded(key: &Any) -> Result<PubKey> {
     if key.type_url == MULTISIG {
         let MultisigKey { threshold, public_keys } = MultisigKey::decode(&*key.value)?;
         let keys = public_keys.iter().map(decoded).collect::<Result<_>>()?;
-        return Ok(PubKey::Multisig { threshold, keys });
+        let sent = public_keys
+            .into_iter()
+            .map(|k| AnyMsg { type_url: k.type_url, value: k.value })
+            .collect();
+        return Ok(PubKey::Multisig { threshold, keys, sent });
     }
     let bytes = KeyBytes::decode(&*key.value)?.key;
     Ok(match key.type_url.as_str() {
