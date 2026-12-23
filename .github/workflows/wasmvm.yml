@@ -70,6 +70,7 @@ jobs:
               - "contrib/scripts/build-wasmvm-source*.sh"
               - "contrib/scripts/wasmvm-ci-policy*.sh"
               - "contrib/docker/Dockerfile.wasmvm-source"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/wasmvm.yml"
             # Drafts: only these folders and this file count, not go.mod, the
             # lockfiles, justfile or scripts.
@@ -79,6 +80,7 @@ jobs:
               - "lib/cosmwasm-vm/**"
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/wasmvm.yml"
 
       # PR/main changes select tests. Scheduled/manual/tag events also package.
