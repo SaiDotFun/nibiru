@@ -5,12 +5,13 @@ use nibiru_std::cw::{
     SubMsg, Uint128,
 };
 use nibiru_std::cw_utils::parse_execute_response_data;
+use nibiru_std::xcontract::HostQuery;
 
 use crate::contract::{bech32_address, cons_address};
 use crate::error::ContractError;
 use crate::evidence;
 use crate::msg::{Params, SigningInfo};
-use crate::staking::{self, HostQuery, StakingExecute};
+use crate::staking::{self, StakingExecute};
 use crate::state::{
     clear_slots, flip_slot, slot_missed, ConsAddress, Counted, Pending, Running,
     Slashed, Work, INFO, PARAMS, PENDING,

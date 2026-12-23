@@ -4,6 +4,7 @@ use nibiru_std::cw::{
     Order, Reply, Response, StdResult,
 };
 use nibiru_std::cw_state::Bound;
+use nibiru_std::xcontract::HostQuery;
 
 use crate::error::ContractError;
 use crate::evidence;
@@ -12,9 +13,7 @@ use crate::msg::{
     EvidenceResponse, ExecuteMsg, GenesisSigningInfo, Hook, InstantiateMsg,
     QueryMsg, SigningInfoResponse, SudoMsg,
 };
-use crate::staking::{
-    self, HostQuery, StakingExecute, StakingQuery, UnjailInfo,
-};
+use crate::staking::{self, StakingExecute, StakingQuery, UnjailInfo};
 use crate::state::{
     flip_slot, missed_slots, ConsAddress, Running, Work, ADDRESS_LEN, AUTHORITY,
     EVIDENCE, INFO, PARAMS,

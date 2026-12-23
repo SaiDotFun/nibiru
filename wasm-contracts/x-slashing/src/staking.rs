@@ -1,20 +1,11 @@
 //! The interface this contract needs from the x/staking contract.
 
 use nibiru_std::cw::{
-    to_json_binary, Binary, CustomQuery, Decimal, Deps, Int64, QueryRequest,
-    StdResult, Uint128, WasmMsg,
+    to_json_binary, Binary, Decimal, Deps, Int64, StdError, StdResult, Uint128,
+    WasmMsg,
 };
 use nibiru_std::cw_schema::cw_serde;
-
-pub const STAKING_ROLE: &str = "x/staking";
-
-/// Answered by the host, which owns the registry of system contracts.
-#[cw_serde]
-pub enum HostQuery {
-    /// Address of the instance registered for `role`, as a JSON string.
-    XContract { role: String },
-}
-impl CustomQuery for HostQuery {}
+use nibiru_std::xcontract::{x_contract, HostQuery, STAKING_ROLE};
 
 #[cw_serde]
 pub enum StakingQuery {
@@ -59,10 +50,9 @@ pub enum StakingExecute {
 }
 
 pub fn address(deps: Deps<HostQuery>) -> StdResult<String> {
-    deps.querier
-        .query(&QueryRequest::Custom(HostQuery::XContract {
-            role: STAKING_ROLE.to_string(),
-        }))
+    x_contract(deps.querier, STAKING_ROLE)?.ok_or_else(|| {
+        StdError::generic_err("no contract is registered for x/staking")
+    })
 }
 
 pub fn statuses(
@@ -79,7 +69,7 @@ pub fn statuses(
         &StakingQuery::ConsensusStatus { addresses },
     )?;
     if found.len() != count {
-        return Err(nibiru_std::cw::StdError::generic_err(
+        return Err(StdError::generic_err(
             "x/staking returned the wrong number of validator statuses",
         ));
     }

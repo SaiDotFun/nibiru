@@ -11,6 +11,7 @@ use nibiru_std::cw::{
     SubMsgResponse, SubMsgResult, SystemResult, Timestamp, Uint128, WasmMsg,
     WasmQuery,
 };
+use nibiru_std::xcontract::HostQuery;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -20,7 +21,7 @@ use crate::contract::{
 use crate::error::ContractError;
 use crate::msg::*;
 use crate::staking::{
-    ConsensusStatus, HostQuery, StakingExecute, StakingQuery, UnjailInfo,
+    ConsensusStatus, StakingExecute, StakingQuery, UnjailInfo,
 };
 
 const STAKING: &str = "staking";

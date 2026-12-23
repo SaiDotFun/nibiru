@@ -1,6 +1,7 @@
 //! Punishes double signing once per validator and records the evidence.
 
 use nibiru_std::cw::{DepsMut, Env, Int128, Response};
+use nibiru_std::xcontract::HostQuery;
 use prost::Message;
 use sha2::{Digest, Sha256};
 
@@ -8,7 +9,7 @@ use crate::contract::{bech32_address, cons_address};
 use crate::error::ContractError;
 use crate::liveness::{load_info, slash};
 use crate::msg::{Equivocation, EvidenceMaxAge};
-use crate::staking::{self, HostQuery};
+use crate::staking;
 use crate::state::{Pending, Slashed, Work, EVIDENCE, INFO, PARAMS};
 
 /// December 31, 9999, 23:59:59 UTC. A tombstoned validator never returns.
