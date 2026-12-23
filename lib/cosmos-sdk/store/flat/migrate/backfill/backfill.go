@@ -2,7 +2,7 @@
 // versions of an IAVL application.db.
 //
 // Run compares the committed trees of heights H-1 and H and records the prior
-// state of each changed key at height H. It lowers the oldest covered height
+// state of each changed key at height H, and the commit info of H-1. It lowers the oldest covered height
 // in the same synced batch as the last records that height needs, so a killed
 // run resumes from the last published height. Records written ahead of that
 // batch are at or below the oldest covered height, where no reader looks, and
@@ -29,9 +29,6 @@ const (
 	spanHeights = 64
 	// maxBatchBytes bounds memory when an upgrade rewrites a whole store.
 	maxBatchBytes = 4 << 20
-
-	metaOldest = "backfill/oldest"
-	metaCutoff = "prune/cutoff"
 )
 
 // ErrSourcePruned means the source no longer has the next older height.
@@ -42,7 +39,7 @@ type Config struct {
 	// Source is the IAVL application.db. It is only read, and may be pruned
 	// while the run is in progress.
 	Source Source
-	// Dest is the flat database. Its live state must cover SetOldest's height.
+	// Dest is the flat database. Its live import must have set OldestKey.
 	Dest *pebble.DB
 	// Workers is how many spans of heights are converted at once. Each has at
 	// most one source read outstanding. Values below 1 mean 1.
@@ -62,21 +59,29 @@ type Progress struct {
 	Lookups int64 // source reads, including those of unpublished heights
 }
 
-// SetOldest records the height at which backfill starts. The live import calls
-// it once, when the live records at that height are verified.
-func SetOldest(batch *pebble.Batch, height int64) error {
-	return batch.Set(
-		flat.MetaKey(metaOldest), binary.BigEndian.AppendUint64(nil, uint64(height)), nil)
-}
+// OldestKey holds the oldest height backfill has covered, as a big-endian
+// uint64. Whatever creates the flat database sets it once, to the height of the
+// verified live records. After that only Run writes it, and only lowers it.
+func OldestKey() []byte { return flat.MetaKey("backfill/oldest") }
 
 // Oldest returns the oldest height backfill has covered. History is readable
 // from the larger of this height and the prune cutoff.
 func Oldest(r pebble.Reader) (height int64, found bool, err error) {
-	return metaHeight(r, metaOldest)
+	return metaHeight(r, OldestKey())
 }
 
-func metaHeight(r pebble.Reader, name string) (height int64, found bool, err error) {
-	bz, closer, err := r.Get(flat.MetaKey(name))
+// cutoffKey is written by the pruner, which only raises it.
+func cutoffKey() []byte { return flat.MetaKey("prune/cutoff") }
+
+// commitInfoKey holds a height's CommitInfo. The bytes are copied from the
+// source, so the block time and the IAVL hashes behind that height's app hash
+// stay available.
+func commitInfoKey(height int64) []byte {
+	return binary.BigEndian.AppendUint64(flat.MetaKey("commit/"), uint64(height))
+}
+
+func metaHeight(r pebble.Reader, key []byte) (height int64, found bool, err error) {
+	bz, closer, err := r.Get(key)
 	if errors.Is(err, pebble.ErrNotFound) {
 		return 0, false, nil
 	}
@@ -85,7 +90,7 @@ func metaHeight(r pebble.Reader, name string) (height int64, found bool, err err
 	}
 	defer closer.Close()
 	if len(bz) != 8 || binary.BigEndian.Uint64(bz) > math.MaxInt64 {
-		return 0, false, fmt.Errorf("%w: %s", flat.ErrCorrupt, name)
+		return 0, false, fmt.Errorf("%w: %q", flat.ErrCorrupt, key)
 	}
 	return int64(binary.BigEndian.Uint64(bz)), true, nil
 }
@@ -133,7 +138,7 @@ func Run(ctx context.Context, cfg Config) error {
 	next := oldest
 	var records int64
 	for {
-		cutoff, _, err := metaHeight(cfg.Dest, metaCutoff)
+		cutoff, _, err := metaHeight(cfg.Dest, cutoffKey())
 		if err != nil {
 			return err
 		}
@@ -174,7 +179,8 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 func publish(s *span) error {
-	if err := SetOldest(s.batch, s.reached); err != nil {
+	oldest := binary.BigEndian.AppendUint64(nil, uint64(s.reached))
+	if err := s.batch.Set(OldestKey(), oldest, nil); err != nil {
 		return err
 	}
 	// Syncing this batch also syncs the records written ahead of it.
@@ -184,18 +190,21 @@ func publish(s *span) error {
 func (r *runner) convert(ctx context.Context, s *span) error {
 	s.reached = s.from
 	s.batch = r.Dest.NewBatch()
-	newer, err := r.iavl.roots(ctx, s.from)
+	newer, err := r.iavl.commit(ctx, s.from)
 	if err != nil {
 		return err
 	}
 	for h := s.from; h > s.to; h-- {
-		older, err := r.iavl.roots(ctx, h-1)
+		older, err := r.iavl.commit(ctx, h-1)
 		if err != nil {
 			return err
 		}
 		// A separate batch keeps a failed height out of the span's batch.
 		batch := r.Dest.NewBatch()
-		records, err := r.transition(ctx, batch, h, older, newer)
+		records, err := r.transition(ctx, batch, h, older.roots, newer.roots)
+		if err == nil {
+			err = batch.Set(commitInfoKey(h-1), older.raw, nil)
+		}
 		if err != nil {
 			return errors.Join(err, batch.Close())
 		}

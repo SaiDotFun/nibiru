@@ -146,6 +146,14 @@ func (c *chain) requireHistory(dst *pebble.DB, tip int64) int64 {
 	if !maps.Equal(want, got) { // require.Equal would print megabytes.
 		c.t.Fatalf("history above %d differs: want %d records, got %d", oldest, len(want), len(got))
 	}
+	for h := oldest; h < tip; h++ {
+		want, err := c.db.Get([]byte(fmt.Sprintf("s/%d", h)))
+		require.NoError(c.t, err)
+		got, closer, err := dst.Get(commitInfoKey(h))
+		require.NoError(c.t, err)
+		require.Equal(c.t, want, got)
+		require.NoError(c.t, closer.Close())
+	}
 	return oldest
 }
 
@@ -155,15 +163,15 @@ func openDest(t *testing.T, fs vfs.FS) *pebble.DB {
 	return db
 }
 
-func setMeta(t *testing.T, db *pebble.DB, name string, height int64) {
+func setMeta(t *testing.T, db *pebble.DB, key []byte, height int64) {
 	value := binary.BigEndian.AppendUint64(nil, uint64(height))
-	require.NoError(t, db.Set(flat.MetaKey(name), value, pebble.Sync))
+	require.NoError(t, db.Set(key, value, pebble.Sync))
 }
 
 func newDest(t *testing.T, tip int64) *pebble.DB {
 	db := openDest(t, vfs.NewMem())
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	setMeta(t, db, metaOldest, tip)
+	setMeta(t, db, OldestKey(), tip)
 	return db
 }
 
@@ -220,6 +228,44 @@ func TestRunMatchesCommittedStates(t *testing.T) {
 	}
 }
 
+// One height removes bank and adds gov, which the next height removes again.
+func TestStoreAddedAndRemovedBetweenHeights(t *testing.T) {
+	c := newChain(t, 9)
+	c.randomBlocks(5, "bank", "wasm")
+	c.block(func(st state) { c.set(st, "bank", "kept", "1") })
+
+	c.open(&types.StoreUpgrades{Added: []string{"gov"}, Deleted: []string{"bank"}},
+		"bank", "gov", "idle", "wasm")
+	c.block(func(st state) {
+		maps.DeleteFunc(st, func(id, _ string) bool { return id[:5] == "bank/" })
+		c.set(st, "gov", "proposal", "")
+	})
+	swap := c.tip()
+
+	c.open(&types.StoreUpgrades{Deleted: []string{"gov"}}, "gov", "idle", "wasm")
+	c.block(func(st state) { delete(st, "gov/proposal") })
+	c.open(nil, "idle", "wasm")
+	c.randomBlocks(5, "wasm")
+
+	dst := newDest(t, c.tip())
+	require.NoError(t, Run(context.Background(), Config{Source: c.db, Dest: dst}))
+	require.EqualValues(t, 1, c.requireHistory(dst, c.tip()))
+	for _, want := range []struct {
+		store, key string
+		height     int64
+		old        flat.Value
+	}{
+		{"bank", "kept", swap, flat.Value{Present: true, Bytes: []byte("1")}},
+		{"gov", "proposal", swap, flat.Value{}},
+		{"gov", "proposal", swap + 1, flat.Value{Present: true}},
+	} {
+		got, closer, err := dst.Get(flat.HistoryKey(want.store, []byte(want.key), want.height))
+		require.NoError(t, err)
+		require.Equal(t, flat.EncodeValue(want.old), got)
+		require.NoError(t, closer.Close())
+	}
+}
+
 func TestRunNeedsLiveImport(t *testing.T) {
 	db := openDest(t, vfs.NewMem())
 	defer db.Close()
@@ -236,7 +282,7 @@ func TestRunResumesAfterCrash(t *testing.T) {
 	rng := rand.New(rand.NewSource(2))
 	fs := vfs.NewStrictMem()
 	dst := openDest(t, fs)
-	setMeta(t, dst, metaOldest, c.tip())
+	setMeta(t, dst, OldestKey(), c.tip())
 	require.NoError(t, dst.Flush())
 	dir, err := fs.OpenDir("/")
 	require.NoError(t, err)
@@ -287,13 +333,13 @@ func TestRunStopsAtMovingCutoff(t *testing.T) {
 	c := newChain(t, 3)
 	c.randomBlocks(400, "bank", "wasm")
 	dst := newDest(t, c.tip())
-	setMeta(t, dst, metaCutoff, 10)
+	setMeta(t, dst, cutoffKey(), 10)
 	cutoff := int64(10)
 	require.NoError(t, Run(context.Background(), Config{
 		Source: c.db, Dest: dst, Workers: 2,
 		OnPublish: func(Progress) {
 			cutoff += 60
-			setMeta(t, dst, metaCutoff, cutoff)
+			setMeta(t, dst, cutoffKey(), cutoff)
 		},
 	}))
 	oldest := c.requireHistory(dst, c.tip())

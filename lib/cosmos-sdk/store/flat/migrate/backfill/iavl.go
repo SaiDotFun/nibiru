@@ -74,8 +74,13 @@ func (r *reader) get(ctx context.Context, key []byte) ([]byte, error) {
 	return r.src.Get(key)
 }
 
-// roots returns the root hash of every IAVL store committed at height.
-func (r *reader) roots(ctx context.Context, height int64) (map[string]hash, error) {
+// commit is a height's commit info and the root hash it gives each IAVL store.
+type commit struct {
+	raw   []byte
+	roots map[string]hash
+}
+
+func (r *reader) commit(ctx context.Context, height int64) (*commit, error) {
 	bz, err := r.get(ctx, []byte(fmt.Sprintf("s/%d", height)))
 	if err != nil {
 		return nil, err
@@ -103,7 +108,7 @@ func (r *reader) roots(ctx context.Context, height int64) (map[string]hash, erro
 		}
 		roots[s.Name] = hash(s.CommitId.Hash)
 	}
-	return roots, nil
+	return &commit{raw: bz, roots: roots}, nil
 }
 
 // node loads a node of t and checks it against its hash. Trees whose root is
