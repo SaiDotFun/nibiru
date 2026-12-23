@@ -20,6 +20,7 @@ use nibiru_std::proto::cosmos::bank::v1beta1::{
 };
 use nibiru_std::proto::cosmos::base::query::v1beta1::PageResponse;
 use nibiru_std::proto::cosmos::base::v1beta1::Coin as ProtoCoin;
+use prost::encoding::encode_varint;
 use prost::Message;
 use ruint::aliases::U256;
 
@@ -122,7 +123,8 @@ impl BankModule {
     ) -> Result<Vec<u8>> {
         match path {
             "/cosmos.bank.v1beta1.Query/Balance" => {
-                let QueryBalanceRequest { address, denom } = request(data)?;
+                let QueryBalanceRequest { address, denom } =
+                    request(data, 2, 0)?;
                 validate_denom(&denom).map_err(sdk::invalid_request)?;
                 let amount = NativeBank.balance(
                     store,
@@ -142,7 +144,7 @@ impl BankModule {
                 let wire::BalancesRequest {
                     address,
                     pagination,
-                } = request(data)?;
+                } = request(data, 2, 2)?;
                 let address = query_address(&address)?;
                 let prefix =
                     key(STORE, &[BALANCES, &[address.len() as u8], &address]);
@@ -155,7 +157,7 @@ impl BankModule {
                 Ok(response.encode_to_vec())
             }
             "/cosmos.bank.v1beta1.Query/TotalSupply" => {
-                let wire::SupplyRequest { pagination } = request(data)?;
+                let wire::SupplyRequest { pagination } = request(data, 1, 1)?;
                 let (mut supply, pagination) =
                     coin_page(store, &key(STORE, &[SUPPLY]), pagination)
                         .map_err(|e| match e {
@@ -171,7 +173,7 @@ impl BankModule {
                 Ok(response.encode_to_vec())
             }
             "/cosmos.bank.v1beta1.Query/SupplyOf" => {
-                let QuerySupplyOfRequest { denom } = request(data)?;
+                let QuerySupplyOfRequest { denom } = request(data, 1, 0)?;
                 validate_denom(&denom).map_err(sdk::invalid_request)?;
                 let amount = NativeBank.supply(store, &denom)?.to_string();
                 let amount = Some(ProtoCoin { denom, amount });
@@ -223,7 +225,7 @@ impl AuthModule {
         if path != "/cosmos.auth.v1beta1.Query/Account" {
             return Err(unknown_query(path));
         }
-        let QueryAccountRequest { address } = request(data)?;
+        let QueryAccountRequest { address } = request(data, 1, 0)?;
         let account = Accounts::get(store, &query_address(&address)?)?
             .ok_or_else(|| {
                 sdk::key_not_found(format!("account {address} not found"))
@@ -577,8 +579,71 @@ fn unknown_query(path: &str) -> Error {
     sdk::unknown_request(format!("unknown query path: {path}"))
 }
 
-fn request<M: Message + Default>(data: &[u8]) -> Result<M> {
-    M::decode(data).map_err(sdk::invalid_request)
+/// Decodes a request that has the fields 1 to `fields`. Field `page` is a
+/// `PageRequest`, or none is if it is 0.
+fn request<M: Message + Default>(
+    data: &[u8],
+    fields: i32,
+    page: i32,
+) -> Result<M> {
+    let data = known_fields(data, fields, page)
+        .ok_or_else(|| sdk::invalid_request("malformed request"))?;
+    M::decode(data.as_slice()).map_err(sdk::invalid_request)
+}
+
+/// Writes the known fields again in the form that prost reads. Go's generated
+/// code accepts more: it drops the bits of a number over 64 bits, and skips
+/// unknown groups whose ends have another number.
+/// shortcut: queries only, replace it with the shared reader in crate tx when
+/// that exists. bft-proto/src/decode.rs has the same rules for consensus.
+fn known_fields(mut data: &[u8], fields: i32, page: i32) -> Option<Vec<u8>> {
+    let mut out = vec![];
+    let mut depth = 0;
+    while !data.is_empty() {
+        let tag = go_varint(&mut data)?;
+        let (field, wire_type) = ((tag >> 3) as i32, tag & 7);
+        if depth == 0 && field <= 0 {
+            return None;
+        }
+        let known = depth == 0 && field <= fields;
+        let mut value = vec![];
+        match wire_type {
+            0 => encode_varint(go_varint(&mut data)?, &mut value),
+            2 => {
+                let len = usize::try_from(go_varint(&mut data)?).ok()?;
+                let mut bytes = data.split_off(..len)?.to_vec();
+                if known && field == page {
+                    bytes = known_fields(&bytes, 5, 0)?;
+                }
+                encode_varint(bytes.len() as u64, &mut value);
+                value.extend(bytes);
+            }
+            1 | 5 => {
+                let len = if wire_type == 1 { 8 } else { 4 };
+                value = data.split_off(..len)?.to_vec();
+            }
+            3 if !known => depth += 1,
+            4 if depth > 0 => depth -= 1,
+            _ => return None,
+        }
+        if known {
+            encode_varint((field as u64) << 3 | wire_type, &mut out);
+            out.extend(value);
+        }
+    }
+    (depth == 0).then_some(out)
+}
+
+fn go_varint(data: &mut &[u8]) -> Option<u64> {
+    let mut number = 0;
+    for shift in (0..64).step_by(7) {
+        let byte = *data.split_off_first()?;
+        number |= u64::from(byte & 0x7F) << shift;
+        if byte < 0x80 {
+            return Some(number);
+        }
+    }
+    None
 }
 
 fn query_address(text: &str) -> Result<Vec<u8>> {
