@@ -44,6 +44,7 @@ import (
 type Vector struct {
 	Name    string `json:"name"`
 	Tx      string `json:"tx"`
+	Types   string `json:"types,omitempty"`  // message types, for real transactions
 	Decode  string `json:"decode,omitempty"` // set only on failure
 	Basic   string `json:"basic,omitempty"`
 	Signers string `json:"signers,omitempty"`
@@ -69,6 +70,7 @@ type gen struct {
 	cfg    nibiruapp.EncodingConfig
 	schema *Schema
 	text   bool // keep sign bytes instead of their hash
+	chain  int64
 }
 
 // attempt runs fn and turns an error or panic into its ABCI code.
@@ -571,29 +573,64 @@ func (g *gen) handmade() []Vector {
 	return out
 }
 
+func (g *gen) ethVector(name string, bz []byte, negative bool) EthVector {
+	v := EthVector{Name: name, Msg: hex.EncodeToString(bz)}
+	decoded := &evm.MsgEthereumTx{}
+	must(g.cfg.Codec.Unmarshal(bz, decoded))
+	check := func(kind evm.TxGasKind) string {
+		return attempt(func() (string, error) {
+			_, _, err := decoded.Validate(kind)
+			return "ok", err
+		})
+	}
+	v.Default, v.ZeroGas = check(evm.TxGasKind_Default), check(evm.TxGasKind_ZeroGas)
+	if !negative {
+		tx := decoded.AsTransaction()
+		v.Hash = tx.Hash().Hex()
+		v.Sender = "sdk/24"
+		signer := gethcore.MakeSigner(evm.EthereumConfig(big.NewInt(g.chain)), big.NewInt(1), 1)
+		if from, err := signer.Sender(tx); err == nil {
+			v.Sender = strings.ToLower(from.Hex())
+		}
+	}
+	return v
+}
+
+// RawTx is one transaction from a block, as mainnet.py writes it.
+type RawTx struct {
+	Height int64  `json:"height"`
+	Index  int    `json:"index"`
+	Tx     []byte `json:"tx"`
+}
+
+// realVectors records what Go does with transactions from a chain.
+func (g *gen) realVectors(txs []RawTx) (out []Vector, ethereum []EthVector) {
+	for _, raw := range txs {
+		name := fmt.Sprintf("%d/%d", raw.Height, raw.Index)
+		v := g.run(name, raw.Tx)
+		tx, err := g.cfg.TxConfig.TxDecoder()(raw.Tx)
+		if err != nil {
+			v.Types = err.Error()
+			out = append(out, v)
+			continue
+		}
+		types := []string{}
+		for _, msg := range tx.GetMsgs() {
+			types = append(types, sdk.MsgTypeURL(msg))
+			if msg, ok := msg.(*evm.MsgEthereumTx); ok {
+				ethereum = append(ethereum, g.ethVector(name, marshal(msg), false))
+			}
+		}
+		v.Types = strings.Join(types, " ")
+		out = append(out, v)
+	}
+	return out, ethereum
+}
+
 func (g *gen) ethVectors(n int) []EthVector {
 	out := []EthVector{}
 	add := func(name string, bz []byte, negative bool) {
-		v := EthVector{Name: name, Msg: hex.EncodeToString(bz)}
-		decoded := &evm.MsgEthereumTx{}
-		must(g.cfg.Codec.Unmarshal(bz, decoded))
-		check := func(kind evm.TxGasKind) string {
-			return attempt(func() (string, error) {
-				_, _, err := decoded.Validate(kind)
-				return "ok", err
-			})
-		}
-		v.Default, v.ZeroGas = check(evm.TxGasKind_Default), check(evm.TxGasKind_ZeroGas)
-		if !negative {
-			tx := decoded.AsTransaction()
-			v.Hash = tx.Hash().Hex()
-			v.Sender = "sdk/24"
-			signer := gethcore.MakeSigner(evm.EthereumConfig(big.NewInt(6930)), big.NewInt(1), 1)
-			if from, err := signer.Sender(tx); err == nil {
-				v.Sender = strings.ToLower(from.Hex())
-			}
-		}
-		out = append(out, v)
+		out = append(out, g.ethVector(name, bz, negative))
 	}
 	capped := func(caps ...[]byte) []byte {
 		value := join(sized(1, []byte("6930")), join(caps...), field(5, 0, 100))
