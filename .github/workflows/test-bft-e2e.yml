@@ -34,7 +34,7 @@ permissions:
 env:
   E2E_IMAGE: cometbft/e2e-node:local-version
   E2E_DIR: bft/test/e2e
-  # Same cache for both jobs, so the nightly run reuses PR layers.
+  # The nightly run on main saves these layers. Pull requests only read them.
   E2E_CACHE_SCOPE: bft-e2e-image
 
 jobs:
@@ -102,8 +102,6 @@ jobs:
           build-args: |
             GIT_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=${{ env.E2E_CACHE_SCOPE }}
-          # mode=max also caches the build stage (RocksDB, Go modules).
-          cache-to: type=gha,mode=max,scope=${{ env.E2E_CACHE_SCOPE }}
 
       # A step timeout, so the log steps below still run if the testnet
       # hangs.
@@ -167,7 +165,8 @@ jobs:
           build-args: |
             GIT_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=${{ env.E2E_CACHE_SCOPE }}
-          cache-to: type=gha,mode=max,scope=${{ env.E2E_CACHE_SCOPE }}
+          # mode=max also caches the build stage (RocksDB, Go modules).
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', env.E2E_CACHE_SCOPE) || '' }}
 
       # long.toml starts most nodes on the upstream image
       # cometbft/e2e-node:v0.37.18 and upgrades them to local-version, which
