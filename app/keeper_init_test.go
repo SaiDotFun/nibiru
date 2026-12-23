@@ -42,16 +42,15 @@ func TestExplicitGovernanceWiring(t *testing.T) {
 	require.Equal(t, uint64(gov.ConsensusVersion), nibiru.UpgradeKeeper.GetModuleVersionMap(ctx)[govtypes.ModuleName])
 
 	// Native and legacy message services must be registered against the same
-	// explicit keeper, and the app's three legacy proposal routes must survive.
-	// The IBC client route went with IBC.
+	// explicit keeper, and the app's two legacy proposal routes must survive.
+	// The IBC client and params change routes went with their modules.
 	require.NotNil(t, nibiru.MsgServiceRouter().Handler(&v1.MsgSubmitProposal{}))
 	require.NotNil(t, nibiru.MsgServiceRouter().Handler(&v1beta1.MsgSubmitProposal{}))
-	for _, route := range []string{
-		govtypes.RouterKey, paramproposal.RouterKey, upgradetypes.RouterKey,
-	} {
+	for _, route := range []string{govtypes.RouterKey, upgradetypes.RouterKey} {
 		require.True(t, keeper.LegacyRouter().HasRoute(route), route)
 	}
 	require.False(t, keeper.LegacyRouter().HasRoute("ibc"))
+	require.False(t, keeper.LegacyRouter().HasRoute(paramproposal.RouterKey))
 
 	params := keeper.GetParams(ctx)
 	updated := params
