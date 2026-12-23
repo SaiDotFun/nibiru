@@ -297,7 +297,7 @@ async fn json_rpc_follows_the_rules_of_the_node() {
     let two = format!("[{health},{health}]");
     assert_eq!(post(port, &two).await.1.as_array().unwrap().len(), 2);
 
-    let many = format!("[{}]", vec![health; 11].join(","));
+    let many = format!("[{}]", [health; 11].join(","));
     let (status, body) = post(port, &many).await;
     assert_eq!(
         (status, &body["error"]["code"]),

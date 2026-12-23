@@ -595,7 +595,7 @@ async fn finished_replies_share_a_limit() {
         ..FAST
     };
     let (_dir, free) = serve(&small, limits, &node, Some(4)).await;
-    let calls = vec![call; 6].join(",");
+    let calls = [call; 6].join(",");
     let (_, body) = post(free, &format!("[{calls}]")).await;
     let sent = body
         .as_array()
