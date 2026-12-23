@@ -53,7 +53,7 @@ pub(crate) fn refresh_consensus(
     state: &mut dyn KvWrite,
     block: &Block,
 ) -> Result<Vec<Event>> {
-    let Some(contract) = find_contract(&*state)? else {
+    let Some(contract) = find_contract(&*state, "xconsensus")? else {
         return Ok(vec![]);
     };
     let run = &mut State {
@@ -91,9 +91,13 @@ fn report(error: &str) {
     eprintln!("x-consensus refresh failed, the parameters stay: {error}");
 }
 
-/// The only contract that the module's own address created.
-fn find_contract(state: &dyn KvRead) -> Result<Option<Vec<u8>>> {
-    let creator = module_address("xconsensus");
+/// The first contract that the module account `creator` created. x-consensus
+/// and x-upgrade are found this way.
+pub(crate) fn find_contract(
+    state: &dyn KvRead,
+    creator: &str,
+) -> Result<Option<Vec<u8>>> {
+    let creator = module_address(creator);
     let start =
         store_key("wasm", &[&[9, creator.len() as u8], &creator[..]].concat());
     // After the creator come the position in the chain, of 16 bytes, and the
@@ -188,7 +192,7 @@ mod tests {
             consensus_params(&*state).unwrap().unwrap()
         };
         let before = consensus_params(&state).unwrap().unwrap();
-        assert!(find_contract(&state).unwrap().is_some());
+        assert!(find_contract(&state, "xconsensus").unwrap().is_some());
         assert_eq!(run(&mut state), before, "Go already copied them");
 
         let mut other = before.clone();

@@ -27,7 +27,7 @@ use crate::consensus::refresh_consensus;
 use crate::gov::{end_gov, GOV};
 use crate::hooks::{begin_hooks, end_hooks};
 use crate::mint::{begin_epochs, begin_mint, module_account, EPOCHS, MINT};
-use crate::modules::{all_balances, coins_json, Modules};
+use crate::modules::{all_balances, coins_json, upgrade_contract_key, Modules};
 use crate::sudo::hooks_contract;
 use crate::tx::go_json;
 use crate::{Error, Result};
@@ -254,7 +254,7 @@ fn upgrade(
     }
     let mut events = vec![];
     // The marker that Go calls `contractAddressKey`.
-    let contract = state.get(&store_key("upgrade", &[4]))?;
+    let contract = state.get(&upgrade_contract_key())?;
     let (name, height) = if let Some(contract) = contract {
         events = select_upgrade_height(modules, state, block.ctx, &contract)?;
         let query = r#"{"current_plan":{}}"#;
@@ -690,7 +690,7 @@ pub(crate) mod tests {
             assert!(error.contains("UPGRADE \"v3\" NEEDED"), "{error}");
         }
         // The contract is there, but its code is not.
-        assert!(run(Some((store_key("upgrade", &[4]), vec![1; 32]))).is_err());
+        assert!(run(Some((upgrade_contract_key(), vec![1; 32]))).is_err());
     }
 
     /// The x-upgrade contract as a Go node instantiated it, with an upgrade
@@ -713,8 +713,7 @@ pub(crate) mod tests {
             for (key, value) in recorded_state() {
                 state.set(&key, &value).unwrap();
             }
-            let contract =
-                state.get(&store_key("upgrade", &[4])).unwrap().unwrap();
+            let contract = state.get(&upgrade_contract_key()).unwrap().unwrap();
             let mut new = Self {
                 _dir: dir,
                 modules,
