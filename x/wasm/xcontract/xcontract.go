@@ -77,9 +77,22 @@ type Contract[S State] struct {
 	// Snapshot reads the legacy Go state that goes into the instantiate
 	// message. Nil means the message carries no state.
 	Snapshot func(sdk.Context) (S, error)
+	// Instantiate adds fields to the instantiate message when the contract
+	// is created, for contracts that take their state as top-level fields
+	// rather than one "state" object. Nil adds nothing.
+	Instantiate func(sdk.Context) (map[string]any, error)
 	// Records streams the legacy Go state as contract storage records. It
 	// must emit the same records each time it runs on the same state, and
 	// it runs before the legacy keys are deleted. Nil means no records.
+	//
+	// Records bypass the contract's instantiate and execute code, so the
+	// stream must hold every key the contract reads: secondary index entries
+	// (cw-storage-plus IndexedMap) and stored totals included. All records
+	// stay in one in-memory cache until the block commits.
+	//
+	// On restore (Init with create false) the stream runs over whatever
+	// legacy state the module's InitGenesis wrote. A module whose genesis
+	// writes no legacy state gets no record check there.
 	Records func(sdk.Context, Emit) error
 }
 
@@ -199,6 +212,15 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 			return nil, fmt.Errorf("store %s code: %w", c.Label, err)
 		}
 		fields := map[string]any{}
+		if c.Instantiate != nil {
+			extra, err := c.Instantiate(cache)
+			if err != nil {
+				return nil, err
+			}
+			for key, value := range extra {
+				fields[key] = value
+			}
+		}
 		if c.Snapshot != nil {
 			fields[StateKey] = snapshot
 		}
@@ -285,7 +307,7 @@ func (c Contract[S]) checkSnapshot(ctx sdk.Context, addr sdk.AccAddress, snapsho
 	if c.Snapshot == nil {
 		return nil
 	}
-	actual, err := c.StateAt(ctx, addr)
+	actual, err := StateAt[S](ctx, c.Wasm, c.Role, addr)
 	if err != nil {
 		return fmt.Errorf("read back %s contract state: %w", c.Label, err)
 	}
@@ -303,11 +325,12 @@ func (c Contract[S]) checkSnapshot(ctx sdk.Context, addr sdk.AccAddress, snapsho
 	return nil
 }
 
-// StateAt decodes the state stored by the instance at addr.
-func (c Contract[S]) StateAt(ctx sdk.Context, addr sdk.AccAddress) (S, error) {
+// StateAt decodes the state stored by the instance at addr for role. It is
+// a function, not a method, so hot read paths need no Contract or code bytes.
+func StateAt[S any](ctx sdk.Context, wasm *wasmkeeper.Keeper, role string, addr sdk.AccAddress) (S, error) {
 	var state S
-	if err := json.Unmarshal(c.Wasm.QueryRaw(ctx, addr, []byte(StateKey)), &state); err != nil {
-		return state, fmt.Errorf("decode %s state: %w", c.Role, err)
+	if err := json.Unmarshal(wasm.QueryRaw(ctx, addr, []byte(StateKey)), &state); err != nil {
+		return state, fmt.Errorf("decode %s state: %w", role, err)
 	}
 	return state, nil
 }
