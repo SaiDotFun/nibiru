@@ -31,6 +31,7 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
@@ -206,6 +207,16 @@ func (sb *stakingBench) applyEffect(ctx sdk.Context, effect map[string]json.RawM
 		return fmt.Errorf("unknown staking effect %s", kind)
 	}
 	return nil
+}
+
+// requireCranelift logs the libwasmvm in use and stops unless it is
+// Cranelift, the compiler mainnet moves to.
+func requireCranelift(tb testing.TB) {
+	tb.Helper()
+	info, err := wasmvm.LibwasmvmBuildInfo()
+	require.NoError(tb, err)
+	tb.Logf("libwasmvm %s compiler=%s %s", info.Version, info.Compiler, info.CompilerVersion)
+	require.Equal(tb, "cranelift", info.Compiler, "time only Cranelift")
 }
 
 func benchWasmEnv(tb testing.TB, name string) []byte {
@@ -590,6 +601,7 @@ func TestStakingBench(t *testing.T) {
 // BenchmarkStakingBlock times one block's staking-family work through the Go
 // modules and the contracts with pinned code and warm caches.
 func BenchmarkStakingBlock(bm *testing.B) {
+	requireCranelift(bm)
 	sb := newStakingBench(bm, stakingSetup{})
 	for _, w := range stakingBlockWork() {
 		for _, side := range w.sides() {

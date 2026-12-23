@@ -21,7 +21,6 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -287,10 +286,7 @@ func (sb *stakingBench) branchCost(tb testing.TB, op, check blockOp) scenarioCos
 // the measured block and its gas, crossings, store access and staking
 // effects.
 func TestStakingScenarios(t *testing.T) {
-	info, err := wasmvm.LibwasmvmBuildInfo()
-	require.NoError(t, err)
-	t.Logf("libwasmvm %s compiler=%s %s", info.Version, info.Compiler, info.CompilerVersion)
-	require.Equal(t, "cranelift", info.Compiler, "time only Cranelift")
+	requireCranelift(t)
 	for _, sc := range stakingScenarios() {
 		t.Run(sc.name, func(t *testing.T) {
 			sb := newStakingBench(t, sc.setup)
