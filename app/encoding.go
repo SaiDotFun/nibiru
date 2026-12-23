@@ -6,6 +6,10 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
+	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
+	paramproposal "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types/proposal"
+
+	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
 
 // EncodingConfig specifies the concrete encoding types to use for a given app.
@@ -35,6 +39,18 @@ func MakeEncodingConfig() EncodingConfig {
 	std.RegisterInterfaces(encodingConfig.InterfaceRegistry)
 	ModuleBasics.RegisterLegacyAminoCodec(encodingConfig.Amino)
 	ModuleBasics.RegisterInterfaces(encodingConfig.InterfaceRegistry)
-	RegisterRetiredTypes(encodingConfig.InterfaceRegistry, encodingConfig.Amino)
+	RegisterRetiredTypes(encodingConfig.Amino, encodingConfig.InterfaceRegistry)
 	return encodingConfig
+}
+
+// RegisterRetiredTypes registers the messages of removed modules (crisis,
+// oracle) and params change proposals, so transactions in old blocks and
+// stored governance proposals still decode. No handler runs them.
+func RegisterRetiredTypes(amino *codec.LegacyAmino, registry types.InterfaceRegistry) {
+	crisistypes.RegisterLegacyAminoCodec(amino)
+	crisistypes.RegisterInterfaces(registry)
+	oracletypes.RegisterLegacyAminoCodec(amino)
+	oracletypes.RegisterInterfaces(registry)
+	paramproposal.RegisterLegacyAminoCodec(amino)
+	paramproposal.RegisterInterfaces(registry)
 }
