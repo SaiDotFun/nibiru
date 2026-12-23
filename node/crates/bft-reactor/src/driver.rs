@@ -26,9 +26,11 @@ pub const PEER_QUEUE: usize = 1000;
 /// Requests from this node. The senders are few and each waits for room.
 pub const CONTROL_QUEUE: usize = 16;
 
-/// Hears each event on the consensus thread, with the state after the step
-/// that caused it, inside the runtime of [`Driver::run`]. Must not block. Log
-/// replay is silent.
+/// Hears each event on the consensus thread, inside the runtime of
+/// [`Driver::run`]. Must not block or panic. Log replay is silent.
+///
+/// One input can cause several events. All of them come with the state after the
+/// last one, so the height, round and step of an event are in the event.
 pub type Listener = Box<dyn FnMut(&RoundState, &Event) + Send>;
 
 /// The parts of a node that consensus uses.
