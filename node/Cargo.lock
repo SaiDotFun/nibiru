@@ -1545,6 +1545,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nibiru-bft-blocksync"
+version = "0.1.0"
+dependencies = [
+ "ed25519-consensus",
+ "hex",
+ "nibiru-bft",
+ "nibiru-bft-crypto",
+ "nibiru-bft-p2p",
+ "nibiru-bft-state",
+ "nibiru-bft-types",
+ "nibiru-node-abci",
+ "nibiru-node-types",
+ "prost",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "nibiru-bft-consensus"
 version = "0.1.0"
 dependencies = [
