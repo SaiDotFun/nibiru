@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -86,7 +87,7 @@ func (m *machine) start(until int64, committed func(int64)) error {
 		err := m.finish()
 		if errors.Is(err, flatswitch.ErrNotReady) {
 			if err = m.discardCopy(); err == nil {
-				err = m.importOnce(context.Background(), switchAt-1)
+				err = m.importOnce(context.Background(), switchAt-1, nil)
 			}
 			if err == nil {
 				err = m.finish()
@@ -127,7 +128,11 @@ func (m *machine) followIAVL(until int64, committed func(int64)) error {
 	}
 	defer node.Close()
 	last := node.MS.LastCommitID()
-	err = m.journal.Recover(last, multi.NewStore(m.copy.DB(), nil).LastCommitID().Version)
+	importedAt, err := m.importedAt()
+	if err != nil {
+		return err
+	}
+	err = m.journal.Recover(last, importedAt, multi.NewStore(m.copy.DB(), nil).LastCommitID().Version)
 	if errors.Is(err, journal.ErrGap) {
 		err = m.discardCopy()
 	}
@@ -138,9 +143,13 @@ func (m *machine) followIAVL(until int64, committed func(int64)) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	var follower errgroup.Group
 	imported := make(chan struct{})
+	// Each subtree that the import finishes waits for one more block, so that the
+	// two overlap however small the state is.
+	blocks := make(chan struct{}, switchAt)
+	release := sync.OnceFunc(func() { close(blocks) })
 	follow := func(height int64) {
 		follower.Go(func() error {
-			err := m.importOnce(ctx, height)
+			err := m.importOnce(ctx, height, func(live.Progress) { <-blocks })
 			close(imported)
 			if err != nil {
 				return err
@@ -152,9 +161,11 @@ func (m *machine) followIAVL(until int64, committed func(int64)) error {
 		follow(last.Version)
 	}
 	err = func() error {
+		defer release()
 		for h := node.Next(); h < switchAt && h <= until; h++ {
 			// Leave the last blocks to a copy that has finished its import.
 			if h == switchAt-2 {
+				release()
 				<-imported
 			}
 			parent := node.MS.LastCommitID()
@@ -171,6 +182,9 @@ func (m *machine) followIAVL(until int64, committed func(int64)) error {
 				case <-imported:
 				default:
 					*m.overlap++
+				}
+				if h < switchAt-2 {
+					blocks <- struct{}{}
 				}
 			}
 		}
@@ -218,7 +232,7 @@ func (m *machine) entry(height int64, parentHash []byte) journal.Entry {
 
 // importOnce imports and adopts IAVL's state unless the copy already has a
 // commit. An interrupted import continues at the height it started with.
-func (m *machine) importOnce(ctx context.Context, height int64) error {
+func (m *machine) importOnce(ctx context.Context, height int64, progress func(live.Progress)) error {
 	if multi.NewStore(m.copy.DB(), nil).LastCommitID().Version != 0 {
 		return nil
 	}
@@ -233,7 +247,7 @@ func (m *machine) importOnce(ctx context.Context, height int64) error {
 		}
 		height = info.Version
 	}
-	if _, err := live.Import(ctx, m.iavl, m.copy, live.Options{Height: height}); err != nil {
+	if _, err := live.Import(ctx, m.iavl, m.copy, live.Options{Height: height, Progress: progress}); err != nil {
 		return err
 	}
 	_, err = multi.Adopt(m.copy.DB(), height, time.Unix(height, 0).UTC())
@@ -249,6 +263,16 @@ func (m *machine) discardCopy() error {
 	return m.journal.Reset()
 }
 
+// importedAt returns IAVL's commit that the copy was imported from, or zero
+// while no import has finished.
+func (m *machine) importedAt() (types.CommitID, error) {
+	done, err := live.Completed(m.copy)
+	if err != nil || done == nil {
+		return types.CommitID{}, err
+	}
+	return types.CommitID{Version: done.Height, Hash: done.AppHash}, nil
+}
+
 // withCopy loads the flat copy.
 func (m *machine) withCopy(use func(flatswitch.Copy) error) error {
 	node, err := flatBackend.Open(m.copy, m.model)
@@ -256,16 +280,16 @@ func (m *machine) withCopy(use func(flatswitch.Copy) error) error {
 		return err
 	}
 	defer node.Close()
-	imported, err := live.Completed(m.copy)
+	imported, err := m.importedAt()
 	if err != nil {
 		return err
 	}
-	if imported == nil {
+	if imported.Version == 0 {
 		return fmt.Errorf("%w: no finished import", flatswitch.ErrNotReady)
 	}
 	c := flatswitch.Copy{
 		DB: m.copy.DB(), Store: node.MS.(*multi.Store), Journal: m.journal,
-		Imported: types.CommitID{Version: imported.Height, Hash: imported.AppHash},
+		Imported: imported,
 	}
 	for _, key := range node.keys {
 		c.Keys = append(c.Keys, key)
@@ -332,9 +356,10 @@ func TestSwitchCrash(t *testing.T) {
 				onIAVL, _ := newCrashRun(t, iavlBackend, model)
 				onFlat, _ := newCrashRun(t, flatBackend, model)
 				want := append(append([][]byte{}, onIAVL.hashes[:switchAt-1]...), onFlat.hashes[switchAt-1:]...)
-				sides, reimports, overlap := map[flatswitch.Side]int{}, 0, 0
+				sides, runs, reimports, overlap := map[flatswitch.Side]int{}, 0, 0, 0
 
 				for n, crashed := 1, true; crashed; n++ {
+					runs++
 					rng := rand.New(rand.NewSource(seed<<32 + int64(n)))
 					fs := newFS(t)
 					m := &machine{model: model, want: want, reimports: &reimports, overlap: &overlap}
@@ -379,7 +404,7 @@ func TestSwitchCrash(t *testing.T) {
 					require.NotZero(t, sides[side], "side %d", side)
 				}
 				require.NotZero(t, reimports)
-				require.NotZero(t, overlap)
+				require.GreaterOrEqual(t, overlap, 2*runs)
 			})
 		}
 	}
