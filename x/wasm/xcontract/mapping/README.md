@@ -5,7 +5,7 @@ and tokenfactory at one height. It writes the storage records of the contracts
 that replace them, in the layouts each contract publishes in `src/state.rs`.
 Each mapper walks its store once in key order and passes records to a `Sink`
 as it builds them. m2's activation helper writes them into the contract
-(strategist decision D9). Memory grows with the number of validators, denoms
+(strategist decision D9). Mapper memory grows with the number of validators, denoms
 and proposals, not with the number of accounts. A key that matches no prefix
 below is an error.
 
@@ -86,13 +86,36 @@ Every record is copied unchanged. x-gov imports the raw Go records through
 - For every denom, balances add up to supply.
 - Delegation shares add up to each validator's shares.
 - Last powers add up to the last total power.
-- The bonded pool holds the tokens of bonded validators.
+- The bonded pool holds the tokens of bonded validators, and no other denom.
 - The not-bonded pool holds the tokens of other validators plus unbonding
-  balances.
+  balances, and no other denom.
 - Set slots match each validator's missed counter.
 - Commission never exceeds outstanding rewards.
 - Historical reference counts match the records that hold them.
 - The distribution account holds the truncated outstanding rewards plus the
   community pool.
-- The deposits of each proposal add up to its total deposit.
+- The deposits of each open proposal add up to its total deposit. Go
+  deletes a finished proposal's deposits.
 - The gov account holds exactly the stored deposits.
+
+The pool and account checks span modules, so the per-module `Records`
+functions cannot run them. `Verify(stores, blocked)` runs every mapper and
+these checks without writing; call it before any `Activate`.
+
+## Before an Upgrade
+
+A failed check or an unknown key fails the upgrade, and the chain halts at
+that height. The strict rules include zero balances, wei remainders outside
+(0, 10^12), `send_enabled` still in bank params, historical reference counts
+above 2, unbonding holds, and jailed validators in the power index. Run
+`Verify` over a mainnet export before scheduling the upgrade.
+
+Activation holds every imported record in the cache store until commit and
+reads each one back. `TestBankActivationScale` with `M16_BANK_ACCOUNTS`
+measured x-bank activation on homebox:
+
+- 20,000 accounts: 40,007 records, 0.6 s, +39 MiB heap.
+- 200,000 accounts: 400,007 records, 3.9 s, +380 MiB heap.
+- 1,000,000 accounts: 2,000,007 records, 31 s, +2.4 GiB heap.
+
+Measure at mainnet's account count before scheduling.
