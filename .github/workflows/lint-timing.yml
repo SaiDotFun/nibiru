@@ -1,57 +1,120 @@
-# Temporary: measures where the lint job spends its time. Remove before review.
+# Temporary: measures the lint cache proposal. Remove before review.
 name: "Lint Timing"
 
 on:
   push:
-    branches: ["ud/rome-c9c"]
+    branches: ["ud/rome-c3b"]
 
 permissions:
   contents: read
 
+env:
+  GOLANGCI_LINT_CACHE: ${{ github.workspace }}/../lint-cache
+  # packed DIR...: compressed size, the way actions/cache stores it.
+  # findings NAME: sorted issue list of the last run.
+  HELPERS: |
+    packed() { tar -cf - "$@" 2>/dev/null | zstd -q -T0 --long=30 | wc -c | awk -v n="$*" '{printf "SIZE %d MB %s\n", $1/1e6, n}'; }
+    findings() { jq -r '.Issues[]? | [.FromLinter, .Pos.Filename, .Pos.Line, .Pos.Column, .Text] | @tsv' lint.json | sort >"$RUNNER_TEMP/$1.tsv"; echo "FINDINGS $1: $(wc -l <"$RUNNER_TEMP/$1.tsv") $(sha256sum <"$RUNNER_TEMP/$1.tsv")"; }
+    lint() { local t=$SECONDS name=$1; shift; golangci-lint run -v --fix=false --issues-exit-code=0 --output.text.path=/dev/null --output.json.path=lint.json "$@"; echo "TIME $name $((SECONDS-t))s"; }
+    # The same settings without exclusions, so there is something to compare.
+    raw() { yq "del(.linters.exclusions) | del(.formatters.exclusions) $1" .golangci.yml >raw.golangci.yml; }
+
 jobs:
-  lint-timing:
+  # What go-cache would save, and what a pull request would then wait for.
+  cached:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      GOLANGCI_LINT_CACHE: ${{ github.workspace }}/../lint-cache
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-
       - uses: ./.github/actions/setup-go
-
       - uses: taiki-e/install-action@just
-
-      # The same state that the shared Go cache restores on a pull request.
-      - name: "Warm the Go cache like the go-cache job"
-        run: just warm-go-cache
-
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.13.2
           install-only: true
 
-      # Lint loads packages without the pebbledb tag. This shows what that recompiles.
-      - name: "Compile for lint"
-        run: time go list -export -deps -test ./... >/dev/null
+      - name: "Shared Go cache as it is today"
+        run: |
+          eval "$HELPERS"; t=$SECONDS
+          contrib/scripts/build-nibiru.sh --run --just-build
+          go list -export -deps -test -tags=pebbledb -f '{{.ImportPath}}' $(just _go-test-pkgs) >/dev/null
+          echo "TIME warm today $((SECONDS-t))s"
+          packed "$(go env GOCACHE)"; packed "$(go env GOMODCACHE)"
+          sleep 1; touch "$RUNNER_TEMP/today"
 
-      - name: "Lint without a lint cache"
-        run: golangci-lint run -v --fix=false
+      - name: "Add the packages only lint loads"
+        run: |
+          eval "$HELPERS"; t=$SECONDS
+          go list -export -deps -test -tags=pebbledb -f '{{.ImportPath}}' ./... >/dev/null
+          echo "TIME compile extra packages $((SECONDS-t))s"
+          packed "$(go env GOCACHE)"; packed "$(go env GOMODCACHE)"
+          echo "extra files only:"
+          find "$(go env GOCACHE)" "$(go env GOMODCACHE)" -type f -newer "$RUNNER_TEMP/today" >"$RUNNER_TEMP/extra"
+          packed -T "$RUNNER_TEMP/extra"
 
-      - name: "Lint again, nothing changed"
-        run: golangci-lint run -v --fix=false
+      - name: "Lint without a lint cache, as go-cache would"
+        run: |
+          eval "$HELPERS"; lint "tag, no lint cache"; findings tag
+          packed "$GOLANGCI_LINT_CACHE"
+
+      # A pull request checks out the same content with new file times.
+      - name: "Lint a fresh checkout with that cache"
+        run: |
+          eval "$HELPERS"; git ls-files -z '*.go' | xargs -0 touch
+          lint "tag, unchanged"; findings tag-cached
 
       - name: "Lint after a change in evm/evmstate"
         run: |
-          echo "// timing" >>evm/evmstate/msg_server.go
-          golangci-lint run -v --fix=false
+          eval "$HELPERS"; cp -a "$GOLANGCI_LINT_CACHE" "$RUNNER_TEMP/lint-cache"
+          printf '\nconst LintTimingProbe = 1\n' >>evm/evmstate/msg_server.go
+          lint "tag, evm/evmstate changed"; git checkout -q -- evm
 
       - name: "Lint after a change in lib/cosmos-sdk/types"
         run: |
-          echo "// timing" >>lib/cosmos-sdk/types/coin.go
-          golangci-lint run -v --fix=false
+          eval "$HELPERS"; rm -rf "$GOLANGCI_LINT_CACHE"; cp -a "$RUNNER_TEMP/lint-cache" "$GOLANGCI_LINT_CACHE"
+          printf '\nconst LintTimingProbe = 1\n' >>lib/cosmos-sdk/types/coin.go
+          lint "tag, cosmos-sdk/types changed"; git checkout -q -- lib
+
+      - name: "Findings without exclusions"
+        run: |
+          eval "$HELPERS"; raw ""; lint "tag, raw" -c raw.golangci.yml; findings raw-tag
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: findings-tag
+          path: ${{ runner.temp }}/*.tsv
+
+  # Today's settings: no build tag.
+  untagged:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13.2
+          install-only: true
+
+      - name: "Compile for lint"
+        run: |
+          yq -i 'del(.run)' .golangci.yml; git diff --stat
+          t=$SECONDS; go list -export -deps -test ./... >/dev/null; echo "TIME compile all, no tag $((SECONDS-t))s"
+
+      - name: "Lint without a lint cache"
+        run: |
+          eval "$HELPERS"; lint "no tag, no lint cache"; findings notag
+
+      - name: "Findings without exclusions"
+        run: |
+          eval "$HELPERS"; raw ""; lint "no tag, raw" -c raw.golangci.yml; findings raw-notag
 
       - name: "Lint without a lint cache, less garbage collection"
         run: |
-          git checkout -q -- evm lib
-          golangci-lint cache clean
-          GOGC=300 golangci-lint run -v --fix=false
+          eval "$HELPERS"; golangci-lint cache clean
+          GOGC=300 lint "no tag, no lint cache, GOGC=300"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: findings-notag
+          path: ${{ runner.temp }}/*.tsv
