@@ -37,7 +37,7 @@ func TestMappingOverAppDB(t *testing.T) {
 	s := mapping.Stores{
 		Bank: open("bank"), Staking: open("staking"), Slashing: open("slashing"),
 		Distribution: open("distribution"), Gov: open("gov"), TokenFactory: open("tokenfactory"),
-		EVM: open("evm"),
+		EVM: open("evm"), Evidence: open("evidence"),
 	}
 
 	var r mapping.Report
@@ -61,6 +61,7 @@ func TestMappingOverAppDB(t *testing.T) {
 		return
 	})
 	run("gov", func(out mapping.Sink) (err error) { r.Gov, err = mapping.MapGov(s.Gov, out); return })
+	run("evidence", func(out mapping.Sink) (err error) { r.Evidence, err = mapping.MapEvidence(s.Evidence, out); return })
 	run("tokenfactory", func(out mapping.Sink) (err error) {
 		r.TokenFactory, err = mapping.MapTokenFactory(s.TokenFactory, s.Bank, out)
 		return

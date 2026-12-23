@@ -1,13 +1,13 @@
 # State Mappings From Go Stores to Contracts
 
-This package reads the Go stores of bank, staking, slashing, distribution, gov
-and tokenfactory at one height. It writes the storage records of the contracts
-that replace them, in the layouts each contract publishes in `src/state.rs`.
-Each mapper walks its store once in key order and passes records to a `Sink`
-as it builds them. m2's activation helper writes them into the contract
-(strategist decision D9). Mapper memory grows with the number of validators, denoms
-and proposals, not with the number of accounts. A key that matches no prefix
-below is an error.
+This package reads the Go stores of bank, staking, slashing, distribution,
+gov, tokenfactory and evidence at one height. It writes the storage records
+of the contracts that replace them, in the layouts each contract publishes in
+`src/state.rs`. Each mapper walks its store once in key order and passes
+records to a `Sink` as it builds them. m2's activation helper writes them
+into the contract (strategist decision D9). Mapper memory grows with the
+number of validators, denoms and proposals, not with the number of accounts.
+A key that matches no prefix below is an error.
 
 Actions:
 
@@ -86,6 +86,15 @@ Every record is copied unchanged. x-gov imports the raw Go records through
 - `0x04` admin: move to `admins`, keyed by full denom. An empty admin means
   nobody.
 - `0x05` creator index: check.
+
+## Evidence (into x-slashing, m10)
+
+- `0x00` hash: move to `evidence`, keyed by the same hash, as
+  `{consensus_address (raw), height, time_ns, power}`. x-slashing hashes
+  the record itself (SHA-256 of the protobuf `Equivocation`), so the type
+  must be `Equivocation`, the key must equal its hash, and the bech32
+  consensus address must round-trip. Activate `EvidenceRecords` with
+  `SlashingRecords` into the same contract.
 
 ## Conservation Checks
 
