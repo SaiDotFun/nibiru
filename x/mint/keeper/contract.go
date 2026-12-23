@@ -63,7 +63,7 @@ func (k Keeper) ContractState(ctx sdk.Context) (mint.GenesisState, error) {
 }
 
 func (k Keeper) contractStateAt(ctx sdk.Context, addr sdk.AccAddress) (mint.GenesisState, error) {
-	state, err := k.contract().StateAt(ctx, addr)
+	state, err := k.Contract().StateAt(ctx, addr)
 	return state.genesis(), err
 }
 

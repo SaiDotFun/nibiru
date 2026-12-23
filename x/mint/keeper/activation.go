@@ -9,9 +9,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
-// contract describes the embedded x-mint policy. The contract takes over the
+// Contract describes the embedded x-mint policy. The contract takes over the
 // period, skipped epochs and parameters, stored at namespaces 0, 1 and 2.
-func (k Keeper) contract() xcontract.Contract[contractState] {
+func (k Keeper) Contract() xcontract.Contract[contractState] {
 	var legacy [][]byte
 	for _, namespace := range []collections.Namespace{0, 1, 2} {
 		legacy = append(legacy, append(namespace.Prefix(), sdk.Uint64ToBigEndian(0)...))
@@ -44,11 +44,11 @@ func (k Keeper) contract() xcontract.Contract[contractState] {
 
 // ActivateContract installs the embedded policy during the enabling upgrade.
 func (k Keeper) ActivateContract(ctx sdk.Context) error {
-	return k.contract().Activate(ctx)
+	return k.Contract().Activate(ctx)
 }
 
 // InitContract restores the mint binding after Wasm genesis, or installs the
 // policy when creating is enabled and the contract does not exist yet.
 func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
-	return k.contract().Init(ctx, create)
+	return k.Contract().Init(ctx, create)
 }
