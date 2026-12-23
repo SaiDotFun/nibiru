@@ -26,11 +26,14 @@ type EVMTxIndexerService struct {
 	evmTxIndexer *indexer.EVMTxIndexer
 	rpcClient    cmtrpcclient.Client
 	cancelFunc   context.CancelFunc
+	// ready is closed once OnStart can no longer fail. OnStart itself does not
+	// return while it indexes blocks.
+	ready chan struct{}
 }
 
 // NewEVMIndexerService returns a new service instance.
 func NewEVMIndexerService(evmTxIndexer *indexer.EVMTxIndexer, rpcClient cmtrpcclient.Client) *EVMTxIndexerService {
-	indexerService := &EVMTxIndexerService{evmTxIndexer: evmTxIndexer, rpcClient: rpcClient}
+	indexerService := &EVMTxIndexerService{evmTxIndexer: evmTxIndexer, rpcClient: rpcClient, ready: make(chan struct{})}
 	indexerService.BaseService = *service.NewBaseService(nil, EVMTxIndexerServiceName, indexerService)
 	return indexerService
 }
@@ -95,6 +98,8 @@ func (service *EVMTxIndexerService) OnStart() error {
 	if lastIndexedHeight == -1 {
 		lastIndexedHeight = atomic.LoadInt64(&chainHeightStorage)
 	}
+
+	close(service.ready)
 
 	// Indexer loop
 	for {
