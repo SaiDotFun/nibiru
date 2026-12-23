@@ -133,7 +133,7 @@ func fillBenchmarkDB(b *testing.B, dir string) {
 	}
 	put := func(s *Summary, store string, key, value []byte) {
 		s.Add(store, key, value)
-		if err := db.Set(flat.LiveKey(store, key), value, nil); err != nil {
+		if err := db.Set(flat.LiveKey(store, key), value, pebble.NoSync); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -165,7 +165,7 @@ func fillBenchmarkDB(b *testing.B, dir string) {
 		put(&evm, "evm", key, seed[:])
 	}
 	for store, s := range map[string]*Summary{"wasm": &wasm, "evm": &evm} {
-		if err := db.Set(flat.SummaryKey(store), s[:], nil); err != nil {
+		if err := db.Set(flat.SummaryKey(store), s[:], pebble.NoSync); err != nil {
 			b.Fatal(err)
 		}
 	}
