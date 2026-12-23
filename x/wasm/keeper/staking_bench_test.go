@@ -79,6 +79,14 @@ type stakingBench struct {
 	roleFor map[string]map[string]string
 	// effects counts the staking effects the host applied.
 	effects int
+	// batchHooks sends all hooks of one staking message to x-distribution in
+	// one {"hooks":{"hooks":[...]}} call, before the bank effects
+	// (STAKING_BENCH_BATCH_HOOKS=1; needs m11's batched x-distribution).
+	batchHooks bool
+	// distrRecords marks an x-distribution build after m11 bb84bc4a5: empty
+	// instantiate, imported records, list-only hooks
+	// (STAKING_BENCH_DISTR_RECORDS=1).
+	distrRecords bool
 }
 
 // hostQuerier answers the system contract registry query.
@@ -139,6 +147,19 @@ func (m hostEffects) DispatchMsg(ctx sdk.Context, contract sdk.AccAddress, port 
 	if msg.Custom == nil || json.Unmarshal(msg.Custom, &host) != nil || host.Staking == nil {
 		return m.Messenger.DispatchMsg(ctx, contract, port, msg)
 	}
+	if m.sb.batchHooks {
+		var hooks []json.RawMessage
+		for _, effect := range host.Staking {
+			if hook, ok := effect["hook"]; ok {
+				hooks = append(hooks, hook)
+			}
+		}
+		if len(hooks) > 0 {
+			if err := m.sb.distributionHooks(ctx, hooks...); err != nil {
+				return nil, nil, fmt.Errorf("distribution hooks: %w", err)
+			}
+		}
+	}
 	for _, effect := range host.Staking {
 		m.sb.effects++
 		if err := m.sb.applyEffect(ctx, effect); err != nil {
@@ -197,7 +218,10 @@ func (sb *stakingBench) applyEffect(ctx sdk.Context, effect map[string]json.RawM
 					return fmt.Errorf("slashing hook: %w", err)
 				}
 			}
-			if err := sb.sudo(ctx, sb.xDistribution, msg); err != nil {
+			if sb.batchHooks {
+				return nil // sent with the message's other hooks
+			}
+			if err := sb.distributionHooks(ctx, body); err != nil {
 				return fmt.Errorf("distribution hook %s: %w", body, err)
 			}
 			return nil
@@ -230,6 +254,18 @@ func benchWasmEnv(tb testing.TB, name string) []byte {
 	return code
 }
 
+// distributionHooks sends hooks to x-distribution in one call. Builds after
+// m11 bb84bc4a5 take only {"hooks":{"hooks":[...]}}, older ones one {"hook"}.
+func (sb *stakingBench) distributionHooks(ctx sdk.Context, hooks ...json.RawMessage) error {
+	if sb.distrRecords {
+		return sb.sudo(ctx, sb.xDistribution, map[string]any{"hooks": map[string]any{"hooks": hooks}})
+	}
+	if len(hooks) != 1 {
+		return fmt.Errorf("this x-distribution build takes one hook per call")
+	}
+	return sb.sudo(ctx, sb.xDistribution, map[string]json.RawMessage{"hook": hooks[0]})
+}
+
 // stakingSetup varies the starting state of one scenario.
 type stakingSetup struct {
 	slashParams func(*slashingtypes.Params)
@@ -243,7 +279,8 @@ func newStakingBench(tb testing.TB, setup stakingSetup) *stakingBench {
 	for _, name := range []string{"STAKING_BENCH_X_STAKING", "STAKING_BENCH_X_SLASHING", "STAKING_BENCH_X_DISTRIBUTION"} {
 		codes[name] = benchWasmEnv(tb, name)
 	}
-	sb := &stakingBench{n: &crossings{}}
+	sb := &stakingBench{n: &crossings{}, batchHooks: os.Getenv("STAKING_BENCH_BATCH_HOOKS") == "1",
+		distrRecords: os.Getenv("STAKING_BENCH_DISTR_RECORDS") == "1"}
 	ctx, keepers := CreateTestInput(tb, false, AvailableCapabilities,
 		WithWasmEngineDecorator(func(old types.WasmEngine) types.WasmEngine { return countingEngine{old, sb.n} }),
 		WithQueryHandlerDecorator(func(old WasmVMQueryHandler) WasmVMQueryHandler { return hostQuerier{old, sb} }),
@@ -349,14 +386,29 @@ func newStakingBench(tb testing.TB, setup stakingSetup) *stakingBench {
 	})
 
 	distrParams := keepers.DistKeeper.GetParams(ctx)
-	sb.xDistribution = instantiate(codes["STAKING_BENCH_X_DISTRIBUTION"], map[string]any{
+	// Builds up to m11 bb84bc4a5 take these in the instantiate message; later
+	// ones instantiate empty and get them as imported records.
+	distrItems := map[string]any{
 		"config": map[string]any{
 			"authority": gov, "module_account": authtypes.NewModuleAddress(distributiontypes.ModuleName).String(),
 			"base_denom": "stake",
 		},
-		"params":         map[string]any{"community_tax": distrParams.CommunityTax.String(), "withdraw_addr_enabled": true},
-		"community_pool": []any{},
-	})
+		"params": map[string]any{"community_tax": distrParams.CommunityTax.String(), "withdraw_addr_enabled": true},
+		"pool":   []any{},
+	}
+	if sb.distrRecords {
+		sb.xDistribution = instantiate(codes["STAKING_BENCH_X_DISTRIBUTION"], map[string]any{})
+		store := prefix.NewStore(ctx.KVStore(keepers.WasmStoreKey), types.GetContractStorePrefix(sb.xDistribution))
+		for name, value := range distrItems {
+			bz, err := json.Marshal(value)
+			require.NoError(tb, err)
+			store.Set([]byte(name), bz)
+		}
+	} else {
+		distrItems["community_pool"] = distrItems["pool"]
+		delete(distrItems, "pool")
+		sb.xDistribution = instantiate(codes["STAKING_BENCH_X_DISTRIBUTION"], distrItems)
+	}
 	sb.roleFor = map[string]map[string]string{
 		sb.xSlashing.String():     {"x/staking": sb.xStaking.String()},
 		sb.xDistribution.String(): {"x/staking": sb.xStaking.String()},
@@ -364,9 +416,11 @@ func newStakingBench(tb testing.TB, setup stakingSetup) *stakingBench {
 	}
 	// Distribution's records for each validator, as Go's hook made them.
 	for _, v := range sb.vals {
-		require.NoError(tb, sb.sudo(ctx, sb.xDistribution, map[string]any{"hook": map[string]any{
+		hook, err := json.Marshal(map[string]any{
 			"after_validator_created": map[string]any{"validator": v.operator.String(), "consensus_pubkey": v.pubkey},
-		}}))
+		})
+		require.NoError(tb, err)
+		require.NoError(tb, sb.distributionHooks(ctx, hook))
 	}
 	return sb
 }

@@ -92,7 +92,7 @@ func newFlatNode(t *testing.T) *flatNode {
 
 func (n *flatNode) stop() {
 	if n.Store != nil {
-		require.NoError(n.t, n.Store.Close())
+		require.NoError(n.t, n.Close())
 		n.Store = nil
 	}
 }

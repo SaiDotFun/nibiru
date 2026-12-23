@@ -37,6 +37,7 @@ func TestMappingOverAppDB(t *testing.T) {
 	s := mapping.Stores{
 		Bank: open("bank"), Staking: open("staking"), Slashing: open("slashing"),
 		Distribution: open("distribution"), Gov: open("gov"), TokenFactory: open("tokenfactory"),
+		EVM: open("evm"), Evidence: open("evidence"),
 	}
 
 	var r mapping.Report
@@ -60,6 +61,7 @@ func TestMappingOverAppDB(t *testing.T) {
 		return
 	})
 	run("gov", func(out mapping.Sink) (err error) { r.Gov, err = mapping.MapGov(s.Gov, out); return })
+	run("evidence", func(out mapping.Sink) (err error) { r.Evidence, err = mapping.MapEvidence(s.Evidence, out); return })
 	run("tokenfactory", func(out mapping.Sink) (err error) {
 		r.TokenFactory, err = mapping.MapTokenFactory(s.TokenFactory, s.Bank, out)
 		return
@@ -71,5 +73,8 @@ func TestMappingOverAppDB(t *testing.T) {
 	// Reconcile reads only bank balances, so it runs even if a mapper failed.
 	surplus, err := mapping.Reconcile(s.Bank, r)
 	t.Logf("reconcile err=%v surplus=%v", err, surplus)
-	require.False(t, failed || err != nil, "see above")
+	evmNetWei, err2 := mapping.EVMNetWei(s.EVM)
+	t.Logf("EVM NetWeiBlockDelta %s err=%v", evmNetWei, err2)
+	require.False(t, failed || err != nil || err2 != nil, "see above")
+	require.True(t, r.Bank.NetWei.Equal(evmNetWei), "bank net_wei %s", r.Bank.NetWei)
 }
