@@ -17,6 +17,8 @@ pub struct App {
     pub checked: AtomicUsize,
     /// Set while a block is applied: no new transaction may be checked.
     pub in_block: AtomicBool,
+    /// Set to fail each check, as when the connection to it is lost.
+    pub fails: AtomicBool,
     pub slow: Option<Duration>,
 }
 
@@ -25,6 +27,9 @@ impl Application for App {
         let new = request.r#type == i32::from(CheckTxType::New);
         assert!(!(new && self.in_block.load(SeqCst)), "checked in a block");
         self.checked.fetch_add(1, SeqCst);
+        if self.fails.load(SeqCst) {
+            return Err(Error::Store("the disk is full".into()));
+        }
         if let Some(slow) = self.slow {
             std::thread::sleep(slow);
         }

@@ -54,8 +54,8 @@ pub async fn gossip(
     loop {
         let event = tokio::select! {
             event = events.recv() => event,
-            // Only a panic ends it before `batches` is gone.
-            done = &mut checks => return Ok(done?),
+            // Only a failure ends it before `batches` is gone.
+            done = &mut checks => return done?,
         };
         let Some(event) = event else { break };
         match event {
@@ -89,7 +89,8 @@ pub async fn gossip(
                 match connection.room.clone().try_acquire_many_owned(size) {
                     Ok(room) => {
                         let from = connection.number;
-                        // Fails only after a panic, which the loop sees next.
+                        // Fails only if the checks failed, which the loop sees
+                        // next.
                         let _ = batches.send(Batch {
                             from,
                             txs,
@@ -105,7 +106,7 @@ pub async fn gossip(
         }
     }
     drop(batches);
-    Ok(checks.await?)
+    checks.await?
 }
 
 /// What a decoded message of `size` bytes holds while it waits.
@@ -126,22 +127,28 @@ struct Batch {
     _room: OwnedSemaphorePermit,
 }
 
-/// One at a time, because a sender's transactions must stay in order.
-fn check_all(pool: &Pool, mut queue: mpsc::UnboundedReceiver<Batch>) {
+/// One at a time, because a sender's transactions must stay in order. Fails if
+/// the application does, which is not how it refuses a transaction.
+fn check_all(
+    pool: &Pool,
+    mut queue: mpsc::UnboundedReceiver<Batch>,
+) -> Result<(), BoxError> {
     while let Some(Batch { from, txs, _room }) = queue.blocking_recv() {
         for tx in txs {
             // The node stops, so the rest does not matter.
             if queue.is_closed() {
-                return;
+                return Ok(());
             }
             match pool.check_tx(tx, Some(from)) {
                 Ok(_) | Err(Rejected::Seen | Rejected::Full { .. }) => {}
+                Err(err @ Rejected::App(_)) => return Err(err.into()),
                 Err(err) => {
                     tracing::info!(connection = from, %err, "refused a transaction")
                 }
             }
         }
     }
+    Ok(())
 }
 
 /// Sends the pool to one peer in order, and then each new transaction.
