@@ -1,13 +1,9 @@
 use std::collections::BTreeMap;
 
 use nibiru_std::cw::{
-    DenomMetadata, DepsMut, Env, MessageInfo, Response, Storage,
+    DepsMut, Env, MessageInfo, Response, Storage,
     Uint256,
 };
-use nibiru_std::proto::cosmos::bank::v1beta1::{
-    DenomUnit as ProtoUnit, Metadata as ProtoMetadata,
-};
-use prost::Message;
 
 use crate::error::{ContractError, Result};
 use crate::ledger::{check_coins, signed, Ledger};
@@ -91,7 +87,7 @@ fn import(store: &mut dyn Storage, genesis: Genesis) -> Result<()> {
         state::set_supply(store, denom, *amount);
     }
     for metadata in genesis.metadata {
-        set_metadata(store, metadata)?;
+        state::set_metadata(store, metadata)?;
     }
     let mut wei = Uint256::zero();
     for remainder in genesis.wei {
@@ -227,7 +223,7 @@ pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> Result<Response> {
         }
         SudoMsg::ChangeWei { changes } => ledger.change_wei(&changes)?,
         SudoMsg::SetMetadata { metadata } => {
-            set_metadata(ledger.store, metadata)?
+            state::set_metadata(ledger.store, metadata)?
         }
         SudoMsg::SetMinter { name, minter } => {
             state::set_minter(ledger.store, &name, minter.as_ref())?
@@ -271,7 +267,7 @@ pub fn execute(
                 amount: Uint256::zero(),
             };
             authorize(&ledger, Some(sender), &minter, &[base], |m| m.mint)?;
-            set_metadata(ledger.store, metadata)?;
+            state::set_metadata(ledger.store, metadata)?;
         }
         ExecuteMsg::SetDefaultSendEnabled { enabled } => {
             let mut policy = authority_policy(ledger.store, sender)?;
@@ -359,33 +355,4 @@ fn mint(
         POLICY.load(ledger.store)?.check_recipient(to)?;
     }
     ledger.mint(&minter, amount, to.as_ref())
-}
-
-/// Stores metadata as the Go keeper does. Whoever creates the metadata
-/// validates its text.
-fn set_metadata(
-    store: &mut dyn Storage,
-    metadata: DenomMetadata,
-) -> Result<()> {
-    state::check_denom(&metadata.base)?;
-    let record = ProtoMetadata {
-        description: metadata.description,
-        denom_units: metadata
-            .denom_units
-            .into_iter()
-            .map(|unit| ProtoUnit {
-                denom: unit.denom,
-                exponent: unit.exponent,
-                aliases: unit.aliases,
-            })
-            .collect(),
-        base: metadata.base,
-        display: metadata.display,
-        name: metadata.name,
-        symbol: metadata.symbol,
-        uri: metadata.uri,
-        uri_hash: metadata.uri_hash,
-    };
-    store.set(&state::metadata_key(&record.base), &record.encode_to_vec());
-    Ok(())
 }
