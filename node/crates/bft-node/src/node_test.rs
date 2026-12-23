@@ -7,21 +7,22 @@ use std::time::{Duration, Instant};
 use nibiru_bft_state::SocketClient;
 use serde_json::Value;
 
-use crate::{Config, Node};
+use crate::{Config, Node, Role};
 
 /// The Go validators of `testdata/localnet`. They stop when this is dropped,
 /// because their standard input closes.
-struct Localnet {
+pub(crate) struct Localnet {
     process: Child,
-    rpc: String,
+    pub(crate) rpc: String,
     _stdout: BufReader<ChildStdout>,
 }
 
 impl Localnet {
-    fn start(home: &std::path::Path) -> Self {
+    pub(crate) fn start(home: &std::path::Path, args: &[&str]) -> Self {
         let mut process = Command::new("go")
             .args(["run", "./node/crates/bft-node/testdata/localnet"])
             .arg(home)
+            .args(args)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -42,7 +43,7 @@ impl Localnet {
         }
     }
 
-    fn get(&self, path: &str) -> Value {
+    pub(crate) fn get(&self, path: &str) -> Value {
         let mut stream = TcpStream::connect(&self.rpc).unwrap();
         write!(stream, "GET /{path} HTTP/1.0\r\nHost: localnet\r\n\r\n")
             .unwrap();
@@ -52,7 +53,7 @@ impl Localnet {
         serde_json::from_str::<Value>(body).unwrap()["result"].take()
     }
 
-    async fn reach(&self, height: i64) {
+    pub(crate) async fn reach(&self, height: i64) {
         let start = Instant::now();
         while self.height() < height {
             assert!(
@@ -64,7 +65,7 @@ impl Localnet {
         }
     }
 
-    fn height(&self) -> i64 {
+    pub(crate) fn height(&self) -> i64 {
         let status = self.get("status");
         let height = &status["sync_info"]["latest_block_height"];
         height.as_str().unwrap().parse().unwrap()
@@ -78,12 +79,12 @@ impl Drop for Localnet {
     }
 }
 
-async fn start(config: &Config) -> Node {
+pub(crate) async fn start(config: &Config, role: Role) -> Node {
     let app = SocketClient::connect(&config.base.proxy_app).unwrap();
-    Node::start(config, Arc::new(app)).await.unwrap()
+    Node::start(config, Arc::new(app), role).await.unwrap()
 }
 
-async fn reach(net: &Localnet, node: &Node, height: i64) {
+pub(crate) async fn reach(net: &Localnet, node: &Node, height: i64) {
     let start = Instant::now();
     while node.store.state().unwrap().unwrap().last_block_height < height {
         assert!(
@@ -101,20 +102,26 @@ async fn reach(net: &Localnet, node: &Node, height: i64) {
 /// every application hash must be the one that the Go nodes have.
 #[tokio::test(flavor = "multi_thread")]
 async fn follows_a_go_localnet() {
+    // If the follower stops, its log has to say why.
+    tracing_subscriber::fmt()
+        .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+        .with_test_writer()
+        .try_init()
+        .ok();
     let home = tempfile::tempdir().unwrap();
-    let net = Localnet::start(home.path());
+    let net = Localnet::start(home.path(), &[]);
     let config = Config::load(home.path()).unwrap();
 
     // Without this, a network that makes no blocks looks like our fault.
     net.reach(2).await;
-    let node = start(&config).await;
+    let node = start(&config, Role::Follower).await;
     let first = net.height() + 5;
     reach(&net, &node, first).await;
     node.stop().await.unwrap();
 
     // The network moves on, so this start has blocks to catch up with.
     net.reach(first + 10).await;
-    let node = start(&config).await;
+    let node = start(&config, Role::Follower).await;
     let last = net.height() + 5;
     reach(&net, &node, last).await;
     let store = node.store.clone();

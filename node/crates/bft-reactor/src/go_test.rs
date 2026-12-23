@@ -37,13 +37,20 @@ impl GoValidators {
             .spawn()
             .expect("this test needs `go`");
         let lines = BufReader::new(process.stdout.take().unwrap()).lines();
-        Self { stdin: process.stdin.take(), process, lines: Some(lines) }
+        Self {
+            stdin: process.stdin.take(),
+            process,
+            lines: Some(lines),
+        }
     }
 
     async fn line(&mut self) -> String {
         let mut lines = self.lines.take().unwrap();
         let read = spawn_blocking(move || (lines.next(), lines));
-        let (line, lines) = timeout(MINUTE, read).await.expect("no block for a minute").unwrap();
+        let (line, lines) = timeout(MINUTE, read)
+            .await
+            .expect("no block for a minute")
+            .unwrap();
         self.lines = Some(lines);
         line.expect("the Go validators stopped").unwrap()
     }
@@ -65,22 +72,38 @@ async fn makes_blocks_with_go_validators() {
     for address in go.line().await.split(' ') {
         peers.push(NetAddress::resolve(address).await.unwrap());
     }
-    let genesis = Genesis::from_json(&std::fs::read(path("genesis.json")).unwrap()).unwrap();
+    let genesis =
+        Genesis::from_json(&std::fs::read(path("genesis.json")).unwrap())
+            .unwrap();
     let store = Arc::new(Store::open(&path("db")).unwrap());
     let mut blocks: Vec<String> = vec![];
 
     // The second time, it goes on from its files.
     // Another peer key, because Go may still hold the old connection.
     for (seed, until) in [(1, 8), (2, 16)] {
-        let app = SocketClient::connect(&format!("unix://{}", path("app.sock").display()));
+        let app = SocketClient::connect(&format!(
+            "unix://{}",
+            path("app.sock").display()
+        ));
         let app = Arc::new(app.unwrap());
         let state = handshake(&*app, &store, &genesis).unwrap();
-        let executor =
-            Executor::new(app, store.clone(), Arc::new(Pool), Arc::new(NoEvidence), None);
-        let signer = FileSigner::load(&path("key.json"), &path("state.json")).unwrap();
+        let executor = Executor::new(
+            app,
+            store.clone(),
+            Arc::new(Pool),
+            Arc::new(NoEvidence),
+            None,
+        );
+        let signer =
+            FileSigner::load(&path("key.json"), &path("state.json")).unwrap();
 
         let Net { switch, events, .. } = connect(seed, &peers).await;
-        let reactor = Reactor::new(GossipConfig::default(), 1, switch.clone(), store.clone());
+        let reactor = Reactor::new(
+            GossipConfig::default(),
+            1,
+            switch.clone(),
+            store.clone(),
+        );
         let (send, start) = oneshot::channel();
         tokio::spawn(reactor.clone().run(events, start));
         let parts = Parts {
@@ -92,7 +115,8 @@ async fn makes_blocks_with_go_validators() {
             listener: reactor.listener(),
         };
         let (driver, inbox) =
-            Driver::new(config(Duration::from_millis(100)), state, parts).unwrap();
+            Driver::new(config(Duration::from_millis(100)), state, parts)
+                .unwrap();
         assert!(send.send(inbox).is_ok());
         let runtime = tokio::runtime::Handle::current();
         let thread = std::thread::spawn(move || driver.run(&runtime));
@@ -104,22 +128,34 @@ async fn makes_blocks_with_go_validators() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         switch.stop().await;
-        spawn_blocking(|| thread.join().unwrap()).await.unwrap().unwrap();
+        spawn_blocking(|| thread.join().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
     }
 
-    let mut signer = FileSigner::load(&path("key.json"), &path("state.json")).unwrap();
+    let mut signer =
+        FileSigner::load(&path("key.json"), &path("state.json")).unwrap();
     let me = Bytes::copy_from_slice(&signer.public_key().unwrap().address());
-    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let hex = |bytes: &[u8]| {
+        bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()
+    };
     let (mut proposed, mut several_parts) = (0, 0);
     for (height, block) in (1..).zip(&blocks) {
         let meta = store.meta(height).unwrap().unwrap();
         let id = &meta.block_id;
-        assert_eq!(*block, format!("{height} {} {}", hex(&id.hash), hex(&id.parts.hash)));
+        assert_eq!(
+            *block,
+            format!("{height} {} {}", hex(&id.hash), hex(&id.parts.hash))
+        );
         proposed += i32::from(meta.header.proposer_address == me);
         several_parts += i32::from(id.parts.total > 1);
         // Everyone's signature is in the commit, or there would be none.
         let commit = store.seen_commit(height).unwrap().unwrap();
-        assert!(commit.signatures.iter().all(|sig| sig.flag == BlockIdFlag::Commit));
+        assert!(commit
+            .signatures
+            .iter()
+            .all(|sig| sig.flag == BlockIdFlag::Commit));
     }
     assert!(proposed > 0, "Go accepted no block of ours");
     assert!(several_parts > 0, "no block had more than one part");

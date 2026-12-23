@@ -1,3 +1,5 @@
+use nibiru_bft_state::next_state;
+
 use super::*;
 use crate::testutil::{chain, evidence};
 
@@ -98,4 +100,83 @@ fn makes_evidence_of_reported_votes_after_their_block() {
     assert!(pending(&pool).is_empty());
     pool.update(&chain.state, &[]);
     assert_eq!(pending(&pool), expected);
+}
+
+/// The same two votes, with a field that their signatures do not cover.
+fn variant(ev: &Evidence, index: i32) -> Evidence {
+    let Evidence::DuplicateVote(mut ev) = ev.clone() else {
+        unreachable!()
+    };
+    ev.vote_a.validator_index = index;
+    Evidence::DuplicateVote(ev)
+}
+
+#[test]
+fn counts_one_pair_of_votes_once() {
+    let chain = chain();
+    let pool = chain.pool("pool");
+    let votes = evidence(&chain, "votes_prevotes");
+    pool.add(votes.clone()).unwrap();
+    for index in 50..60 {
+        pool.add(variant(&votes, index)).unwrap();
+    }
+    assert_eq!(pending(&pool), std::slice::from_ref(&votes));
+    // A block may have the pair in another form.
+    pool.check(&[variant(&votes, 50)]).unwrap();
+    // Other votes of the same height are other evidence.
+    let other = evidence(&chain, "votes_precommits");
+    pool.add(other.clone()).unwrap();
+    assert!(pending(&pool).contains(&other));
+}
+
+#[test]
+fn a_repeated_report_takes_no_room() {
+    let chain = chain();
+    let pool = chain.pool("pool");
+    let expected =
+        ["votes_prevotes", "votes_precommits"].map(|n| evidence(&chain, n));
+    for ev in &expected {
+        let Evidence::DuplicateVote(ev) = ev else {
+            unreachable!()
+        };
+        for _ in 0..=MAX_REPORTED {
+            pool.report_conflicting_votes(ev.vote_a.clone(), ev.vote_b.clone());
+        }
+    }
+    pool.update(&chain.state, &[]);
+    assert_eq!(pending(&pool), expected);
+}
+
+/// The node stopped after it saved the block and the state.
+#[test]
+fn finds_the_evidence_of_the_last_block_after_a_restart() {
+    let mut chain = chain();
+    let pool = chain.pool("pool");
+    let votes = evidence(&chain, "votes_prevotes");
+    pool.add(votes.clone()).unwrap();
+    drop(pool);
+
+    let height = chain.state.last_block_height + 1;
+    let mut seen = chain.store.seen_commit(height - 1).unwrap().unwrap();
+    let proposer = chain.state.validators.validators()[0].address.clone();
+    let block = chain
+        .state
+        .make_block(height, vec![], seen.clone(), vec![votes], proposer)
+        .unwrap();
+    let parts = block.part_set();
+    seen.height = height;
+    seen.block_id = BlockId {
+        hash: block.hash(),
+        parts: parts.header().clone(),
+    };
+    let id = seen.block_id.clone();
+    chain
+        .store
+        .save_block(&block, &parts, &seen.into(), false)
+        .unwrap();
+    let results = Default::default();
+    chain.state =
+        next_state(&chain.state, id, &block.header, 0, &results).unwrap();
+    chain.store.save_state(&chain.state).unwrap();
+    assert!(pending(&chain.pool("pool")).is_empty());
 }

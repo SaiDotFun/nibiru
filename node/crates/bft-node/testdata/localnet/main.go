@@ -1,7 +1,10 @@
 // Command localnet runs four Go validators in one process, and an ABCI socket
 // application for a fifth node that is not in this process.
 //
-//	go run ./node/crates/bft-node/testdata/localnet HOME
+//	go run ./node/crates/bft-node/testdata/localnet HOME [validator]
+//
+// With "validator", only three of the four run here. HOME gets the key of the
+// other one, and that is all it needs to take part.
 //
 // It writes config.toml and genesis.json for the fifth node to HOME, then
 // prints "ready RPC_ADDRESS" with the address of a validator's RPC server. It
@@ -37,15 +40,16 @@ import (
 const validators = 4
 
 func main() {
-	if len(os.Args) != 2 {
-		log.Fatal("usage: localnet HOME")
+	args := os.Args[1:]
+	if len(args) != 1 && (len(args) != 2 || args[1] != "validator") {
+		log.Fatal("usage: localnet HOME [validator]")
 	}
-	if err := run(os.Args[1]); err != nil {
+	if err := run(args[0], len(args) == 2); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(follower string) error {
+func run(follower string, validator bool) error {
 	home, err := os.MkdirTemp("", "bft-localnet")
 	if err != nil {
 		return err
@@ -82,7 +86,12 @@ func run(follower string) error {
 	}
 
 	logger := cmtlog.NewFilter(cmtlog.NewTMLogger(os.Stderr), cmtlog.AllowError())
-	nodes := make([]*node.Node, validators)
+	running := validators
+	if validator {
+		running--
+	}
+	peers = peers[:running]
+	nodes := make([]*node.Node, running)
 	for i := range nodes {
 		config := nodeConfig(filepath.Join(home, fmt.Sprint(i)), addrs[i], peers)
 		if i == 0 {
@@ -92,7 +101,7 @@ func run(follower string) error {
 		signer := privval.NewFilePV(keys[i], config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
 		signer.Save()
 		nodes[i], err = node.NewNode(config, signer, nodeKeys[i],
-			proxy.NewLocalClientCreator(kvstore.NewInMemoryApplication()),
+			proxy.NewLocalClientCreator(newApp()),
 			func() (*types.GenesisDoc, error) { return genesis, nil },
 			func(*cfg.DBContext) (dbm.DB, error) { return dbm.NewMemDB(), nil },
 			node.DefaultMetricsProvider(config.Instrumentation), logger.With("validator", i))
@@ -116,7 +125,10 @@ func run(follower string) error {
 	if err := genesis.SaveAs(config.GenesisFile()); err != nil {
 		return err
 	}
-	app := server.NewSocketServer(config.ProxyApp, kvstore.NewInMemoryApplication())
+	if validator {
+		privval.NewFilePV(keys[running], config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()).Save()
+	}
+	app := server.NewSocketServer(config.ProxyApp, newApp())
 	if err := app.Start(); err != nil {
 		return err
 	}
@@ -132,23 +144,30 @@ func run(follower string) error {
 	if err != nil {
 		return err
 	}
-	for i := int64(0); ; i++ {
+	power := int64(10)
+	for i := int64(0); ; {
 		select {
 		case <-stdin:
 			return nil
 		case <-time.After(300 * time.Millisecond):
 		}
+		// One block may change a validator only once, so wait until the last
+		// change is in a block.
+		if nodes[0].Mempool().Size() > 0 {
+			continue
+		}
 		// Blocks of one and of several parts, and a changing validator set.
 		txs := []types.Tx{types.Tx(fmt.Sprintf("key%d=%s", i, strings.Repeat("x", int(i%4)*40_000+1)))}
-		if i < 20 {
-			// The mempool refuses a transaction that it has seen before.
-			txs = append(txs, kvstore.MakeValSetChangeTx(pub, 11+i))
+		if power < 30 {
+			power++
+			txs = append(txs, kvstore.MakeValSetChangeTx(pub, power))
 		}
 		for _, tx := range txs {
 			if err := nodes[0].Mempool().CheckTx(tx, nil, mempool.TxInfo{}); err != nil {
 				log.Printf("transaction %d: %v", i, err)
 			}
 		}
+		i++
 	}
 }
 

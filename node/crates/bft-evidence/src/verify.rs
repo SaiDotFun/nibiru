@@ -56,7 +56,7 @@ pub(crate) fn verify(ev: &Evidence, state: &State, store: &Store) -> Result<()> 
                     found => found?,
                 }
             };
-            light_client_attack(ev, &trusted, &validators)
+            light_client_attack(ev, &state.chain_id, &trusted, &validators)
         }
     }
 }
@@ -124,11 +124,11 @@ fn total_power(claimed: i64, validators: &ValidatorSet) -> Result<()> {
 /// `validators` are those of the common height.
 fn light_client_attack(
     ev: &LightClientAttackEvidence,
+    chain_id: &str,
     trusted: &SignedHeader,
     validators: &ValidatorSet,
 ) -> Result<()> {
     let SignedHeader { header, commit } = &ev.conflicting_block.signed_header;
-    let chain_id = &trusted.header.chain_id;
     if ev.common_height != header.height {
         // One step of a light client: 1/3 of the validators it trusted signed.
         let third = Fraction {

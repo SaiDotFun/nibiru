@@ -181,7 +181,7 @@ func (c *chain) attack(common, height int64, round int32, absent int, edit func(
 	id := types.BlockID{Hash: header.Hash(), PartSetHeader: blockID(3).PartSetHeader}
 	commit := &types.Commit{Height: height, Round: round, BlockID: id}
 	for i, val := range vals.Validators {
-		if i < absent {
+		if i >= len(vals.Validators)-absent {
 			commit.Signatures = append(commit.Signatures, types.NewCommitSigAbsent())
 			continue
 		}

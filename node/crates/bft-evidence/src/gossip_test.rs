@@ -122,4 +122,9 @@ fn sends_only_what_the_peer_can_check() {
     params.max_age_num_blocks = 5;
     let answers = [0, 4, 5, 9, 10].map(|height| can_check(height, &ev, &params));
     assert_eq!(answers, [None, None, Some(true), Some(true), Some(false)]);
+    // From height 3, with a conflicting block at height 9.
+    let ev = evidence(&chain, "light_made_up_state");
+    params.max_age_num_blocks = 8;
+    let answers = [4, 10, 11, 12].map(|height| can_check(height, &ev, &params));
+    assert_eq!(answers, [None, None, Some(true), Some(false)]);
 }

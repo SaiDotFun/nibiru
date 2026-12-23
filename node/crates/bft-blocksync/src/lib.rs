@@ -21,4 +21,6 @@ mod follow_test;
 #[cfg(test)]
 mod go_peer_test;
 #[cfg(test)]
+mod random;
+#[cfg(test)]
 mod scheduler_test;

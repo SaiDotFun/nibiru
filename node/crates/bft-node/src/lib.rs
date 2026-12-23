@@ -1,16 +1,22 @@
 //! The consensus node: settings, start-up, and the parts that run together.
 //!
-//! So far it can only follow a chain by block sync. It does not vote, take
-//! transactions or gossip consensus messages.
+//! By default it follows a chain by block sync, and does not vote, take
+//! transactions or gossip consensus messages. See [`Role`].
 
 mod config;
 mod node;
+mod statesync;
+mod validator;
 
 pub use config::Config;
-pub use node::Node;
+pub use node::{Node, Role};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, BoxError>;
 
 #[cfg(test)]
+mod mainnet_test;
+#[cfg(test)]
 mod node_test;
+#[cfg(test)]
+mod validator_test;

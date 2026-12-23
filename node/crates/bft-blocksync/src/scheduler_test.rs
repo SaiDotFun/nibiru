@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use nibiru_bft_sim::net::{LinkFaults, Links, Millis, Queue};
-use nibiru_bft_sim::rng::Rng;
-
+use crate::random::{Links, Millis, Queue, Rng};
 use crate::*;
 
 const NO_BLOCK: Duration = Duration::from_secs(30);
@@ -200,21 +198,19 @@ fn sync(seed: u64) -> (Millis, Vec<String>) {
     let count = rng.range(1, 9) as usize;
     let mut peers = vec![Honest];
     for _ in 1..count {
-        peers.push([Honest, Silent, Forges, Boasts, Trickles][rng.index(5)]);
+        peers.push(
+            [Honest, Silent, Forges, Boasts, Trickles][rng.range(0, 5) as usize],
+        );
     }
-    let faults = LinkFaults {
-        min_delay: 5,
+    let mut links = Links {
         max_delay: rng.range(20, 400),
         loss_per_mille: rng.range(0, 30),
-        duplicate_per_mille: 0,
+        rng: Rng::new(rng.next()),
     };
-    // The last node is the one that syncs.
-    let us = count;
-    let mut links = Links::new(count + 1, faults, rng.fork());
     // Messages of an earlier connection are not delivered.
     let mut connection = vec![0; count];
     let mut busy_until = vec![0; count];
-    let mut queue = Queue::default();
+    let mut queue = Queue::new();
     (0..count).for_each(|p| queue.push(rng.range(0, 5000), Event::Connect(p)));
     queue.push(0, Event::Tick);
     let mut s = Scheduler::new(Duration::ZERO, 1, NO_BLOCK);
@@ -223,7 +219,7 @@ fn sync(seed: u64) -> (Millis, Vec<String>) {
     while let Some(event) = queue.pop() {
         let at = queue.now();
         assert!(
-            at < 1_800_000,
+            at < 600_000,
             "seed {seed}: stuck at height {} with {peers:?}",
             s.height()
         );
@@ -244,7 +240,7 @@ fn sync(seed: u64) -> (Millis, Vec<String>) {
                     _ => 0,
                 };
                 let block = (peers[p] != Boasts).then_some(peers[p] != Forges);
-                for delay in links.deliveries(p, us) {
+                if let Some(delay) = links.delay() {
                     queue.push(wait + delay, Event::Answer(p, c, height, block));
                 }
                 continue;
@@ -281,7 +277,7 @@ fn sync(seed: u64) -> (Millis, Vec<String>) {
             trace.push(format!("{at} {action:?}"));
             match action {
                 Action::Request { peer, height } => {
-                    for delay in links.deliveries(us, peer) {
+                    if let Some(delay) = links.delay() {
                         queue.push(
                             delay,
                             Event::Asked(peer, connection[peer], height),
@@ -302,6 +298,16 @@ fn sync(seed: u64) -> (Millis, Vec<String>) {
         }
     }
     unreachable!("ticks never end")
+}
+
+/// In both, silent peers returned after each timeout and were asked first, so
+/// that the honest peer was never asked for the next height.
+#[test]
+fn returning_peers_cannot_keep_a_height() {
+    for seed in [2, 145] {
+        let (took, _) = sync(seed);
+        assert!(took < 120_000, "seed {seed} took {took} ms");
+    }
 }
 
 #[test]

@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use nibiru_bft_p2p::{ChannelDescriptor, Peer, PeerEvent};
 use nibiru_bft_state::Error;
-use nibiru_bft_types::proto::{types as pb, Message};
-use nibiru_bft_types::{Bytes, Evidence, EvidenceParams, Hash};
+use nibiru_bft_types::proto::{self, types as pb, Message};
+use nibiru_bft_types::{Bytes, Evidence, EvidenceParams};
 use tokio::sync::mpsc;
 use tokio::task::{spawn_blocking, JoinSet};
 use tokio::time::sleep;
 
+use crate::pool::Key;
 use crate::Pool;
 
 const MAX_MESSAGE: usize = 1 << 20;
@@ -64,7 +65,7 @@ fn receive(pool: &Pool, bytes: Bytes) -> Result<(), Error> {
 
 /// Checks the whole list before any of it is used, as Go does.
 fn decode(bytes: Bytes) -> Result<Vec<Evidence>, Error> {
-    let list = pb::EvidenceList::decode(bytes)
+    let list = proto::decode::<pb::EvidenceList>(bytes)
         .map_err(|e| Error::Invalid(e.to_string()))?;
     let mut evidence = Vec::with_capacity(list.evidence.len());
     for ev in list.evidence {
@@ -80,17 +81,21 @@ async fn send_all(peer: Arc<Peer>, pool: Arc<Pool>) {
     }
 }
 
-async fn send_new(peer: &Peer, pool: &Pool) {
-    let mut sent: HashSet<Hash> = HashSet::new();
+async fn send_new(peer: &Peer, pool: &Arc<Pool>) {
+    let mut sent: HashSet<Key> = HashSet::new();
     let mut added = pool.watch();
     loop {
         added.mark_unchanged();
-        let (pending, params) = pool.to_gossip();
-        sent.retain(|hash| pending.iter().any(|ev| ev.hash() == *hash));
+        let from = pool.clone();
+        let Ok((pending, params)) =
+            spawn_blocking(move || from.to_gossip()).await
+        else {
+            return;
+        };
+        sent.retain(|key| pending.contains_key(key));
         let mut waiting = false;
-        for ev in pending {
-            let hash = ev.hash();
-            if sent.contains(&hash) {
+        for (key, ev) in pending {
+            if sent.contains(&key) {
                 continue;
             }
             match can_check(peer.height(), &ev, &params) {
@@ -109,7 +114,7 @@ async fn send_new(peer: &Peer, pool: &Pool) {
             if bytes.len() > MAX_MESSAGE
                 || peer.send(CHANNEL.id, bytes.into()).await
             {
-                sent.insert(hash);
+                sent.insert(key);
             } else {
                 waiting = true;
             }
@@ -123,13 +128,21 @@ async fn send_new(peer: &Peer, pool: &Pool) {
 }
 
 /// Whether a peer that works on `height` can check this evidence. `None`
-/// means not yet: it lacks the block. `false` means that it is too old there.
+/// means not yet: it lacks a block, or the commit of the conflicting block's
+/// height, which comes with the block after. `false` means that it is too old
+/// there.
 fn can_check(
     height: i64,
     ev: &Evidence,
     params: &EvidenceParams,
 ) -> Option<bool> {
-    if height <= ev.height() {
+    let needs = match ev {
+        Evidence::DuplicateVote(_) => ev.height(),
+        Evidence::LightClientAttack(attack) => {
+            attack.conflicting_block.signed_header.header.height + 1
+        }
+    };
+    if height <= needs {
         return None;
     }
     Some(height - ev.height() <= params.max_age_num_blocks)

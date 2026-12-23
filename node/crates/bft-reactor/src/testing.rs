@@ -1,16 +1,19 @@
 //! A node with real files, and an application that can fail.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nibiru_bft::{BoxError, EvidencePool, Signer, TxLimits, TxPool, TxPoolGuard};
+use nibiru_bft::{
+    BoxError, EvidencePool, Signer, TxLimits, TxPool, TxPoolGuard,
+};
 use nibiru_bft_consensus::Config;
 use nibiru_bft_state::{genesis_state, init_chain_state, Executor, Store};
 use nibiru_bft_types::proto::abci::*;
 use nibiru_bft_types::{
-    merkle, Bytes, ConsensusParams, Evidence, Proposal, PublicKey, State, Time, Validator,
-    ValidatorSet, Vote,
+    merkle, Bytes, ConsensusParams, Evidence, Proposal, PublicKey, State, Time,
+    Validator, ValidatorSet, Vote,
 };
 use nibiru_bft_wal::{FileSigner, Message, Record, Wal};
 use nibiru_node_abci::Application;
@@ -38,13 +41,19 @@ impl Home {
             store: store.clone(),
             calls: Calls::default(),
             fail_extend_at: Mutex::new(0),
+            noting: AtomicBool::new(true),
         };
-        Self { dir, store, app: Arc::new(app) }
+        Self {
+            dir,
+            store,
+            app: Arc::new(app),
+        }
     }
 
     pub fn signer(&self) -> FileSigner {
         let path = |name| self.dir.path().join(name);
-        FileSigner::load_or_generate(&path("key.json"), &path("state.json")).unwrap()
+        FileSigner::load_or_generate(&path("key.json"), &path("state.json"))
+            .unwrap()
     }
 
     pub fn parts(&self, refuse: bool, listener: Listener) -> Parts {
@@ -55,7 +64,11 @@ impl Home {
             Arc::new(NoEvidence),
             None,
         );
-        let signer = NotingSigner { signer: self.signer(), app: self.app.clone(), refuse };
+        let signer = NotingSigner {
+            signer: self.signer(),
+            app: self.app.clone(),
+            refuse,
+        };
         Parts {
             log: self.app.log.clone(),
             store: self.store.clone(),
@@ -77,7 +90,10 @@ pub fn genesis(homes: &[&Home], vote_extensions_enable_height: i64) -> State {
         "test-chain".into(),
         Time::from_unix_nanos(1_700_000_000_000_000_000),
         1,
-        ConsensusParams { vote_extensions_enable_height, ..Default::default() },
+        ConsensusParams {
+            vote_extensions_enable_height,
+            ..Default::default()
+        },
         ValidatorSet::new(validators).unwrap(),
         Bytes::new(),
     );
@@ -106,16 +122,29 @@ pub fn config(timeout_commit: Duration) -> Config {
 
 /// The last thing in the log that replay would use, or the end of a height.
 fn last_logged(log: &Path) -> String {
-    let mut reader = Wal::open(log).unwrap().after_end_height(0).unwrap().unwrap();
+    let mut reader = Wal::open(log)
+        .unwrap()
+        .after_end_height(0)
+        .unwrap()
+        .unwrap();
     let mut last = String::new();
     while let Some(entry) = reader.next_entry().unwrap() {
         last = match entry.record {
             Record::RoundState { .. } => continue,
             Record::Timeout { .. } => "Timeout".into(),
             Record::EndHeight(height) => format!("EndHeight {height}"),
-            Record::Message { message: Message::Proposal(_), .. } => "Proposal".into(),
-            Record::Message { message: Message::BlockPart { .. }, .. } => "BlockPart".into(),
-            Record::Message { message: Message::Vote(v), .. } => format!("{:?}", v.vote_type),
+            Record::Message {
+                message: Message::Proposal(_),
+                ..
+            } => "Proposal".into(),
+            Record::Message {
+                message: Message::BlockPart { .. },
+                ..
+            } => "BlockPart".into(),
+            Record::Message {
+                message: Message::Vote(v),
+                ..
+            } => format!("{:?}", v.vote_type),
         };
     }
     last
@@ -126,11 +155,17 @@ pub struct App {
     store: Arc<Store>,
     pub calls: Calls,
     pub fail_extend_at: Mutex<i64>,
+    /// Note each call. Reads the whole log every time, which takes long after
+    /// many heights.
+    pub noting: AtomicBool,
 }
 
 impl App {
     /// Notes the call and what was on disk by then.
     fn note(&self, call: &str) {
+        if !self.noting.load(Ordering::Relaxed) {
+            return;
+        }
         let call = format!("{call} after {}", last_logged(&self.log));
         self.calls.lock().unwrap().push(call);
     }
@@ -146,26 +181,46 @@ impl Application for App {
     fn check_tx(&self, _: RequestCheckTx) -> Result<ResponseCheckTx, Error> {
         unimplemented!()
     }
-    fn init_chain(&self, _: RequestInitChain) -> Result<ResponseInitChain, Error> {
+    fn init_chain(
+        &self,
+        _: RequestInitChain,
+    ) -> Result<ResponseInitChain, Error> {
         unimplemented!()
     }
 
-    fn extend_vote(&self, request: RequestExtendVote) -> Result<ResponseExtendVote, Error> {
+    fn extend_vote(
+        &self,
+        request: RequestExtendVote,
+    ) -> Result<ResponseExtendVote, Error> {
         if request.height == *self.fail_extend_at.lock().unwrap() {
             return Err(Error::Store("planned failure".into()));
         }
-        Ok(ResponseExtendVote { vote_extension: Bytes::from_static(b"extension") })
+        Ok(ResponseExtendVote {
+            vote_extension: Bytes::from_static(b"extension"),
+        })
     }
 
     fn finalize_block(
         &self,
         request: RequestFinalizeBlock,
     ) -> Result<ResponseFinalizeBlock, Error> {
-        assert_eq!(self.store.height().unwrap(), request.height, "the block is saved first");
+        assert_eq!(
+            self.store.height().unwrap(),
+            request.height,
+            "the block is saved first"
+        );
         self.note("finalize");
-        let tx_results = request.txs.iter().map(|_| ExecTxResult::default()).collect();
+        let tx_results = request
+            .txs
+            .iter()
+            .map(|_| ExecTxResult::default())
+            .collect();
         let app_hash = Bytes::copy_from_slice(&merkle::sha256(&request.hash));
-        Ok(ResponseFinalizeBlock { tx_results, app_hash, ..Default::default() })
+        Ok(ResponseFinalizeBlock {
+            tx_results,
+            app_hash,
+            ..Default::default()
+        })
     }
 
     fn commit(&self, _: RequestCommit) -> Result<ResponseCommit, Error> {
@@ -184,7 +239,11 @@ impl Signer for NotingSigner {
         self.signer.public_key()
     }
 
-    fn sign_vote(&mut self, chain_id: &str, vote: &mut Vote) -> Result<(), BoxError> {
+    fn sign_vote(
+        &mut self,
+        chain_id: &str,
+        vote: &mut Vote,
+    ) -> Result<(), BoxError> {
         if self.refuse {
             return Err("refused".into());
         }
@@ -192,7 +251,11 @@ impl Signer for NotingSigner {
         self.signer.sign_vote(chain_id, vote)
     }
 
-    fn sign_proposal(&mut self, chain_id: &str, proposal: &mut Proposal) -> Result<(), BoxError> {
+    fn sign_proposal(
+        &mut self,
+        chain_id: &str,
+        proposal: &mut Proposal,
+    ) -> Result<(), BoxError> {
         self.app.note("sign Proposal");
         self.signer.sign_proposal(chain_id, proposal)
     }

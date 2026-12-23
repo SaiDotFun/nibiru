@@ -29,9 +29,19 @@ impl TryFrom<u32> for Step {
     type Error = u32;
     fn try_from(number: u32) -> Result<Self, u32> {
         use Step::*;
-        let all =
-            [NewHeight, NewRound, Propose, Prevote, PrevoteWait, Precommit, PrecommitWait, Commit];
-        all.into_iter().find(|step| *step as u32 == number).ok_or(number)
+        let all = [
+            NewHeight,
+            NewRound,
+            Propose,
+            Prevote,
+            PrevoteWait,
+            Precommit,
+            PrecommitWait,
+            Commit,
+        ];
+        all.into_iter()
+            .find(|step| *step as u32 == number)
+            .ok_or(number)
     }
 }
 
@@ -82,7 +92,8 @@ impl Timeout {
     /// There is one timer. A new timeout replaces the last one scheduled, even
     /// one that has fired, only if it is for a later height, round or step.
     pub fn replaces(&self, last: &Timeout) -> bool {
-        (self.height, self.round, self.step) > (last.height, last.round, last.step)
+        (self.height, self.round, self.step)
+            > (last.height, last.round, last.step)
     }
 }
 
@@ -96,9 +107,20 @@ impl Timeout {
 pub enum Input {
     /// Begin round 0 at its start time. Send once, after log replay.
     Start,
-    Proposal { proposal: Proposal, peer: Option<PeerId> },
-    BlockPart { height: i64, round: i32, part: Part, peer: Option<PeerId> },
-    Vote { vote: Vote, peer: Option<PeerId> },
+    Proposal {
+        proposal: Proposal,
+        peer: Option<PeerId>,
+    },
+    BlockPart {
+        height: i64,
+        round: i32,
+        part: Part,
+        peer: Option<PeerId>,
+    },
+    Vote {
+        vote: Vote,
+        peer: Option<PeerId>,
+    },
     /// A peer says it saw +2/3 votes for `block_id` (`VoteSetMaj23Message`).
     PeerMaj23 {
         height: i64,
@@ -112,9 +134,17 @@ pub enum Input {
     TxsAvailable,
 
     /// Answer to `Action::CheckProposal`.
-    ProposalChecked { height: i64, round: i32, accepted: bool },
+    ProposalChecked {
+        height: i64,
+        round: i32,
+        accepted: bool,
+    },
     /// Answer to `Action::VerifyExtension`.
-    ExtensionVerified { vote: Vote, peer: Option<PeerId>, accepted: bool },
+    ExtensionVerified {
+        vote: Vote,
+        peer: Option<PeerId>,
+        accepted: bool,
+    },
     /// Answer to `Action::Commit`: the state after executing the block.
     Committed(ChainState),
 }
@@ -144,7 +174,11 @@ pub enum Action {
 
     /// Validate the block against the state, then ask the application
     /// (ProcessProposal). Rejected by either means `accepted: false`.
-    CheckProposal { height: i64, round: i32, block: Arc<Block> },
+    CheckProposal {
+        height: i64,
+        round: i32,
+        block: Arc<Block>,
+    },
 
     /// Sync the log, sign, and feed back `Input::Vote` with no peer.
     /// A signer that refuses is logged and sends nothing back.
@@ -152,11 +186,18 @@ pub enum Action {
     /// `block` is set for a precommit of a block. The driver then validates
     /// the block first and halts if it is invalid, because +2/3 prevoted it.
     /// If `extend` is set it also calls ExtendVote and signs the extension.
-    SignVote { vote: Vote, block: Option<Arc<Block>>, extend: bool },
+    SignVote {
+        vote: Vote,
+        block: Option<Arc<Block>>,
+        extend: bool,
+    },
 
     /// Ask the application about a peer's vote extension. The machine has
     /// checked both signatures.
-    VerifyExtension { vote: Vote, peer: Option<PeerId> },
+    VerifyExtension {
+        vote: Vote,
+        peer: Option<PeerId>,
+    },
 
     /// Decided. In order: validate the block, save it with `seen_commit`,
     /// write and sync the end-of-height log record, execute and commit, then
@@ -178,24 +219,68 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Height, round or step changed. Gossiped as `NewRoundStep`.
-    NewRoundStep { height: i64, round: i32, step: Step },
-    NewRound { height: i64, round: i32, proposer: Address },
-    CompleteProposal { height: i64, round: i32, block_id: BlockId },
+    NewRoundStep {
+        height: i64,
+        round: i32,
+        step: Step,
+    },
+    NewRound {
+        height: i64,
+        round: i32,
+        proposer: Address,
+    },
+    CompleteProposal {
+        height: i64,
+        round: i32,
+        block_id: BlockId,
+    },
     /// The parts to collect changed or a block became valid. Gossiped as
     /// `NewValidBlock`.
-    ValidBlock { height: i64, round: i32 },
+    ValidBlock {
+        height: i64,
+        round: i32,
+    },
     /// Gossiped as `HasVote`. Also counts as a useful message from `peer`.
-    VoteAdded { vote: Arc<Vote>, peer: Option<PeerId> },
+    VoteAdded {
+        vote: Arc<Vote>,
+        peer: Option<PeerId>,
+    },
     /// A useful message from `peer`.
-    PartAdded { height: i64, round: i32, index: u32, peer: Option<PeerId> },
-    Polka { height: i64, round: i32 },
-    Lock { height: i64, round: i32 },
-    Relock { height: i64, round: i32 },
-    Unlock { height: i64, round: i32 },
-    TimeoutPropose { height: i64, round: i32 },
-    TimeoutWait { height: i64, round: i32 },
+    PartAdded {
+        height: i64,
+        round: i32,
+        index: u32,
+        peer: Option<PeerId>,
+    },
+    Polka {
+        height: i64,
+        round: i32,
+    },
+    Lock {
+        height: i64,
+        round: i32,
+    },
+    Relock {
+        height: i64,
+        round: i32,
+    },
+    Unlock {
+        height: i64,
+        round: i32,
+    },
+    TimeoutPropose {
+        height: i64,
+        round: i32,
+    },
+    TimeoutWait {
+        height: i64,
+        round: i32,
+    },
     /// A message was refused. The state did not change.
-    Rejected { peer: Option<PeerId>, reason: Reject },
+    Rejected {
+        peer: Option<PeerId>,
+        reason: Reject,
+    },
 }
 
 /// Why a message was refused.

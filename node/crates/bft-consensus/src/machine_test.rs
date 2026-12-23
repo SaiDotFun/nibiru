@@ -41,7 +41,10 @@ fn a_node_without_a_key_waits_for_a_proposal() {
     t.start_round(0);
     assert!(t.rs().proposal.is_none());
     t.fire(Propose);
-    assert!(t.saw(&Event::TimeoutPropose { height: 1, round: 0 }));
+    assert!(t.saw(&Event::TimeoutPropose {
+        height: 1,
+        round: 0
+    }));
     assert_eq!(t.rs().step, Step::Prevote);
     assert_eq!(t.own(Prevote, 0), None);
 }
@@ -86,7 +89,12 @@ fn a_refused_block_gets_nil_votes() {
         if !accept {
             t.fire(PrevoteWait);
         }
-        t.assert_precommit(1, &want, if accept { 1 } else { -1 }, accept.then_some(&b));
+        t.assert_precommit(
+            1,
+            &want,
+            if accept { 1 } else { -1 },
+            accept.then_some(&b),
+        );
     }
 }
 
@@ -98,9 +106,12 @@ fn oversized_blocks_are_refused() {
     assert_eq!(b.id.parts.total, 4);
     let size = b.parts.byte_size() as i64;
     // (max_bytes, proposal accepted, block accepted)
-    for (max, proposal, block) in
-        [(size, true, true), (size - 1, true, false), (3 * i64::from(BLOCK_PART_SIZE), false, false), (-1, true, true)]
-    {
+    for (max, proposal, block) in [
+        (size, true, true),
+        (size - 1, true, false),
+        (3 * i64::from(BLOCK_PART_SIZE), false, false),
+        (-1, true, true),
+    ] {
         let mut t = Net::with(2, |_, state| state.max_block_bytes = max);
         t.start_round(1);
         t.propose(1, 1, -1, &b);
@@ -204,7 +215,10 @@ fn a_nil_polka_unlocks() {
     t.propose(1, 1, -1, &c);
     assert_eq!(t.own(Prevote, 1), Some(b.id));
     t.votes(Prevote, 1, &nil(), &ALL);
-    assert!(t.saw(&Event::Unlock { height: 1, round: 1 }));
+    assert!(t.saw(&Event::Unlock {
+        height: 1,
+        round: 1
+    }));
     t.assert_precommit(1, &nil(), -1, None);
     t.votes(Precommit, 1, &nil(), &[1, 2]);
     t.fire(PrecommitWait);
@@ -222,7 +236,10 @@ fn a_polka_for_an_unknown_block_unlocks_and_fetches_it() {
     // The proposal may still come.
     t.fire(PrevoteWait);
     t.assert_precommit(1, &nil(), -1, None);
-    assert_eq!(t.rs().proposal_block_parts.as_ref().unwrap().header(), &b.id.parts);
+    assert_eq!(
+        t.rs().proposal_block_parts.as_ref().unwrap().header(),
+        &b.id.parts
+    );
     t.propose(1, 1, -1, &b);
     t.votes(Precommit, 1, &nil(), &ALL);
     t.fire(PrecommitWait);
@@ -240,7 +257,8 @@ fn an_older_polka_does_not_unlock() {
     let mut t = Net::new(4);
     t.start_round(0);
     let a = t.proposed();
-    let hidden: Vec<_> = ALL.iter().map(|&i| t.sign(i, Prevote, 0, &a.id)).collect();
+    let hidden: Vec<_> =
+        ALL.iter().map(|&i| t.sign(i, Prevote, 0, &a.id)).collect();
     t.votes(Precommit, 0, &nil(), &ALL);
     assert_eq!(t.own(Precommit, 0), Some(nil()));
     t.fire(PrecommitWait);
@@ -260,7 +278,10 @@ fn an_older_polka_does_not_unlock() {
     for vote in hidden {
         t.vote(vote);
     }
-    assert!(!t.events.iter().any(|e| matches!(e, Event::NewRoundStep { .. })));
+    assert!(!t
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::NewRoundStep { .. })));
     assert_eq!(t.rs().locked_block.as_ref().unwrap().id, b.id);
 }
 
@@ -269,7 +290,8 @@ fn an_older_polka_does_not_unlock() {
 fn a_proposal_with_an_older_polka_does_not_unlock() {
     let mut t = Net::new(4);
     let (b0, b1) = (t.block(0), t.block(1));
-    let polka0: Vec<_> = ALL.iter().map(|&i| t.sign(i, Prevote, 0, &b0.id)).collect();
+    let polka0: Vec<_> =
+        ALL.iter().map(|&i| t.sign(i, Prevote, 0, &b0.id)).collect();
     t.start_round(1);
     t.propose(1, 1, -1, &b1);
     t.votes(Prevote, 1, &b1.id, &ALL);
@@ -284,7 +306,10 @@ fn a_proposal_with_an_older_polka_does_not_unlock() {
     for vote in polka0 {
         t.vote(vote);
     }
-    assert!(!t.saw(&Event::Unlock { height: 1, round: 2 }));
+    assert!(!t.saw(&Event::Unlock {
+        height: 1,
+        round: 2
+    }));
     assert_eq!(t.own(Prevote, 2), Some(b1.id));
 }
 
@@ -319,9 +344,15 @@ fn a_late_prevote_sets_the_valid_block() {
     t.votes(Prevote, 0, &nil(), &[2]);
     t.fire(PrevoteWait);
     t.assert_precommit(0, &nil(), -1, None);
-    assert_eq!((t.rs().valid_round, t.rs().valid_block.is_none()), (-1, true));
+    assert_eq!(
+        (t.rs().valid_round, t.rs().valid_block.is_none()),
+        (-1, true)
+    );
     t.votes(Prevote, 0, &b.id, &[3]);
-    assert!(t.saw(&Event::ValidBlock { height: 1, round: 0 }));
+    assert!(t.saw(&Event::ValidBlock {
+        height: 1,
+        round: 0
+    }));
     assert_eq!(t.rs().valid_round, 0);
     assert_eq!(t.rs().valid_block.as_ref().unwrap().id, b.id);
 }
@@ -335,7 +366,10 @@ fn a_late_proposal_sets_the_valid_block() {
     assert_eq!(t.own(Prevote, 1), Some(nil()));
     let b = t.block(1);
     t.votes(Prevote, 1, &b.id, &ALL);
-    assert!(t.saw(&Event::ValidBlock { height: 1, round: 1 }));
+    assert!(t.saw(&Event::ValidBlock {
+        height: 1,
+        round: 1
+    }));
     t.fire(PrevoteWait);
     t.assert_precommit(1, &nil(), -1, None);
     t.propose(1, 1, -1, &b);
@@ -354,7 +388,9 @@ fn vote_extensions_follow_the_enable_height() {
         (1, false, true, 0, false),
         (2, false, false, 0, true),
     ] {
-        let mut t = Net::with(3, |_, state| state.vote_extensions_enable_height = enable);
+        let mut t = Net::with(3, |_, state| {
+            state.vote_extensions_enable_height = enable
+        });
         t.start_round(0);
         let b = t.proposed();
         t.votes(Prevote, 0, &b.id, &[1, 2]);
@@ -364,7 +400,11 @@ fn vote_extensions_follow_the_enable_height() {
             t.vote(vote);
         }
         assert_eq!(t.verified, asked, "enable {enable}, present {present}");
-        assert_eq!(t.committed.len(), usize::from(commits), "enable {enable}, present {present}");
+        assert_eq!(
+            t.committed.len(),
+            usize::from(commits),
+            "enable {enable}, present {present}"
+        );
     }
 }
 
@@ -402,7 +442,9 @@ fn a_refused_extension_drops_the_vote() {
 #[test]
 fn invalid_votes_are_rejected() {
     for enable in [0, 1] {
-        let mut t = Net::with(2, |_, state| state.vote_extensions_enable_height = enable);
+        let mut t = Net::with(2, |_, state| {
+            state.vote_extensions_enable_height = enable
+        });
         t.start_round(0);
         let b = t.proposed();
         for spoil in [
@@ -417,11 +459,17 @@ fn invalid_votes_are_rejected() {
             t.vote(vote);
             assert!(matches!(
                 t.events[..],
-                [Event::Rejected { reason: Reject::Vote(_), .. }]
+                [Event::Rejected {
+                    reason: Reject::Vote(_),
+                    ..
+                }]
             ));
         }
         for height in [0, 2, i64::MAX] {
-            let vote = Vote { height, ..t.sign(1, Precommit, 0, &b.id) };
+            let vote = Vote {
+                height,
+                ..t.sign(1, Precommit, 0, &b.id)
+            };
             t.events.clear();
             t.vote(vote);
             assert!(t.events.is_empty());
@@ -482,11 +530,17 @@ fn a_commit_can_come_before_its_block_or_from_an_older_round() {
         let b = t.block(1);
         t.start_round(1);
         t.votes(Precommit, commit_round, &b.id, &ALL);
-        assert!(t.saw(&Event::ValidBlock { height: 1, round: 1 }));
+        assert!(t.saw(&Event::ValidBlock {
+            height: 1,
+            round: 1
+        }));
         let rs = t.rs();
         assert_eq!((rs.step, rs.commit_round), (Commit, commit_round));
         assert!(rs.proposal_block.is_none());
-        assert_eq!(rs.proposal_block_parts.as_ref().unwrap().header(), &b.id.parts);
+        assert_eq!(
+            rs.proposal_block_parts.as_ref().unwrap().header(),
+            &b.id.parts
+        );
         t.parts(1, &b);
         assert_eq!(t.committed, [b.id]);
         assert_eq!(t.rs().height, 2);
@@ -575,7 +629,11 @@ fn votes_during_the_commit_count_and_other_inputs_wait() {
     assert_eq!((t.rs().round, t.rs().step), (0, Commit));
     t.votes(Precommit, 0, &b.id, &[3]);
     t.commit();
-    assert_eq!((t.rs().height, t.rs().step), (2, Propose), "all in: no commit wait");
+    assert_eq!(
+        (t.rs().height, t.rs().step),
+        (2, Propose),
+        "all in: no commit wait"
+    );
 }
 
 /// TestStateOutputsBlockPartsStats, TestStateOutputVoteStats.
@@ -584,12 +642,25 @@ fn only_new_messages_count_for_a_peer() {
     let mut t = Net::new(2);
     t.start_round(1);
     let b = t.sized_block(1, 2 * BLOCK_PART_SIZE as usize);
-    let parts = |t: &Net| t.events.iter().filter(|e| matches!(e, Event::PartAdded { .. })).count();
-    let votes = |t: &Net| t.events.iter().filter(|e| matches!(e, Event::VoteAdded { .. })).count();
+    let parts = |t: &Net| {
+        t.events
+            .iter()
+            .filter(|e| matches!(e, Event::PartAdded { .. }))
+            .count()
+    };
+    let votes = |t: &Net| {
+        t.events
+            .iter()
+            .filter(|e| matches!(e, Event::VoteAdded { .. }))
+            .count()
+    };
     t.part(1, &b, 0);
     assert_eq!(parts(&t), 0, "nothing expected yet");
     let proposal = t.sign_proposal(1, 1, -1, &b);
-    t.input(Input::Proposal { proposal, peer: Some("peer".into()) });
+    t.input(Input::Proposal {
+        proposal,
+        peer: Some("peer".into()),
+    });
     t.part(1, &b, 0);
     t.part(1, &b, 0);
     t.part(0, &b, 0);
@@ -618,8 +689,12 @@ fn the_commit_wait_counts_from_the_decision() {
         let decided = t.now;
         t.now = plus(t.now, Duration::from_millis(300));
         t.commit();
-        assert_eq!(t.rs().start_time, plus(decided, Duration::from_millis(millis)));
-        let left = Duration::from_millis(millis).saturating_sub(Duration::from_millis(300));
+        assert_eq!(
+            t.rs().start_time,
+            plus(decided, Duration::from_millis(millis))
+        );
+        let left = Duration::from_millis(millis)
+            .saturating_sub(Duration::from_millis(300));
         assert_eq!(t.timer.unwrap().duration, left);
     }
 }
@@ -643,7 +718,9 @@ fn without_empty_blocks_a_round_waits_for_transactions() {
 #[test]
 fn empty_blocks_can_come_at_an_interval() {
     let interval = Duration::from_secs(5);
-    let mut t = Net::with(1, |config, _| config.create_empty_blocks_interval = interval);
+    let mut t = Net::with(1, |config, _| {
+        config.create_empty_blocks_interval = interval
+    });
     t.start_round(0);
     assert_eq!(t.committed.len(), 1);
     assert_eq!(t.timer.unwrap().duration, interval);
@@ -690,16 +767,25 @@ fn proposals_are_checked() {
         (below, Reject::ProposalPolRound),
     ] {
         t.events.clear();
-        t.input(Input::Proposal { proposal, peer: None });
+        t.input(Input::Proposal {
+            proposal,
+            peer: None,
+        });
         assert_eq!(t.events, [Event::Rejected { peer: None, reason }]);
     }
     for (height, round) in [(1, 0), (1, 2), (2, 1)] {
         let mut proposal = good.clone();
         (proposal.height, proposal.round) = (height, round);
-        t.input(Input::Proposal { proposal, peer: None });
+        t.input(Input::Proposal {
+            proposal,
+            peer: None,
+        });
         assert!(t.rs().proposal.is_none());
     }
-    t.input(Input::Proposal { proposal: good, peer: None });
+    t.input(Input::Proposal {
+        proposal: good,
+        peer: None,
+    });
     assert!(t.rs().proposal.is_some());
 }
 
@@ -714,12 +800,20 @@ fn a_stale_proposal_check_signs_nothing() {
     t.votes(Prevote, 0, &b.id, &ALL);
     t.assert_precommit(0, &b.id, 0, Some(&b));
     t.signed.clear();
-    t.input(Input::ProposalChecked { height: 1, round: 0, accepted: true });
+    t.input(Input::ProposalChecked {
+        height: 1,
+        round: 0,
+        accepted: true,
+    });
     assert!(t.signed.is_empty());
     t.votes(Precommit, 0, &nil(), &ALL);
     t.fire(PrecommitWait);
     t.signed.clear();
-    t.input(Input::ProposalChecked { height: 1, round: 0, accepted: true });
+    t.input(Input::ProposalChecked {
+        height: 1,
+        round: 0,
+        accepted: true,
+    });
     assert!(t.signed.is_empty());
 }
 
@@ -748,7 +842,13 @@ fn conflicting_votes_are_reported_and_a_claimed_majority_counts() {
     t.assert_precommit(0, &b.id, 0, Some(&b));
     t.events.clear();
     t.input(claim(&other.id));
-    assert!(matches!(t.events[..], [Event::Rejected { reason: Reject::PeerMaj23, .. }]));
+    assert!(matches!(
+        t.events[..],
+        [Event::Rejected {
+            reason: Reject::PeerMaj23,
+            ..
+        }]
+    ));
 }
 
 #[test]
@@ -768,14 +868,27 @@ fn timeouts_grow_by_round_and_old_ones_do_nothing() {
     t.start_round(3);
     let Timeout { duration, .. } = t.timer.unwrap();
     assert_eq!(duration, Duration::from_millis(40 + 3));
-    for (height, round, step) in
-        [(2, 3, Propose), (1, 2, PrecommitWait), (1, 3, NewRound), (0, 9, Propose)]
-    {
+    for (height, round, step) in [
+        (2, 3, Propose),
+        (1, 2, PrecommitWait),
+        (1, 3, NewRound),
+        (0, 9, Propose),
+    ] {
         t.events.clear();
-        t.input(Input::Timeout(Timeout { duration, height, round, step }));
+        t.input(Input::Timeout(Timeout {
+            duration,
+            height,
+            round,
+            step,
+        }));
         assert!(t.events.is_empty());
     }
-    let at = |height, round, step| Timeout { duration, height, round, step };
+    let at = |height, round, step| Timeout {
+        duration,
+        height,
+        round,
+        step,
+    };
     assert!(at(1, 0, PREVOTE_STEP).replaces(&at(1, 0, Propose)));
     assert!(!at(1, 0, Propose).replaces(&at(1, 0, Propose)));
     assert!(!at(1, 0, PrecommitWait).replaces(&at(1, 1, NewRound)));
