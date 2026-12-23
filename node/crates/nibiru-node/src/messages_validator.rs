@@ -9,7 +9,8 @@ use prost::Message;
 
 use crate::block::STAKING;
 use crate::messages::{
-    account, action, decode, object, operator, positive_coin, Call,
+    account, action, decode, json_coin, nil_number, object, operator, positive,
+    positive_coin, proto_int, Call,
 };
 use crate::messages_params::{proto_decimal, show, Decimal, ONE};
 use crate::tx::go_json;
@@ -41,6 +42,15 @@ struct PubKey {
     key: Vec<u8>,
 }
 
+/// The numbers that `MsgEditValidator` may leave out.
+#[derive(Clone, PartialEq, prost::Message)]
+struct OptionalNumbers {
+    #[prost(string, optional, tag = "3")]
+    commission_rate: Option<String>,
+    #[prost(string, optional, tag = "4")]
+    min_self_delegation: Option<String>,
+}
+
 fn invalid(text: &str) -> wasm::Error {
     sdk::INVALID_REQUEST.wrap(text)
 }
@@ -64,20 +74,26 @@ fn commission(c: &Option<staking::CommissionRates>) -> wasm::Result<String> {
     let rates = [&c.max_change_rate, &c.max_rate, &c.rate]
         .map(|text| proto_decimal(text));
     let [change, max, rate] = rates;
-    let (change, max, rate) = match (change?, max?, rate?) {
-        (None, None, None) => return Err(invalid("empty commission")),
-        (Some(change), Some(max), Some(rate)) => (change, max, rate),
-        // Go reads a number that is not there.
-        _ => return Err(fees::sdk::panicked("nil commission rate").into()),
-    };
-    let refusal = match () {
-        _ if max < 0 => NEGATIVE,
-        _ if max > ONE => HUGE,
+    let (change, max, rate) = (change?, max?, rate?);
+    if (change, max, rate) == (None, None, None) {
+        return Err(invalid("empty commission"));
+    }
+    // Go panics on an empty rate when its turn comes.
+    let max = max.ok_or_else(nil_number)?;
+    if max < 0 {
+        return Err(NEGATIVE.error());
+    }
+    if max > ONE {
+        return Err(HUGE.error());
+    }
+    let rate = rate.ok_or_else(nil_number)?;
+    let refusal = match change {
         _ if rate < 0 => NEGATIVE,
         _ if rate > max => ABOVE_MAX,
-        _ if change < 0 => NEGATIVE_CHANGE,
-        _ if change > max => CHANGE_ABOVE_MAX,
-        _ => {
+        None => return Err(nil_number()),
+        Some(change) if change < 0 => NEGATIVE_CHANGE,
+        Some(change) if change > max => CHANGE_ABOVE_MAX,
+        Some(change) => {
             let json = |rate: Decimal| go_json(&show(rate));
             return Ok(object(&[
                 ("max_change_rate", json(change)),
@@ -90,13 +106,9 @@ fn commission(c: &Option<staking::CommissionRates>) -> wasm::Result<String> {
 }
 
 fn min_self_delegation(text: &str) -> wasm::Result<U256> {
-    let digits = !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
-    U256::from_str_radix(text, 10)
-        .ok()
-        .filter(|amount| digits && !amount.is_zero())
-        .ok_or_else(|| {
-            invalid("minimum self delegation must be a positive integer")
-        })
+    positive(proto_int(text)?)?.ok_or_else(|| {
+        invalid("minimum self delegation must be a positive integer")
+    })
 }
 
 pub(crate) fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
@@ -115,9 +127,7 @@ pub(crate) fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
             let description = description(&m.description)?;
             let commission = commission(&m.commission)?;
             let least = min_self_delegation(&m.min_self_delegation)?;
-            let amount = m.value.as_ref().map(|coin| &coin.amount[..]);
-            let amount = U256::from_str_radix(amount.unwrap_or_default(), 10);
-            if amount.is_ok_and(|amount| amount < least) {
+            if value.amount < least {
                 return Err(BELOW_MINIMUM.error());
             }
             let pubkey = PubKey::decode(&key.value[..])
@@ -129,7 +139,7 @@ pub(crate) fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
                     ("description", description),
                     ("min_self_delegation", go_json(&least.to_string())),
                     ("pubkey", go_json(&STANDARD.encode(pubkey.key))),
-                    ("value", value),
+                    ("value", go_json(&json_coin(&value))),
                 ],
             );
             let call = Call::new(STAKING, signer, json);
@@ -150,11 +160,16 @@ pub(crate) fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
             let m: staking::MsgEditValidator = decode(msg)?;
             let signer = operator(VALIDATOR, &m.validator_address)?;
             let description = description(&m.description)?;
-            let least = match &m.min_self_delegation[..] {
-                "" => "null".into(),
-                text => go_json(&min_self_delegation(text)?.to_string()),
+            // Go panics on a number that is there but empty.
+            let there: OptionalNumbers = decode(msg)?;
+            let least = match there.min_self_delegation {
+                None => "null".into(),
+                Some(text) => go_json(&min_self_delegation(&text)?.to_string()),
             };
             let rate = match proto_decimal(&m.commission_rate)? {
+                None if there.commission_rate.is_some() => {
+                    return Err(nil_number())
+                }
                 None => "null".into(),
                 Some(rate) if (0..=ONE).contains(&rate) => go_json(&show(rate)),
                 Some(_) => {
