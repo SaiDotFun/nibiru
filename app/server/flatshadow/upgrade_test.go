@@ -13,6 +13,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -117,4 +118,23 @@ func TestCommittedPlanWithoutTheContract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want.Height, plan.Height)
 	require.Equal(t, want.Name, plan.Name)
+}
+
+// The node can prune the height while the status reads it.
+func TestThePlanAtAPrunedHeight(t *testing.T) {
+	n := newNode(t)
+	n.app.CommitMultiStore().SetPruning(pruningtypes.NewPruningOptions(pruningtypes.PruningEverything))
+	n.blocks(25) // it prunes every 10 blocks
+	_, err := planAt(n.db, n.height)
+	require.NoError(t, err)
+	_, failed := planAt(n.db, 2)
+	require.Error(t, failed, "and not a panic")
+
+	s := &Shadow{}
+	require.NoError(t, s.planned(nil))
+	require.NoError(t, s.planned(failed), "the last answer")
+	require.ErrorIs(t, s.planned(errUpgradePlanned), errUpgradePlanned)
+	require.ErrorIs(t, s.planned(failed), errUpgradePlanned, "the last answer")
+	s.planReadAt = time.Now().Add(-2 * statusStale)
+	require.Equal(t, failed, s.planned(failed), "reads keep failing")
 }

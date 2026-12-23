@@ -83,7 +83,7 @@ func (s *Shadow) status() Status {
 
 	if err := s.refuseDiffers(); err != nil {
 		out.Missing = err.Error()
-	} else if err := s.refuseUpgrade(s.appDB, s.switchAt); err != nil {
+	} else if err := s.planned(s.refuseUpgrade(s.appDB, s.switchAt)); err != nil {
 		out.Missing = err.Error()
 	} else if err := s.guard.Err(); err != nil {
 		out.Missing = "there is no usable flat copy, restart the node to import it again: " + err.Error()

@@ -72,6 +72,8 @@ type Shadow struct {
 	rebuilt         bool          // this start has imported the stopped application
 	progress        progress      // for the status
 	told            chan struct{} // closed when no status is written any more
+	lastPlan        error         // the last answer about a planned upgrade
+	planReadAt      time.Time
 	done            chan struct{}
 	store           atomic.Pointer[multi.Store] // set while following
 	imported        atomic.Int64                // progress reports of the running import

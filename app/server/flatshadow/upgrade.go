@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 
@@ -21,6 +22,8 @@ var (
 	upgradeContractKey = []byte{0x04}
 	// pendingUpgradeKey is PENDING of the x-upgrade contract.
 	pendingUpgradeKey = []byte("pending")
+
+	errUpgradePlanned = errors.New("a chain upgrade is planned")
 )
 
 // refuseUpgrade fails if a chain upgrade is planned at height. Its changes to the
@@ -45,10 +48,22 @@ func (s *Shadow) refuseUpgrade(appDB dbm.DB, height int64) error {
 		}
 	}
 	if plan.Height == height {
-		return fmt.Errorf("--%s: upgrade %q runs at height %d; choose a later height, the same on all validators",
-			SwitchFlag, plan.Name, height)
+		return fmt.Errorf("--%s: %w: upgrade %q runs at height %d; choose a later height, the same on all validators",
+			SwitchFlag, errUpgradePlanned, plan.Name, height)
 	}
 	return nil
+}
+
+// planned takes the answer of refuseUpgrade for the status of a running node,
+// which can prune the height that is being read. If the read failed, it repeats
+// the last answer, unless reads keep failing.
+func (s *Shadow) planned(err error) error {
+	if err == nil || errors.Is(err, errUpgradePlanned) {
+		s.lastPlan, s.planReadAt = err, time.Now()
+	} else if time.Since(s.planReadAt) < statusStale {
+		return s.lastPlan
+	}
+	return err
 }
 
 // committedPlan returns the planned chain upgrade in the last committed state of
@@ -61,6 +76,16 @@ func committedPlan(db dbm.DB) (plan upgradetypes.Plan, err error) {
 	if height == 0 {
 		return plan, nil
 	}
+	return planAt(db, height)
+}
+
+func planAt(db dbm.DB, height int64) (plan upgradetypes.Plan, err error) {
+	defer func() {
+		// IAVL panics if a running node prunes the height meanwhile.
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
 	upgradeKey, wasmKey := types.NewKVStoreKey(upgradetypes.StoreKey), types.NewKVStoreKey(wasmtypes.StoreKey)
 	store := rootmulti.NewStore(db, log.NewNopLogger())
 	store.SetIAVLDisableFastNode(true) // loading must not build the fast index
