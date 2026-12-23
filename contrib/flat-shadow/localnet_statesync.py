@@ -31,7 +31,7 @@ import time
 
 from localnet import (OTHER, P2P_PORT, REPO, WNIBI, Failed, Localnet, attempt, check, edit, equal,
                       finish, run, setup)
-from localnet4 import CHAIN_ID, block_id, imported, returned
+from localnet4 import CHAIN_ID, block_id, returned
 
 A_HOST, B_HOST = "127.0.0.30", "127.0.0.31"
 TRIES = 5  # per kill: a small state restores in milliseconds
@@ -54,6 +54,13 @@ def wait_for(ready, what, limit=300):
             return value
         time.sleep(0.02)
     raise Failed(f"no {what} within {limit} s")
+
+
+def imported(flat_import, net):
+    """Import at any size. Returns the height and its IAVL app hash."""
+    out = run(flat_import, "-source", f"{net.home}/data", "-dest", f"{net.home}/data", timeout=1800)
+    return (int(re.search(r"^height +(\d+)", out, re.M)[1]),
+            re.search(r"^IAVL app hash +(\w+)", out, re.M)[1])
 
 
 def small_genesis(a):
@@ -275,7 +282,7 @@ def milestone(nodes, flat_import, out, records, base_home, kills):
 
     def agree(b, first, height, want):
         """B's own app returned A's hash for first to height, and has A's state."""
-        b.wait(height + 1)
+        b.wait(height + 1, limit=600)
         a.wait(height + 1)
         wrong = [h for h in range(first, height + 1) if returned(a, h) != returned(b, h)]
         check(not wrong, f"same app hash returned for heights {first} to {height}"
@@ -300,12 +307,14 @@ def milestone(nodes, flat_import, out, records, base_home, kills):
     a.stop()
 
     print("== Import")
-    H, iavl_hash, _ = imported(flat_import, a)
+    start = time.time()
+    H, iavl_hash = imported(flat_import, a)
+    print(f"imported in {time.time() - start:.0f} s")
 
     print(f"== Flat, H = {H}")
     # Keep every snapshot, so that none goes away while B fetches it. A large one
     # takes many blocks to write, and A should not write while B is measured.
-    interval = 40 if large else 5
+    interval = 200 if base_home else 40 if records else 5
     a.flags = ["--state-sync.snapshot-interval", str(interval),
                "--state-sync.snapshot-keep-recent", "0", "--log_level", "info"]
     a.start_flat()
@@ -314,9 +323,9 @@ def milestone(nodes, flat_import, out, records, base_home, kills):
     changed = change()
 
     # The light client also needs the two headers after a snapshot.
-    a.wait(changed + interval + 3, limit=300)
+    a.wait(changed + interval + 3, limit=900)
     wait_for(lambda: a.output().count("completed state snapshot") == len(snapshots(a)),
-             "completed snapshot")
+             "completed snapshot", 900)
     taken = snapshots(a)
     check(taken and H < taken[0] and changed <= taken[-1], f"snapshots only above H: {taken}")
 
