@@ -26,7 +26,9 @@ fn the_reported_height_is_the_highest_one_the_node_can_serve() {
     std::thread::spawn(move || watch_height(&url, &seen));
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while progress.latest.load(Ordering::Relaxed) != 6 && Instant::now() < deadline {
+    while progress.latest.load(Ordering::Relaxed) != 6
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(progress.latest.load(Ordering::Relaxed), 6);

@@ -20,7 +20,10 @@ impl<E: Engine> Engine for Counted<E> {
     type Snapshot = CountedSnapshot<E::Snapshot>;
 
     fn snapshot(&self) -> Result<Self::Snapshot> {
-        Ok(CountedSnapshot { snapshot: self.engine.snapshot()?, reads: self.reads.clone() })
+        Ok(CountedSnapshot {
+            snapshot: self.engine.snapshot()?,
+            reads: self.reads.clone(),
+        })
     }
 
     fn commit(&self, entries: Vec<Entry>) -> Result<()> {
@@ -38,7 +41,13 @@ impl<S: Snapshot> Snapshot for CountedSnapshot<S> {
         self.snapshot.get(table, key)
     }
 
-    fn range(&self, table: Table, first: &[u8], last: &[u8], reverse: bool) -> Result<EntryIter> {
+    fn range(
+        &self,
+        table: Table,
+        first: &[u8],
+        last: &[u8],
+        reverse: bool,
+    ) -> Result<EntryIter> {
         let reads = self.reads.clone();
         let entries = self.snapshot.range(table, first, last, reverse)?;
         Ok(Box::new(entries.inspect(move |_| {

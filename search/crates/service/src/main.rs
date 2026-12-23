@@ -93,7 +93,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         path.push(".evm");
         path.into()
     });
-    let evm = Arc::new(evm::open(&evm_db, &store, &args.chain_id, args.first_height)?);
+    let evm = Arc::new(evm::open(
+        &evm_db,
+        &store,
+        &args.chain_id,
+        args.first_height,
+    )?);
 
     let search_time = Duration::from_secs(args.search_seconds);
     let mut urls = vec![args.node.clone(), archive_url.clone()];
@@ -142,7 +147,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
             config.first_height = args.first_height;
             config.history_blocks_per_second = args.blocks_per_second;
             let report = |e: &_| eprintln!("retrying: {e}");
-            nibiru_search_backfill::run(&*store, &mut live, &mut archive, &config, &stop, &report)
+            nibiru_search_backfill::run(
+                &*store,
+                &mut live,
+                &mut archive,
+                &config,
+                &stop,
+                &report,
+            )
         })
     };
     tokio::pin!(ingest);
@@ -166,10 +178,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 
 /// Waits for a node that is not up yet.
-fn connect(url: &str, stop: &AtomicBool) -> nibiru_search_types::Result<RpcSource> {
+fn connect(
+    url: &str,
+    stop: &AtomicBool,
+) -> nibiru_search_types::Result<RpcSource> {
     loop {
         match RpcSource::connect(url, Options::default()) {
-            Err(e) if !stop.load(Ordering::Relaxed) => eprintln!("connecting to {url}: {e}"),
+            Err(e) if !stop.load(Ordering::Relaxed) => {
+                eprintln!("connecting to {url}: {e}")
+            }
             other => return other,
         }
         std::thread::sleep(Duration::from_secs(1));
