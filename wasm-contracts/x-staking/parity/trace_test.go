@@ -301,15 +301,27 @@ func (f *fixture) dec(choices ...string) sdk.Dec {
 
 func coinOf(c sdk.Coin) obj { return obj{"denom": c.Denom, "amount": c.Amount.String()} }
 
-func (f *fixture) validator() sdk.ValAddress {
+// operator is any account. validator is usually one that exists.
+func (f *fixture) operator() sdk.ValAddress {
 	return sdk.ValAddress(f.delegators[f.rng.Intn(len(f.delegators))])
 }
 
+func (f *fixture) validator() sdk.ValAddress {
+	validators := f.rec.k.GetAllValidators(f.ctx)
+	if len(validators) == 0 || f.rng.Intn(15) == 0 {
+		return f.operator()
+	}
+	return validators[f.rng.Intn(len(validators))].GetOperator()
+}
+
 func (f *fixture) create() {
-	operator := f.validator()
+	operator := f.operator()
 	pk := f.keys[f.rng.Intn(len(f.keys))].PubKey()
-	rates := types.NewCommissionRates(f.dec("0.01", "0.05", "0.1"), f.dec("0.05", "0.2", "1"), f.dec("0.01", "0.3"))
+	rates := types.NewCommissionRates(f.dec("0.01", "0.05", "0.05", "0.05", "0.1"), f.dec("0.05", "0.2", "0.2", "1"), f.dec("0.01", "0.01", "0.3"))
 	value, minSelf := f.amount(), sdk.NewInt(1+f.rng.Int63n(2000))
+	if f.rng.Intn(4) > 0 {
+		value = sdk.NewInt64Coin(denom, 2_000_000+f.rng.Int63n(50_000_000))
+	}
 	msg, err := types.NewMsgCreateValidator(operator, pk, value, types.Description{Moniker: "val"}, rates, minSelf)
 	if err != nil {
 		panic(err)
@@ -449,7 +461,7 @@ func (f *fixture) slash() {
 	}
 	height := f.ctx.BlockHeight() - f.rng.Int63n(12)
 	power := v.PotentialConsensusPower(sdk.DefaultPowerReduction) + f.rng.Int63n(3)
-	factor := f.dec("0.0001", "0.05", "0.05", "0.333333333333333333", "0.5", "1")
+	factor := f.dec("0.0001", "0.0001", "0.05", "0.05", "0.05", "0.05", "0.333333333333333333", "0.5", "1")
 	jail := f.rng.Intn(3) == 0
 	f.slashing("slash", obj{
 		"consensus_address": cons.Bytes(), "infraction_height": strconv.FormatInt(height, 10),
@@ -470,6 +482,12 @@ func (f *fixture) slashing(name string, fields obj, call func(ctx sdk.Context) (
 
 func (f *fixture) unjail() {
 	cons := sdk.ConsAddress(f.keys[f.rng.Intn(8)].PubKey().Address())
+	for _, v := range f.rec.k.GetAllValidators(f.ctx) {
+		if v.Jailed && f.rng.Intn(4) > 0 {
+			cons, _ = v.GetConsAddr()
+			break
+		}
+	}
 	f.slashing("unjail", obj{"consensus_address": cons.Bytes()}, func(ctx sdk.Context) (any, error) {
 		f.rec.k.Unjail(ctx, cons)
 		return nil, nil
@@ -502,7 +520,7 @@ func (f *fixture) run(steps int) {
 		weight int
 		call   func()
 	}{
-		{6, f.create}, {4, f.edit}, {14, f.delegate}, {14, f.undelegate}, {12, f.redelegate}, {8, f.cancel},
+		{10, f.create}, {4, f.edit}, {14, f.delegate}, {14, f.undelegate}, {12, f.redelegate}, {8, f.cancel},
 		{6, f.slash}, {6, f.unjail}, {20, f.endBlock},
 	}
 	total := 0

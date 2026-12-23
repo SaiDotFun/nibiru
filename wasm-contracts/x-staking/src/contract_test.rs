@@ -185,7 +185,7 @@ fn updates_json(data: &Binary) -> Value {
             let Some(Sum::Ed25519(key)) = update.pub_key.unwrap().sum else {
                 panic!("key type")
             };
-            json!({"pubkey": Binary::from(key), "power": update.power})
+            json!({"pubkey": Binary::from(key.to_vec()), "power": update.power})
         })
         .collect()
 }
