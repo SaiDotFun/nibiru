@@ -20,6 +20,9 @@ import (
 // the app hash, so every validator has to switch at the same height.
 const StoreFlag = "flat-store"
 
+// usedFile exists once a node has opened the flat database as its state.
+const usedFile = "flat-store.used"
+
 // OpenStore opens the flat database as the application's own. It must hold an
 // adopted import, because an empty one would start a new chain. Only a node
 // that joins by state sync may start empty; if it already has blocks, the
@@ -36,14 +39,37 @@ func OpenStore(dataDir string, stateSync bool, logger log.Logger) (dbm.DB, error
 	if err := s.checkStore(db, raw, stateSync); err != nil {
 		return nil, errors.Join(fmt.Errorf("--%s: %s: %w", StoreFlag, s.path(flatName), err), db.Close())
 	}
-	// From here on this is the node's state, which the shadow must not touch.
-	if err := os.Remove(filepath.Join(dataDir, ownedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, errors.Join(err, db.Close())
-	}
-	if err := syncDir(dataDir); err != nil {
+	if err := own(dataDir); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return db, nil
+}
+
+// own records that the flat database is the node's state from here on. A crash
+// between the steps leaves neither mark, which is right: no block has run, and
+// the shadow refuses a database that it does not own.
+func own(dataDir string) error {
+	if err := os.Remove(filepath.Join(dataDir, ownedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := syncDir(dataDir); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, usedFile), nil, 0o600); err != nil {
+		return err
+	}
+	return syncDir(dataDir)
+}
+
+// OwnsStore reports whether the node's state is in the flat database, so that
+// application.db is out of date. It opens no database. An import that no node
+// has started on does not count.
+func OwnsStore(dataDir string) (bool, error) {
+	used, err := exists(filepath.Join(dataDir, usedFile))
+	if err != nil || !used {
+		return false, err
+	}
+	return exists((&Shadow{dataDir: dataDir}).path(flatName))
 }
 
 func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {

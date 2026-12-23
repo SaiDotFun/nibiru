@@ -288,6 +288,14 @@ func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
 func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 	dataDir := filepath.Join(home, "data")
 	if !ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		// application.db is still at the height before the switch, and running
+		// the next block on it would fork this node from its own state.
+		if flat, err := flatshadow.OwnsStore(dataDir); err != nil {
+			return nil, err
+		} else if flat {
+			return nil, fmt.Errorf("this node's state is in %s: start it with --%s",
+				filepath.Join(dataDir, "flat.db"), flatshadow.StoreFlag)
+		}
 		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
 	}
 	if ctx.Viper.GetBool(flatshadow.Flag) {
