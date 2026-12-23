@@ -17,7 +17,7 @@ pub fn zero_gas_actors(
     contract: Option<&[u8]>,
 ) -> Result<ZeroGasActors> {
     if let Some(contract) = contract {
-        let key = [&[3], contract, b"zero_gas_actors"].concat();
+        let key = [&[3u8][..], contract, b"zero_gas_actors"].concat();
         // With a missing or malformed record Go goes on, and nobody is exempt.
         return Ok(store
             .get(&store_key("wasm", &key))?
@@ -78,7 +78,7 @@ mod tests {
         module_record(&mut state);
         let role = store_key("wasm", b"\x11x/sudo");
         state.0.insert(role, CONTRACT.to_vec());
-        let key = [&[3], &CONTRACT[..], b"zero_gas_actors"].concat();
+        let key = [&[3u8][..], &CONTRACT[..], b"zero_gas_actors"].concat();
         assert_eq!(senders(&state), (vec![], 1000 + 3 * 48));
 
         let json = br#"{"senders":["contract"],"contracts":[],"always_zero_gas_contracts":[]}"#;

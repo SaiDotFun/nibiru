@@ -258,7 +258,10 @@ fn exempts_the_same_transactions_through_the_sudo_contract() {
         run(v, &mut state)
             .result
             .map(|a| a.zero_gas)
-            .map_err(|e| e.to_string())
+            .map_err(|e| match e {
+                Error::Abci { code, .. } => code,
+                Error::Node(e) => panic!("{}: {e}", v.name),
+            })
     };
     let mut exempt = 0;
     for v in &file.vectors {
@@ -276,7 +279,7 @@ fn exempts_the_same_transactions_through_the_sudo_contract() {
         state.0.insert(
             store_key(
                 "wasm",
-                &[&[3], &contract[..], b"zero_gas_actors"].concat(),
+                &[&[3u8][..], &contract[..], b"zero_gas_actors"].concat(),
             ),
             serde_json::to_vec(&actors).unwrap(),
         );
