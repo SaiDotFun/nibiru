@@ -163,6 +163,17 @@ async fn a_flood_does_not_crowd_out_others() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ends_with_an_error_if_the_application_fails() {
+    let (a, b) = (start(0).await, start(0).await);
+    a.switch.dial(b.addr).await.unwrap();
+    b.app.fails.store(true, SeqCst);
+    a.pool.check_tx(tx(0), None).unwrap();
+    let ended = timeout(Duration::from_secs(20), b.running).await;
+    let error = ended.expect("ends").unwrap().unwrap_err();
+    assert!(error.to_string().contains("the disk is full"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ends_with_an_error_if_the_application_panics() {
     let (a, b) = (start(0).await, start(0).await);
     a.switch.dial(b.addr).await.unwrap();

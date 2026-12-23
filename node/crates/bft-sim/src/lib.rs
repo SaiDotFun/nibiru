@@ -22,4 +22,6 @@ pub use shrink::shrink;
 pub use sim::{run, Failure, Kind, Report, Seen, SITUATIONS};
 
 #[cfg(test)]
+mod localnet_test;
+#[cfg(test)]
 mod sim_test;

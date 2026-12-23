@@ -61,6 +61,7 @@ pub const SITUATIONS: [&str; 13] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub seed: u64,
+    pub slow_answers: bool,
     pub at: Millis,
     pub kind: Kind,
     pub reason: String,
@@ -78,7 +79,12 @@ pub enum Kind {
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "seed {} at {} ms: {}", self.seed, self.at, self.reason)
+        let answers = if self.slow_answers { "slow" } else { "at once" };
+        write!(
+            f,
+            "seed {} at {} ms, answers {answers}: {}",
+            self.seed, self.at, self.reason
+        )
     }
 }
 
@@ -87,6 +93,7 @@ pub fn run(scenario: &Scenario, print: bool) -> Result<Report, Failure> {
     let mut sim = Sim::new(scenario, print);
     sim.run().map_err(|(kind, reason)| Failure {
         seed: scenario.seed,
+        slow_answers: scenario.slow_answers,
         at: sim.queue.now(),
         kind,
         reason,

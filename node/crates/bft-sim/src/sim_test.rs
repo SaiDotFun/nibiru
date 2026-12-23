@@ -9,11 +9,20 @@ fn passes(scenario: &Scenario) -> Report {
 #[test]
 fn random_seeds_agree_and_make_progress() {
     let reports: Vec<_> = (0..30)
-        .map(|seed| passes(&Scenario::random(seed)))
+        .flat_map(Scenario::both)
+        .map(|scenario| passes(&scenario))
         .collect();
     for situation in SITUATIONS {
         let reached = reports.iter().any(|r| r.seen.contains_key(situation));
         assert!(reached, "no run reached: {situation}");
+    }
+}
+
+/// Seeds that found a fault once.
+#[test]
+fn seeds_that_failed_before_pass() {
+    for scenario in [16, 605].into_iter().flat_map(Scenario::both) {
+        passes(&scenario);
     }
 }
 
