@@ -388,6 +388,20 @@ func (g *gen) coins() []sdk.Coin {
 	return out
 }
 
+// multiSignature nests other multisignatures among its parts. The number of
+// parts often differs from the number of sign modes.
+func (g *gen) multiSignature(depth int) []byte {
+	m := &cryptotypes.MultiSignature{}
+	for range g.rng.Intn(4) {
+		part := g.bytes(8)
+		if depth < 3 && g.rng.Intn(2) == 0 {
+			part = g.multiSignature(depth + 1)
+		}
+		m.Signatures = append(m.Signatures, part)
+	}
+	return marshal(m)
+}
+
 func (g *gen) tx(msgs ...*codectypes.Any) []byte {
 	body := &txtypes.TxBody{Messages: msgs, Memo: g.string(), TimeoutHeight: pick[uint64](g, 0, 0, 5)}
 	if g.rng.Intn(12) == 0 {
@@ -413,7 +427,7 @@ func (g *gen) tx(msgs ...*codectypes.Any) []byte {
 	for range max(g.rng.Intn(3), len(auth.SignerInfos)-g.rng.Intn(2)) {
 		sig := g.bytes(65)
 		if g.rng.Intn(2) == 0 {
-			sig = marshal(&cryptotypes.MultiSignature{Signatures: [][]byte{g.bytes(8), g.bytes(8)}})
+			sig = g.multiSignature(0)
 		}
 		raw.Signatures = append(raw.Signatures, sig)
 	}
@@ -505,6 +519,24 @@ func (g *gen) handmade() []Vector {
 	add("not a message", tx(sized(1, wrap("/cosmos.crypto.secp256k1.PubKey", nil)), auth))
 	add("empty type URL", tx(sized(1, sized(2, nil)), auth))
 	add("fee merged", tx(body, join(auth, sized(2, sized(3, []byte("payer"))))))
+	// A malformed nested multisignature before a mode that has no signature.
+	key, err := codectypes.NewAnyWithValue(&multisig.LegacyAminoPubKey{Threshold: 1})
+	must(err)
+	single := &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Single_{Single: &txtypes.ModeInfo_Single{Mode: 1}}}
+	multi := func(modes ...*txtypes.ModeInfo) *txtypes.ModeInfo {
+		return &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Multi_{Multi: &txtypes.ModeInfo_Multi{ModeInfos: modes}}}
+	}
+	signed := func(mode *txtypes.ModeInfo, parts ...[]byte) []byte {
+		info := &txtypes.AuthInfo{
+			Fee:         &txtypes.Fee{GasLimit: 100},
+			SignerInfos: []*txtypes.SignerInfo{{PublicKey: key, ModeInfo: mode}},
+		}
+		sig := marshal(&cryptotypes.MultiSignature{Signatures: parts})
+		return join(sized(1, body), sized(2, marshal(info)), sized(3, sig))
+	}
+	add("malformed part before a missing one", signed(multi(multi(single), single), []byte("junk")))
+	add("missing part", signed(multi(single, single), []byte("a")))
+	add("missing part before a malformed one", signed(multi(single, multi(single)), []byte("a")))
 	bad := []byte("a\xff\xc3b\xe2\x82")
 	add("invalid UTF-8 memo", tx(join(body, sized(2, bad)), auth))
 	add("invalid UTF-8 recipient", tx(sized(1, wrap(sendURL, join(
