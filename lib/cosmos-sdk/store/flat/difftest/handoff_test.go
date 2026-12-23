@@ -113,22 +113,29 @@ func (h handoff) report(fs *CrashFS, rng *rand.Rand) (id types.CommitID, adopted
 	return node.MS.LastCommitID(), true, node.CheckHistory(h.height, rng)
 }
 
-func (h handoff) check(fs *CrashFS, rng *rand.Rand) (stage string, err error) {
+// check returns where a restarted node stands: "iavl", "adopted" or "flat". It
+// fails if the node reports anything but the IAVL hash at the import height, or
+// the flat hash at a later height up to the given one.
+func (h handoff) check(fs *CrashFS, until int64, rng *rand.Rand) (stage string, err error) {
 	id, adopted, err := h.report(fs, rng)
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case id.Version == h.height && string(id.Hash) == string(h.iavlHash):
-		if adopted {
-			return "adopted", nil
-		}
-		return "iavl", nil
-	case adopted && id.Version == h.height+1 && string(id.Hash) == string(h.flat[h.height]):
-		return "flat", nil
+	want := h.iavlHash
+	stage = "iavl"
+	if adopted {
+		stage = "adopted"
 	}
-	return "", fmt.Errorf("node reports height %d hash %x (adopted %t), want %d %x or %d %x",
-		id.Version, id.Hash, adopted, h.height, h.iavlHash, h.height+1, h.flat[h.height])
+	if adopted && id.Version > h.height && id.Version <= until {
+		stage, want = "flat", h.flat[id.Version-1]
+	} else if id.Version != h.height {
+		return "", fmt.Errorf("node reports height %d (adopted %t)", id.Version, adopted)
+	}
+	if string(id.Hash) != string(want) {
+		return "", fmt.Errorf("node reports hash %x at height %d (adopted %t), want %x",
+			id.Hash, id.Version, adopted, want)
+	}
+	return stage, nil
 }
 
 // TestHandoffCrash loses power at each sync from the start of the import to
@@ -153,7 +160,7 @@ func TestHandoffCrash(t *testing.T) {
 					crashed, err = fs.Restart(tear)
 					require.NoError(t, err)
 
-					stage, err := h.check(fs, rng)
+					stage, err := h.check(fs, h.height+1, rng)
 					require.NoError(t, err, "sync %d torn %t", n, torn)
 					stages[stage]++
 					require.NoError(t, h.start(fs, h.model.Tip()), "sync %d torn %t", n, torn)
@@ -164,5 +171,40 @@ func TestHandoffCrash(t *testing.T) {
 				require.NotZero(t, stages[stage], stage)
 			}
 		})
+	}
+}
+
+// TestHandoffRollbackCrash loses power at each sync of a rollback from the flat
+// tip to the import height, where the node must report the IAVL hash again.
+func TestHandoffRollbackCrash(t *testing.T) {
+	h := newHandoff(t, 0, 7)
+	tip := h.model.Tip()
+	for n, crashed := 1, true; crashed; n++ {
+		rng := rand.New(rand.NewSource(int64(n)))
+		fs := newFS(t)
+		require.NoError(t, h.start(fs, tip))
+		rollBack := func() {
+			db, err := openPebble(fs)
+			require.NoError(t, err)
+			node, err := flatBackend.Open(db, h.model)
+			require.NoError(t, err, "sync %d", n)
+			require.NoError(t, node.MS.RollbackToVersion(h.height), "sync %d", n)
+			require.Equal(t, types.CommitID{Version: h.height, Hash: h.iavlHash}, node.MS.LastCommitID())
+			require.NoError(t, node.Close())
+			require.NoError(t, db.Close())
+		}
+		fs.CrashAt(n, nil)
+		rollBack()
+		var err error
+		crashed, err = fs.Restart(rng)
+		require.NoError(t, err)
+		_, err = h.check(fs, tip, rng)
+		require.NoError(t, err, "sync %d", n)
+
+		rollBack()
+		stage, err := h.check(fs, tip, rng)
+		require.NoError(t, err, "sync %d", n)
+		require.Equal(t, "adopted", stage, "sync %d", n)
+		require.NoError(t, h.start(fs, tip), "sync %d", n)
 	}
 }
