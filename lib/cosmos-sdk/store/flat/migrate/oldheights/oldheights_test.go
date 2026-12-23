@@ -205,6 +205,14 @@ func TestHeightsAfterTheSwitch(t *testing.T) {
 				require.Equal(t, needed, report.Needed, "tip %d", tip)
 				require.Equal(t, proofs, report.ProofsOnly, "tip %d", tip)
 				require.Equal(t, needed.Empty() && proofs.Empty(), report.Free())
+				var onlyOld oldheights.Range
+				for h := int64(1); h <= last; h++ {
+					_, flatErr := at(node, h)
+					if _, err := at(routed, h); err == nil && flatErr != nil {
+						grow(&onlyOld, h)
+					}
+				}
+				require.Equal(t, onlyOld, report.OnlyOld, "tip %d", tip)
 				if report.Free() && free == 0 {
 					free = tip
 				}

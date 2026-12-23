@@ -33,8 +33,10 @@ func OldDataCommand() *cobra.Command {
 Stop the node first, and pass the pruning flags and --min-retain-blocks if the
 node starts with them. The command compares the heights that these settings keep
 with those in both databases. It also says whether a damaged flat.db could still
-be rebuilt here: that takes application.db and every block since the switch. A
-node that is set to answer old heights from application.db needs it in any case.
+be rebuilt here: that takes application.db and every block since the switch.
+
+Export reads application.db for heights before those of flat.db, and so does a
+node that is set to answer old heights from it. The command names these heights.
 
 The command only reads: it never removes a file.`,
 		Args: cobra.NoArgs,
@@ -107,6 +109,10 @@ func checkOldData(out io.Writer, ctx *sdkserver.Context) error {
 		lines = append(lines, fmt.Sprintf("With these settings queries need it until height %d", report.FreeAt))
 	} else if !report.Free() {
 		lines = append(lines, "With these settings queries always need it")
+	}
+	if !report.OnlyOld.Empty() {
+		lines = append(lines, fmt.Sprintf("REMOVING IT LOSES heights %d to %d for exports and queries, whether or not the settings keep them",
+			report.OnlyOld.First, report.OnlyOld.Last))
 	}
 	if rebuild {
 		lines = append(lines, fmt.Sprintf("REBUILD: if flat.db is damaged, application.db and a replay of %d blocks can make it again. "+

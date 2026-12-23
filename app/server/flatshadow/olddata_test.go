@@ -125,6 +125,7 @@ func TestCheckOldAppDB(t *testing.T) {
 	out, err = checkOldAppDB(t, home, everything)
 	require.NoError(t, err)
 	require.Contains(t, out, "FREE TO REMOVE")
+	require.Contains(t, out, "LOSES heights 1 to ", "an export can still read them")
 	require.NotContains(t, out, "REBUILD")
 	out, err = checkOldAppDB(t, home, nothing)
 	require.NoError(t, err)

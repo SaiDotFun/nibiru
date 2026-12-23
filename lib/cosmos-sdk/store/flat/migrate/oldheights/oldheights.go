@@ -49,6 +49,10 @@ type Report struct {
 	// ProofsOnly are the heights that the settings keep and both have. The flat
 	// store has no IAVL proofs for them.
 	ProofsOnly Range
+	// OnlyOld are all heights that the old database has and the flat store does
+	// not, whether or not the settings still keep them. An export or a query can
+	// read them until the old database is removed.
+	OnlyOld Range
 	// FreeAt is the tip at which the settings keep no height of the old
 	// database, or 0 if they always do.
 	FreeAt int64
@@ -93,7 +97,10 @@ func Check(db pebble.Reader, old dbm.DB, opts pruningtypes.PruningOptions) (Repo
 	if r.Needed, err = heights(old, last, kept, min(covered.Oldest-1, last.Version)); err != nil {
 		return Report{}, err
 	}
-	r.ProofsOnly, err = heights(old, last, max(kept, covered.Oldest), last.Version)
+	if r.ProofsOnly, err = heights(old, last, max(kept, covered.Oldest), last.Version); err != nil {
+		return Report{}, err
+	}
+	r.OnlyOld, err = heights(old, last, 1, min(covered.Oldest-1, last.Version))
 	return r, err
 }
 
