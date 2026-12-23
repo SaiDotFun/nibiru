@@ -354,10 +354,11 @@ async fn restores_a_snapshot_of_nibid_and_follows_it() {
     let dir = tempfile::tempdir().unwrap();
     let net = Validators::start(dir.path());
     net.reach(2).await;
-    // The snapshot has what these write.
     net.send_transactions().await;
-    // The light client needs two more blocks.
-    net.reach(SNAPSHOT_INTERVAL + 2).await;
+    // The next snapshot has what these wrote. The light client needs two more
+    // blocks.
+    let snapshot = (net.height() / SNAPSHOT_INTERVAL + 1) * SNAPSHOT_INTERVAL;
+    net.reach(snapshot + 2).await;
 
     let mut config = net.follower(&dir.path().join("restored"));
     let trusted = net.get("block?height=2")["block_id"]["hash"].take();
@@ -382,7 +383,7 @@ async fn restores_a_snapshot_of_nibid_and_follows_it() {
     node.stop().await.unwrap();
 
     let base = store.base().unwrap();
-    assert!(base > SNAPSHOT_INTERVAL, "ran the blocks from {base}");
+    assert!(base > snapshot, "ran the blocks from {base}");
     assert_eq!(base % SNAPSHOT_INTERVAL, 1, "first block after a snapshot");
     let transactions = net.compare(&store, base).await;
     assert!(transactions >= 3, "{transactions} transactions");
