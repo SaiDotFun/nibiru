@@ -7,8 +7,6 @@ use revm::handler::EthFrame;
 use revm::interpreter::InstructionResult;
 use revm::primitives::{Address, U256};
 
-// Without a hook in the crate, nothing reads these yet.
-#[allow(dead_code)]
 /// The start of a call, a creation or a SELFDESTRUCT.
 pub(crate) struct Enter<'a> {
     pub depth: usize,
@@ -23,7 +21,6 @@ pub(crate) struct Enter<'a> {
     pub value: Option<U256>,
 }
 
-#[allow(dead_code)]
 /// Its end.
 pub(crate) struct Exit<'a> {
     pub depth: usize,

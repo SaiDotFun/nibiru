@@ -232,7 +232,25 @@ pub(crate) fn is_later(code: u8) -> bool {
 
 /// geth names some opcodes that it does not run.
 fn undefined(code: u8) -> String {
-    let name = match code {
+    match later_name(code) {
+        Some(name) => format!("invalid opcode: {name}"),
+        None => format!("invalid opcode: opcode {code:#x} not defined"),
+    }
+}
+
+/// geth's name for any opcode, run or not.
+pub(crate) fn name(code: u8) -> std::borrow::Cow<'static, str> {
+    if let Some(name) = later_name(code) {
+        return name.into();
+    }
+    match OpCode::new(code) {
+        Some(o) if !is_later(code) => o.as_str().into(),
+        _ => format!("opcode {code:#x} not defined").into(),
+    }
+}
+
+fn later_name(code: u8) -> Option<&'static str> {
+    Some(match code {
         0x49 => "BLOBHASH",
         0x4a => "BLOBBASEFEE",
         0x5c => "TLOAD",
@@ -258,9 +276,8 @@ fn undefined(code: u8) -> String {
         0xf9 => "EXTDELEGATECALL",
         0xfb => "EXTSTATICCALL",
         0xfe => "INVALID",
-        _ => return format!("invalid opcode: opcode {code:#x} not defined"),
-    };
-    format!("invalid opcode: {name}")
+        _ => return None,
+    })
 }
 
 pub(crate) fn is_call(code: u8) -> bool {
