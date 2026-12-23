@@ -1679,11 +1679,13 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-consensus",
  "hex",
+ "nibiru-bft-statesync",
  "nibiru-bft-types",
  "serde",
  "serde_json",
  "thiserror",
  "time",
+ "tokio",
  "tracing",
  "ureq",
 ]
