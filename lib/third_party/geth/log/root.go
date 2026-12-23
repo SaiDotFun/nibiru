@@ -2,7 +2,6 @@ package log
 
 import (
 	"log/slog"
-	"os"
 	"sync/atomic"
 )
 
@@ -92,20 +91,6 @@ func Warn(msg string, ctx ...interface{}) {
 //	log.Error("msg", "key1", val1, "key2", val2)
 func Error(msg string, ctx ...interface{}) {
 	Root().Write(slog.LevelError, msg, ctx...)
-}
-
-// Crit is a convenient alias for Root().Crit
-//
-// Log a message at the crit level with context key/value pairs, and then exit.
-//
-// # Usage Examples
-//
-//	log.Crit("msg")
-//	log.Crit("msg", "key1", val1)
-//	log.Crit("msg", "key1", val1, "key2", val2)
-func Crit(msg string, ctx ...interface{}) {
-	Root().Write(LevelCrit, msg, ctx...)
-	os.Exit(1)
 }
 
 // New returns a new logger with the given context.

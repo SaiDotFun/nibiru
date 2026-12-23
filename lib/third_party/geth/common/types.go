@@ -20,14 +20,10 @@ import (
 	"bytes"
 	"database/sql/driver"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"math/big"
 	"math/rand"
 	"reflect"
-	"strconv"
-	"strings"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"golang.org/x/crypto/sha3"
@@ -206,16 +202,6 @@ func (h *Hash) UnmarshalGraphQL(input interface{}) error {
 
 // UnprefixedHash allows marshaling a Hash without 0x prefix.
 type UnprefixedHash Hash
-
-// UnmarshalText decodes the hash from hex. The 0x prefix is optional.
-func (h *UnprefixedHash) UnmarshalText(input []byte) error {
-	return hexutil.UnmarshalFixedUnprefixedText("UnprefixedHash", input, h[:])
-}
-
-// MarshalText encodes the hash as hex.
-func (h UnprefixedHash) MarshalText() ([]byte, error) {
-	return []byte(hex.EncodeToString(h[:])), nil
-}
 
 /////////// Address
 
@@ -406,93 +392,9 @@ func NewMixedcaseAddress(addr Address) MixedcaseAddress {
 	return MixedcaseAddress{addr: addr, original: addr.Hex()}
 }
 
-// NewMixedcaseAddressFromString is mainly meant for unit-testing
-func NewMixedcaseAddressFromString(hexaddr string) (*MixedcaseAddress, error) {
-	if !IsHexAddress(hexaddr) {
-		return nil, errors.New("invalid address")
-	}
-	a := FromHex(hexaddr)
-	return &MixedcaseAddress{addr: BytesToAddress(a), original: hexaddr}, nil
-}
-
-// UnmarshalJSON parses MixedcaseAddress
-func (ma *MixedcaseAddress) UnmarshalJSON(input []byte) error {
-	if err := hexutil.UnmarshalFixedJSON(addressT, input, ma.addr[:]); err != nil {
-		return err
-	}
-	return json.Unmarshal(input, &ma.original)
-}
-
-// MarshalJSON marshals the original value
-func (ma MixedcaseAddress) MarshalJSON() ([]byte, error) {
-	if strings.HasPrefix(ma.original, "0x") || strings.HasPrefix(ma.original, "0X") {
-		return json.Marshal(fmt.Sprintf("0x%s", ma.original[2:]))
-	}
-	return json.Marshal(fmt.Sprintf("0x%s", ma.original))
-}
-
-// Address returns the address
-func (ma *MixedcaseAddress) Address() Address {
-	return ma.addr
-}
-
-// String implements fmt.Stringer
-func (ma *MixedcaseAddress) String() string {
-	if ma.ValidChecksum() {
-		return fmt.Sprintf("%s [chksum ok]", ma.original)
-	}
-	return fmt.Sprintf("%s [chksum INVALID]", ma.original)
-}
-
-// ValidChecksum returns true if the address has valid checksum
-func (ma *MixedcaseAddress) ValidChecksum() bool {
-	return ma.original == ma.addr.Hex()
-}
-
-// Original returns the mixed-case input string
-func (ma *MixedcaseAddress) Original() string {
-	return ma.original
-}
-
 // AddressEIP55 is an alias of Address with a customized json marshaller
 type AddressEIP55 Address
 
-// String returns the hex representation of the address in the manner of EIP55.
-func (addr AddressEIP55) String() string {
-	return Address(addr).Hex()
-}
-
-// MarshalJSON marshals the address in the manner of EIP55.
-func (addr AddressEIP55) MarshalJSON() ([]byte, error) {
-	return json.Marshal(addr.String())
-}
-
 type Decimal uint64
 
-func isString(input []byte) bool {
-	return len(input) >= 2 && input[0] == '"' && input[len(input)-1] == '"'
-}
-
-// UnmarshalJSON parses a hash in hex syntax.
-func (d *Decimal) UnmarshalJSON(input []byte) error {
-	if !isString(input) {
-		return &json.UnmarshalTypeError{Value: "non-string", Type: reflect.TypeOf(uint64(0))}
-	}
-	if i, err := strconv.ParseUint(string(input[1:len(input)-1]), 10, 64); err == nil {
-		*d = Decimal(i)
-		return nil
-	} else {
-		return err
-	}
-}
-
 type PrettyBytes []byte
-
-// TerminalString implements log.TerminalStringer, formatting a string for console
-// output during logging.
-func (b PrettyBytes) TerminalString() string {
-	if len(b) < 7 {
-		return fmt.Sprintf("%x", b)
-	}
-	return fmt.Sprintf("%#x...%x (%dB)", b[:3], b[len(b)-3:], len(b))
-}

@@ -10,10 +10,6 @@ type gfP6 struct {
 	x, y, z gfP2 // value is xτ² + yτ + z
 }
 
-func (e *gfP6) String() string {
-	return "(" + e.x.String() + ", " + e.y.String() + ", " + e.z.String() + ")"
-}
-
 func (e *gfP6) Set(a *gfP6) *gfP6 {
 	e.x.Set(&a.x)
 	e.y.Set(&a.y)
@@ -66,13 +62,6 @@ func (e *gfP6) FrobeniusP2(a *gfP6) *gfP6 {
 	e.x.MulScalar(&a.x, xiTo2PSquaredMinus2Over3)
 	// τ^(p²) = ττ^(p²-1) = τξ^((p²-1)/3)
 	e.y.MulScalar(&a.y, xiToPSquaredMinus1Over3)
-	e.z.Set(&a.z)
-	return e
-}
-
-func (e *gfP6) FrobeniusP4(a *gfP6) *gfP6 {
-	e.x.MulScalar(&a.x, xiToPSquaredMinus1Over3)
-	e.y.MulScalar(&a.y, xiTo2PSquaredMinus2Over3)
 	e.z.Set(&a.z)
 	return e
 }

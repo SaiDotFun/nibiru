@@ -77,13 +77,6 @@ type PointCache struct {
 	lock sync.RWMutex
 }
 
-// NewPointCache returns the cache with specified size.
-func NewPointCache(maxItems int) *PointCache {
-	return &PointCache{
-		lru: lru.NewBasicLRU[string, *verkle.Point](maxItems),
-	}
-}
-
 // Get returns the cached commitment for the specified address, or computing
 // it on the flight.
 func (c *PointCache) Get(addr []byte) *verkle.Point {
@@ -106,46 +99,6 @@ func (c *PointCache) Get(addr []byte) *verkle.Point {
 func (c *PointCache) GetStem(addr []byte) []byte {
 	p := c.Get(addr)
 	return pointToHash(p, 0)[:31]
-}
-
-// GetTreeKey performs both the work of the spec's get_tree_key function, and that
-// of pedersen_hash: it builds the polynomial in pedersen_hash without having to
-// create a mostly zero-filled buffer and "type cast" it to a 128-long 16-byte
-// array. Since at most the first 5 coefficients of the polynomial will be non-zero,
-// these 5 coefficients are created directly.
-func GetTreeKey(address []byte, treeIndex *uint256.Int, subIndex byte) []byte {
-	if len(address) < 32 {
-		var aligned [32]byte
-		address = append(aligned[:32-len(address)], address...)
-	}
-	// poly = [2+256*64, address_le_low, address_le_high, tree_index_le_low, tree_index_le_high]
-	var poly [5]fr.Element
-
-	// 32-byte address, interpreted as two little endian
-	// 16-byte numbers.
-	verkle.FromLEBytes(&poly[1], address[:16])
-	verkle.FromLEBytes(&poly[2], address[16:])
-
-	// treeIndex must be interpreted as a 32-byte aligned little-endian integer.
-	// e.g: if treeIndex is 0xAABBCC, we need the byte representation to be 0xCCBBAA00...00.
-	// poly[3] = LE({CC,BB,AA,00...0}) (16 bytes), poly[4]=LE({00,00,...}) (16 bytes).
-	//
-	// To avoid unnecessary endianness conversions for go-ipa, we do some trick:
-	// - poly[3]'s byte representation is the same as the *top* 16 bytes (trieIndexBytes[16:]) of
-	//   32-byte aligned big-endian representation (BE({00,...,AA,BB,CC})).
-	// - poly[4]'s byte representation is the same as the *low* 16 bytes (trieIndexBytes[:16]) of
-	//   the 32-byte aligned big-endian representation (BE({00,00,...}).
-	trieIndexBytes := treeIndex.Bytes32()
-	verkle.FromBytes(&poly[3], trieIndexBytes[16:])
-	verkle.FromBytes(&poly[4], trieIndexBytes[:16])
-
-	cfg := verkle.GetConfig()
-	ret := cfg.CommitToPoly(poly[:], 0)
-
-	// add a constant point corresponding to poly[0]=[2+256*64].
-	ret.Add(ret, index0Point)
-
-	return pointToHash(ret, subIndex)
 }
 
 // GetTreeKeyWithEvaluatedAddress is basically identical to GetTreeKey, the only
@@ -171,33 +124,6 @@ func GetTreeKeyWithEvaluatedAddress(evaluated *verkle.Point, treeIndex *uint256.
 	ret.Add(ret, evaluated)
 
 	return pointToHash(ret, subIndex)
-}
-
-// BasicDataKey returns the verkle tree key of the basic data field for
-// the specified account.
-func BasicDataKey(address []byte) []byte {
-	return GetTreeKey(address, zero, BasicDataLeafKey)
-}
-
-// CodeHashKey returns the verkle tree key of the code hash field for
-// the specified account.
-func CodeHashKey(address []byte) []byte {
-	return GetTreeKey(address, zero, CodeHashLeafKey)
-}
-
-func codeChunkIndex(chunk *uint256.Int) (*uint256.Int, byte) {
-	var (
-		chunkOffset            = new(uint256.Int).Add(codeOffset, chunk)
-		treeIndex, subIndexMod = new(uint256.Int).DivMod(chunkOffset, verkleNodeWidth, new(uint256.Int))
-	)
-	return treeIndex, byte(subIndexMod.Uint64())
-}
-
-// CodeChunkKey returns the verkle tree key of the code chunk for the
-// specified account.
-func CodeChunkKey(address []byte, chunk *uint256.Int) []byte {
-	treeIndex, subIndex := codeChunkIndex(chunk)
-	return GetTreeKey(address, treeIndex, subIndex)
 }
 
 func StorageIndex(storageKey []byte) (*uint256.Int, byte) {
@@ -233,43 +159,6 @@ func StorageIndex(storageKey []byte) (*uint256.Int, byte) {
 	// The sub-index is the LSB of the original storage key, since mainStorageOffset
 	// doesn't affect this byte, so we can avoid masks or shifts.
 	return &key, suffix
-}
-
-// StorageSlotKey returns the verkle tree key of the storage slot for the
-// specified account.
-func StorageSlotKey(address []byte, storageKey []byte) []byte {
-	treeIndex, subIndex := StorageIndex(storageKey)
-	return GetTreeKey(address, treeIndex, subIndex)
-}
-
-// BasicDataKeyWithEvaluatedAddress returns the verkle tree key of the basic data
-// field for the specified account. The difference between BasicDataKey is the
-// address evaluation is already computed to minimize the computational overhead.
-func BasicDataKeyWithEvaluatedAddress(evaluated *verkle.Point) []byte {
-	return GetTreeKeyWithEvaluatedAddress(evaluated, zero, BasicDataLeafKey)
-}
-
-// CodeHashKeyWithEvaluatedAddress returns the verkle tree key of the code
-// hash for the specified account. The difference between CodeHashKey is the
-// address evaluation is already computed to minimize the computational overhead.
-func CodeHashKeyWithEvaluatedAddress(evaluated *verkle.Point) []byte {
-	return GetTreeKeyWithEvaluatedAddress(evaluated, zero, CodeHashLeafKey)
-}
-
-// CodeChunkKeyWithEvaluatedAddress returns the verkle tree key of the code
-// chunk for the specified account. The difference between CodeChunkKey is the
-// address evaluation is already computed to minimize the computational overhead.
-func CodeChunkKeyWithEvaluatedAddress(addressPoint *verkle.Point, chunk *uint256.Int) []byte {
-	treeIndex, subIndex := codeChunkIndex(chunk)
-	return GetTreeKeyWithEvaluatedAddress(addressPoint, treeIndex, subIndex)
-}
-
-// StorageSlotKeyWithEvaluatedAddress returns the verkle tree key of the storage
-// slot for the specified account. The difference between StorageSlotKey is the
-// address evaluation is already computed to minimize the computational overhead.
-func StorageSlotKeyWithEvaluatedAddress(evaluated *verkle.Point, storageKey []byte) []byte {
-	treeIndex, subIndex := StorageIndex(storageKey)
-	return GetTreeKeyWithEvaluatedAddress(evaluated, treeIndex, subIndex)
 }
 
 func pointToHash(evaluated *verkle.Point, suffix byte) []byte {

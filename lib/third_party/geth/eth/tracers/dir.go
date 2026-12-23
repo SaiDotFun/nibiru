@@ -70,12 +70,6 @@ func (d *directory) Register(name string, f ctorFn, isJS bool) {
 	d.elems[name] = elem{ctor: f, isJS: isJS}
 }
 
-// RegisterJSEval registers a tracer that is able to parse
-// dynamic user-provided JS code.
-func (d *directory) RegisterJSEval(f jsCtorFn) {
-	d.jsEval = f
-}
-
 // New returns a new instance of a tracer, by iterating through the
 // registered lookups. Name is either name of an existing tracer
 // or an arbitrary JS code.
@@ -88,15 +82,4 @@ func (d *directory) New(name string, ctx *Context, cfg json.RawMessage, chainCon
 	}
 	// Assume JS code
 	return d.jsEval(name, ctx, cfg, chainConfig)
-}
-
-// IsJS will return true if the given tracer will evaluate
-// JS code. Because code evaluation has high overhead, this
-// info will be used in determining fast and slow code paths.
-func (d *directory) IsJS(name string) bool {
-	if elem, ok := d.elems[name]; ok {
-		return elem.isJS
-	}
-	// JS eval will execute JS code
-	return true
 }

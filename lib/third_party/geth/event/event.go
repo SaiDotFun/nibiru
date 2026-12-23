@@ -19,7 +19,6 @@ package event
 
 import (
 	"errors"
-	"fmt"
 	"reflect"
 	"sync"
 	"time"
@@ -46,73 +45,6 @@ type TypeMux struct {
 
 // ErrMuxClosed is returned when Posting on a closed TypeMux.
 var ErrMuxClosed = errors.New("event: mux closed")
-
-// Subscribe creates a subscription for events of the given types. The
-// subscription's channel is closed when it is unsubscribed
-// or the mux is closed.
-func (mux *TypeMux) Subscribe(types ...interface{}) *TypeMuxSubscription {
-	sub := newsub(mux)
-	mux.mutex.Lock()
-	defer mux.mutex.Unlock()
-	if mux.stopped {
-		// set the status to closed so that calling Unsubscribe after this
-		// call will short circuit.
-		sub.closed = true
-		close(sub.postC)
-	} else {
-		if mux.subm == nil {
-			mux.subm = make(map[reflect.Type][]*TypeMuxSubscription, len(types))
-		}
-		for _, t := range types {
-			rtyp := reflect.TypeOf(t)
-			oldsubs := mux.subm[rtyp]
-			if find(oldsubs, sub) != -1 {
-				panic(fmt.Sprintf("event: duplicate type %s in Subscribe", rtyp))
-			}
-			subs := make([]*TypeMuxSubscription, len(oldsubs)+1)
-			copy(subs, oldsubs)
-			subs[len(oldsubs)] = sub
-			mux.subm[rtyp] = subs
-		}
-	}
-	return sub
-}
-
-// Post sends an event to all receivers registered for the given type.
-// It returns ErrMuxClosed if the mux has been stopped.
-func (mux *TypeMux) Post(ev interface{}) error {
-	event := &TypeMuxEvent{
-		Time: time.Now(),
-		Data: ev,
-	}
-	rtyp := reflect.TypeOf(ev)
-	mux.mutex.RLock()
-	if mux.stopped {
-		mux.mutex.RUnlock()
-		return ErrMuxClosed
-	}
-	subs := mux.subm[rtyp]
-	mux.mutex.RUnlock()
-	for _, sub := range subs {
-		sub.deliver(event)
-	}
-	return nil
-}
-
-// Stop closes a mux. The mux can no longer be used.
-// Future Post calls will fail with ErrMuxClosed.
-// Stop blocks until all current deliveries have finished.
-func (mux *TypeMux) Stop() {
-	mux.mutex.Lock()
-	defer mux.mutex.Unlock()
-	for _, subs := range mux.subm {
-		for _, sub := range subs {
-			sub.closewait()
-		}
-	}
-	mux.subm = nil
-	mux.stopped = true
-}
 
 func (mux *TypeMux) del(s *TypeMuxSubscription) {
 	mux.mutex.Lock()
@@ -160,30 +92,9 @@ type TypeMuxSubscription struct {
 	postC  chan<- *TypeMuxEvent
 }
 
-func newsub(mux *TypeMux) *TypeMuxSubscription {
-	c := make(chan *TypeMuxEvent)
-	return &TypeMuxSubscription{
-		mux:     mux,
-		created: time.Now(),
-		readC:   c,
-		postC:   c,
-		closing: make(chan struct{}),
-	}
-}
-
-func (s *TypeMuxSubscription) Chan() <-chan *TypeMuxEvent {
-	return s.readC
-}
-
 func (s *TypeMuxSubscription) Unsubscribe() {
 	s.mux.del(s)
 	s.closewait()
-}
-
-func (s *TypeMuxSubscription) Closed() bool {
-	s.closeMu.Lock()
-	defer s.closeMu.Unlock()
-	return s.closed
 }
 
 func (s *TypeMuxSubscription) closewait() {
@@ -199,19 +110,4 @@ func (s *TypeMuxSubscription) closewait() {
 	defer s.postMu.Unlock()
 	close(s.postC)
 	s.postC = nil
-}
-
-func (s *TypeMuxSubscription) deliver(event *TypeMuxEvent) {
-	// Short circuit delivery if stale event
-	if s.created.After(event.Time) {
-		return
-	}
-	// Otherwise deliver the event
-	s.postMu.RLock()
-	defer s.postMu.RUnlock()
-
-	select {
-	case s.postC <- event:
-	case <-s.closing:
-	}
 }

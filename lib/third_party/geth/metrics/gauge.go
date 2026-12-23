@@ -16,15 +16,6 @@ type Gauge interface {
 	Inc(int64)
 }
 
-// GetOrRegisterGauge returns an existing Gauge or constructs and registers a
-// new StandardGauge.
-func GetOrRegisterGauge(name string, r Registry) Gauge {
-	if nil == r {
-		r = DefaultRegistry
-	}
-	return r.GetOrRegister(name, NewGauge).(Gauge)
-}
-
 // NewGauge constructs a new StandardGauge.
 func NewGauge() Gauge {
 	if !Enabled {

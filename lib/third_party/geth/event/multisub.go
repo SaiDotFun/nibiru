@@ -15,36 +15,3 @@
 // along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
 
 package event
-
-// JoinSubscriptions joins multiple subscriptions to be able to track them as
-// one entity and collectively cancel them or consume any errors from them.
-func JoinSubscriptions(subs ...Subscription) Subscription {
-	return NewSubscription(func(unsubbed <-chan struct{}) error {
-		// Unsubscribe all subscriptions before returning
-		defer func() {
-			for _, sub := range subs {
-				sub.Unsubscribe()
-			}
-		}()
-		// Wait for an error on any of the subscriptions and propagate up
-		errc := make(chan error, len(subs))
-		for i := range subs {
-			go func(sub Subscription) {
-				select {
-				case err := <-sub.Err():
-					if err != nil {
-						errc <- err
-					}
-				case <-unsubbed:
-				}
-			}(subs[i])
-		}
-
-		select {
-		case err := <-errc:
-			return err
-		case <-unsubbed:
-			return nil
-		}
-	})
-}

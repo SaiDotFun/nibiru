@@ -264,12 +264,3 @@ type PeerInfo struct {
 }
 
 type peerInfoContextKey struct{}
-
-// PeerInfoFromContext returns information about the client's network connection.
-// Use this with the context passed to RPC method handler functions.
-//
-// The zero value is returned if no connection info is present in ctx.
-func PeerInfoFromContext(ctx context.Context) PeerInfo {
-	info, _ := ctx.Value(peerInfoContextKey{}).(PeerInfo)
-	return info
-}

@@ -65,21 +65,6 @@ func ParseUint64(s string) (uint64, bool) {
 	return v, err == nil
 }
 
-// MustParseUint64 parses s as an integer and panics if the string is invalid.
-func MustParseUint64(s string) uint64 {
-	v, ok := ParseUint64(s)
-	if !ok {
-		panic("invalid unsigned 64 bit integer: " + s)
-	}
-	return v
-}
-
-// SafeSub returns x-y and checks for overflow.
-func SafeSub(x, y uint64) (uint64, bool) {
-	diff, borrowOut := bits.Sub64(x, y, 0)
-	return diff, borrowOut != 0
-}
-
 // SafeAdd returns x+y and checks for overflow.
 func SafeAdd(x, y uint64) (uint64, bool) {
 	sum, carryOut := bits.Add64(x, y, 0)

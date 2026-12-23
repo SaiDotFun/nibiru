@@ -32,19 +32,6 @@ type cacheItem[K any, V any] struct {
 	value V
 }
 
-// NewBasicLRU creates a new LRU cache.
-func NewBasicLRU[K comparable, V any](capacity int) BasicLRU[K, V] {
-	if capacity <= 0 {
-		capacity = 1
-	}
-	c := BasicLRU[K, V]{
-		items: make(map[K]cacheItem[K, V]),
-		list:  newList[K](),
-		cap:   capacity,
-	}
-	return c
-}
-
 // Add adds a value to the cache. Returns true if an item was evicted to store the new item.
 func (c *BasicLRU[K, V]) Add(key K, value V) (evicted bool) {
 	item, ok := c.items[key]
@@ -158,12 +145,6 @@ type listElem[T any] struct {
 	next *listElem[T]
 	prev *listElem[T]
 	v    T
-}
-
-func newList[T any]() *list[T] {
-	l := new(list[T])
-	l.init()
-	return l
 }
 
 // init reinitializes the list, making it empty.

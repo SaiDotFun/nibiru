@@ -561,50 +561,10 @@ func (s Transactions) EncodeIndex(i int, w *bytes.Buffer) {
 	}
 }
 
-// TxDifference returns a new set of transactions that are present in a but not in b.
-func TxDifference(a, b Transactions) Transactions {
-	keep := make(Transactions, 0, len(a))
-
-	remove := make(map[common.Hash]struct{}, b.Len())
-	for _, tx := range b {
-		remove[tx.Hash()] = struct{}{}
-	}
-
-	for _, tx := range a {
-		if _, ok := remove[tx.Hash()]; !ok {
-			keep = append(keep, tx)
-		}
-	}
-
-	return keep
-}
-
-// HashDifference returns a new set of hashes that are present in a but not in b.
-func HashDifference(a, b []common.Hash) []common.Hash {
-	keep := make([]common.Hash, 0, len(a))
-
-	remove := make(map[common.Hash]struct{})
-	for _, hash := range b {
-		remove[hash] = struct{}{}
-	}
-
-	for _, hash := range a {
-		if _, ok := remove[hash]; !ok {
-			keep = append(keep, hash)
-		}
-	}
-
-	return keep
-}
-
 // TxByNonce implements the sort interface to allow sorting a list of transactions
 // by their nonces. This is usually only useful for sorting transactions from a
 // single account, otherwise a nonce comparison doesn't make much sense.
 type TxByNonce Transactions
-
-func (s TxByNonce) Len() int           { return len(s) }
-func (s TxByNonce) Less(i, j int) bool { return s[i].Nonce() < s[j].Nonce() }
-func (s TxByNonce) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
 
 // copyAddressPtr copies an address.
 func copyAddressPtr(a *common.Address) *common.Address {

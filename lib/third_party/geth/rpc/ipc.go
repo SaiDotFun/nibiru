@@ -39,17 +39,6 @@ func (s *Server) ServeListener(l net.Listener) error {
 	}
 }
 
-// DialIPC create a new IPC client that connects to the given endpoint. On Unix it assumes
-// the endpoint is the full path to a unix socket, and Windows the endpoint is an
-// identifier for a named pipe.
-//
-// The context is used for the initial connection establishment. It does not
-// affect subsequent interactions with the client.
-func DialIPC(ctx context.Context, endpoint string) (*Client, error) {
-	cfg := new(clientConfig)
-	return newClient(ctx, cfg, newClientTransportIPC(endpoint))
-}
-
 func newClientTransportIPC(endpoint string) reconnectFunc {
 	return func(ctx context.Context) (ServerCodec, error) {
 		conn, err := newIPCConnection(ctx, endpoint)

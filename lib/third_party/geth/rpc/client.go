@@ -223,13 +223,6 @@ func DialOptions(ctx context.Context, rawurl string, options ...ClientOption) (*
 	return newClient(ctx, cfg, reconnect)
 }
 
-// ClientFromContext retrieves the client from the context, if any. This can be used to perform
-// 'reverse calls' in a handler method.
-func ClientFromContext(ctx context.Context) (*Client, bool) {
-	client, ok := ctx.Value(clientContextKey{}).(*Client)
-	return client, ok
-}
-
 func newClient(initctx context.Context, cfg *clientConfig, connect reconnectFunc) (*Client, error) {
 	conn, err := connect(initctx)
 	if err != nil {

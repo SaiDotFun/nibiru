@@ -17,8 +17,6 @@
 package logger
 
 import (
-	"maps"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -53,44 +51,6 @@ func (al accessList) addSlot(address common.Address, slot common.Hash) {
 
 	// Set the slot on the surely existent storage set
 	al[address][slot] = struct{}{}
-}
-
-// equal checks if the content of the current access list is the same as the
-// content of the other one.
-func (al accessList) equal(other accessList) bool {
-	// Cross reference the accounts first
-	if len(al) != len(other) {
-		return false
-	}
-	// Given that len(al) == len(other), we only need to check that
-	// all the items from al are in other.
-	for addr := range al {
-		if _, ok := other[addr]; !ok {
-			return false
-		}
-	}
-
-	// Accounts match, cross reference the storage slots too
-	for addr, slots := range al {
-		otherslots := other[addr]
-		if !maps.Equal(slots, otherslots) {
-			return false
-		}
-	}
-	return true
-}
-
-// accessList converts the accesslist to a types.AccessList.
-func (al accessList) accessList() types.AccessList {
-	acl := make(types.AccessList, 0, len(al))
-	for addr, slots := range al {
-		tuple := types.AccessTuple{Address: addr, StorageKeys: []common.Hash{}}
-		for slot := range slots {
-			tuple.StorageKeys = append(tuple.StorageKeys, slot)
-		}
-		acl = append(acl, tuple)
-	}
-	return acl
 }
 
 // AccessListTracer is a tracer that accumulates touched accounts and storage
@@ -152,14 +112,4 @@ func (a *AccessListTracer) OnOpcode(pc uint64, opcode byte, gas, cost uint64, sc
 			a.list.addAddress(addr)
 		}
 	}
-}
-
-// AccessList returns the current accesslist maintained by the tracer.
-func (a *AccessListTracer) AccessList() types.AccessList {
-	return a.list.accessList()
-}
-
-// Equal returns if the content of two access list traces are equal.
-func (a *AccessListTracer) Equal(other *AccessListTracer) bool {
-	return a.list.equal(other.list)
 }

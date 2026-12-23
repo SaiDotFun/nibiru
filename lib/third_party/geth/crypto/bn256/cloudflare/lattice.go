@@ -71,19 +71,6 @@ func (l *lattice) decompose(k *big.Int) []*big.Int {
 	return out
 }
 
-func (l *lattice) Precompute(add func(i, j uint)) {
-	n := uint(len(l.vectors))
-	total := uint(1) << n
-
-	for i := uint(0); i < n; i++ {
-		for j := uint(0); j < total; j++ {
-			if (j>>i)&1 == 1 {
-				add(i, j)
-			}
-		}
-	}
-}
-
 func (l *lattice) Multi(scalar *big.Int) []uint8 {
 	decomp := l.decompose(scalar)
 

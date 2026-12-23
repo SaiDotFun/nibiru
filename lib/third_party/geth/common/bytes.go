@@ -19,9 +19,6 @@ package common
 
 import (
 	"encoding/hex"
-	"errors"
-
-	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
 // FromHex returns the bytes represented by the hexadecimal string s.
@@ -81,29 +78,6 @@ func Hex2Bytes(str string) []byte {
 	return h
 }
 
-// Hex2BytesFixed returns bytes of a specified fixed length flen.
-func Hex2BytesFixed(str string, flen int) []byte {
-	h, _ := hex.DecodeString(str)
-	if len(h) == flen {
-		return h
-	}
-	if len(h) > flen {
-		return h[len(h)-flen:]
-	}
-	hh := make([]byte, flen)
-	copy(hh[flen-len(h):flen], h)
-	return hh
-}
-
-// ParseHexOrString tries to hexdecode b, but if the prefix is missing, it instead just returns the raw bytes
-func ParseHexOrString(str string) ([]byte, error) {
-	b, err := hexutil.Decode(str)
-	if errors.Is(err, hexutil.ErrMissingPrefix) {
-		return []byte(str), nil
-	}
-	return b, err
-}
-
 // RightPadBytes zero-pads slice to the right up to length l.
 func RightPadBytes(slice []byte, l int) []byte {
 	if l <= len(slice) {
@@ -126,26 +100,4 @@ func LeftPadBytes(slice []byte, l int) []byte {
 	copy(padded[l-len(slice):], slice)
 
 	return padded
-}
-
-// TrimLeftZeroes returns a subslice of s without leading zeroes
-func TrimLeftZeroes(s []byte) []byte {
-	idx := 0
-	for ; idx < len(s); idx++ {
-		if s[idx] != 0 {
-			break
-		}
-	}
-	return s[idx:]
-}
-
-// TrimRightZeroes returns a subslice of s without trailing zeroes
-func TrimRightZeroes(s []byte) []byte {
-	idx := len(s)
-	for ; idx > 0; idx-- {
-		if s[idx-1] != 0 {
-			break
-		}
-	}
-	return s[:idx]
 }

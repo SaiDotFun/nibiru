@@ -78,24 +78,6 @@ func NewJSONLogger(cfg *Config, writer io.Writer) *tracing.Hooks {
 	return l.hooks
 }
 
-// NewJSONLoggerWithCallFrames creates a new EVM tracer that prints execution steps as JSON objects
-// into the provided stream. It also includes call frames in the output.
-func NewJSONLoggerWithCallFrames(cfg *Config, writer io.Writer) *tracing.Hooks {
-	l := &jsonLogger{encoder: json.NewEncoder(writer), cfg: cfg}
-	if l.cfg == nil {
-		l.cfg = &Config{}
-	}
-	l.hooks = &tracing.Hooks{
-		OnTxStart:         l.OnTxStart,
-		OnSystemCallStart: l.onSystemCallStart,
-		OnEnter:           l.OnEnter,
-		OnExit:            l.OnExit,
-		OnOpcode:          l.OnOpcode,
-		OnFault:           l.OnFault,
-	}
-	return l.hooks
-}
-
 func (l *jsonLogger) OnFault(pc uint64, op byte, gas uint64, cost uint64, scope tracing.OpContext, depth int, err error) {
 	// TODO: Add rData to this interface as well
 	l.OnOpcode(pc, op, gas, cost, scope, nil, depth, err)
@@ -135,21 +117,6 @@ func (l *jsonLogger) onSystemCallStart() {
 			*l.hooks = hooks
 		},
 	}
-}
-
-// OnEnter is not enabled by default.
-func (l *jsonLogger) OnEnter(depth int, typ byte, from common.Address, to common.Address, input []byte, gas uint64, value *big.Int) {
-	frame := callFrame{
-		op:    vm.OpCode(typ),
-		From:  from,
-		To:    to,
-		Gas:   gas,
-		Value: value,
-	}
-	if l.cfg.EnableMemory {
-		frame.Input = input
-	}
-	l.encoder.Encode(frame)
 }
 
 func (l *jsonLogger) OnEnd(depth int, output []byte, gasUsed uint64, err error, reverted bool) {

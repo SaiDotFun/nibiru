@@ -20,14 +20,6 @@ var curveGen = &curvePoint{
 	t: *newGFp(1),
 }
 
-func (c *curvePoint) String() string {
-	c.MakeAffine()
-	x, y := &gfP{}, &gfP{}
-	montDecode(x, &c.x)
-	montDecode(y, &c.y)
-	return "(" + x.String() + ", " + y.String() + ")"
-}
-
 func (c *curvePoint) Set(a *curvePoint) {
 	c.x.Set(&a.x)
 	c.y.Set(&a.y)
@@ -228,11 +220,4 @@ func (c *curvePoint) MakeAffine() {
 
 	c.z = *newGFp(1)
 	c.t = *newGFp(1)
-}
-
-func (c *curvePoint) Neg(a *curvePoint) {
-	c.x.Set(&a.x)
-	gfpNeg(&c.y, &a.y)
-	c.z.Set(&a.z)
-	c.t = gfP{0}
 }

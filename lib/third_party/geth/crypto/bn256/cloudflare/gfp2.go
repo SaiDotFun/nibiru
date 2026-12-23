@@ -10,17 +10,6 @@ type gfP2 struct {
 	x, y gfP // value is xi+y.
 }
 
-func gfP2Decode(in *gfP2) *gfP2 {
-	out := &gfP2{}
-	montDecode(&out.x, &in.x)
-	montDecode(&out.y, &in.y)
-	return out
-}
-
-func (e *gfP2) String() string {
-	return "(" + e.x.String() + ", " + e.y.String() + ")"
-}
-
 func (e *gfP2) Set(a *gfP2) *gfP2 {
 	e.x.Set(&a.x)
 	e.y.Set(&a.y)

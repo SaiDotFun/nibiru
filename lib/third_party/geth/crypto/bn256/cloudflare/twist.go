@@ -30,12 +30,6 @@ var twistGen = &twistPoint{
 	gfP2{*newGFp(0), *newGFp(1)},
 }
 
-func (c *twistPoint) String() string {
-	c.MakeAffine()
-	x, y := gfP2Decode(&c.x), gfP2Decode(&c.y)
-	return "(" + x.String() + ", " + y.String() + ")"
-}
-
 func (c *twistPoint) Set(a *twistPoint) {
 	c.x.Set(&a.x)
 	c.y.Set(&a.y)
@@ -60,13 +54,6 @@ func (c *twistPoint) IsOnCurve() bool {
 	cneg := &twistPoint{}
 	cneg.Mul(c, Order)
 	return cneg.z.IsZero()
-}
-
-func (c *twistPoint) SetInfinity() {
-	c.x.SetZero()
-	c.y.SetOne()
-	c.z.SetZero()
-	c.t.SetZero()
 }
 
 func (c *twistPoint) IsInfinity() bool {

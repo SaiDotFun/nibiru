@@ -2,7 +2,6 @@ package bn256
 
 import (
 	"errors"
-	"fmt"
 )
 
 type gfP [4]uint64
@@ -17,10 +16,6 @@ func newGFp(x int64) (out *gfP) {
 
 	montEncode(out, out)
 	return out
-}
-
-func (e *gfP) String() string {
-	return fmt.Sprintf("%16.16x%16.16x%16.16x%16.16x", e[3], e[2], e[1], e[0])
 }
 
 func (e *gfP) Set(f *gfP) {

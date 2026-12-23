@@ -17,7 +17,6 @@
 package stateless
 
 import (
-	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -44,28 +43,6 @@ type Witness struct {
 
 	chain HeaderReader // Chain reader to convert block hash ops to header proofs
 	lock  sync.Mutex   // Lock to allow concurrent state insertions
-}
-
-// NewWitness creates an empty witness ready for population.
-func NewWitness(context *types.Header, chain HeaderReader) (*Witness, error) {
-	// When building witnesses, retrieve the parent header, which will *always*
-	// be included to act as a trustless pre-root hash container
-	var headers []*types.Header
-	if chain != nil {
-		parent := chain.GetHeader(context.ParentHash, context.Number.Uint64()-1)
-		if parent == nil {
-			return nil, errors.New("failed to retrieve parent header")
-		}
-		headers = append(headers, parent)
-	}
-	// Create the wtness with a reconstructed gutted out block
-	return &Witness{
-		context: context,
-		Headers: headers,
-		Codes:   make(map[string]struct{}),
-		State:   make(map[string]struct{}),
-		chain:   chain,
-	}, nil
 }
 
 // AddBlockHash adds a "blockhash" to the witness with the designated offset from

@@ -49,10 +49,6 @@ func (a ewmaSnapshot) Rate() float64 { return float64(a) }
 // NilEWMA is a no-op EWMA.
 type NilEWMA struct{}
 
-func (NilEWMA) Snapshot() EWMASnapshot { return (*emptySnapshot)(nil) }
-func (NilEWMA) Tick()                  {}
-func (NilEWMA) Update(n int64)         {}
-
 // StandardEWMA is the standard implementation of an EWMA and tracks the number
 // of uncounted events and processes them on each tick.  It uses the
 // sync/atomic package to manage uncounted events.

@@ -212,26 +212,6 @@ func newSampleSnapshotPrecalculated(count int64, values []int64, min, max, sum i
 	}
 }
 
-// newSampleSnapshot creates a read-only sampleSnapShot, and calculates some
-// numbers.
-func newSampleSnapshot(count int64, values []int64) *sampleSnapshot {
-	var (
-		max int64 = math.MinInt64
-		min int64 = math.MaxInt64
-		sum int64
-	)
-	for _, v := range values {
-		sum += v
-		if v > max {
-			max = v
-		}
-		if v < min {
-			min = v
-		}
-	}
-	return newSampleSnapshotPrecalculated(count, values, min, max, sum)
-}
-
 // Count returns the count of inputs at the time the snapshot was taken.
 func (s *sampleSnapshot) Count() int64 { return s.count }
 
@@ -311,62 +291,6 @@ type UniformSample struct {
 	reservoirSize int
 	values        []int64
 	rand          *rand.Rand
-}
-
-// NewUniformSample constructs a new uniform sample with the given reservoir
-// size.
-func NewUniformSample(reservoirSize int) Sample {
-	if !Enabled {
-		return NilSample{}
-	}
-	return &UniformSample{
-		reservoirSize: reservoirSize,
-		values:        make([]int64, 0, reservoirSize),
-	}
-}
-
-// SetRand sets the random source (useful in tests)
-func (s *UniformSample) SetRand(prng *rand.Rand) Sample {
-	s.rand = prng
-	return s
-}
-
-// Clear clears all samples.
-func (s *UniformSample) Clear() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.count = 0
-	s.values = make([]int64, 0, s.reservoirSize)
-}
-
-// Snapshot returns a read-only copy of the sample.
-func (s *UniformSample) Snapshot() SampleSnapshot {
-	s.mutex.Lock()
-	values := make([]int64, len(s.values))
-	copy(values, s.values)
-	count := s.count
-	s.mutex.Unlock()
-	return newSampleSnapshot(count, values)
-}
-
-// Update samples a new value.
-func (s *UniformSample) Update(v int64) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.count++
-	if len(s.values) < s.reservoirSize {
-		s.values = append(s.values, v)
-	} else {
-		var r int64
-		if s.rand != nil {
-			r = s.rand.Int63n(s.count)
-		} else {
-			r = rand.Int63n(s.count)
-		}
-		if r < int64(len(s.values)) {
-			s.values[int(r)] = v
-		}
-	}
 }
 
 // expDecaySample represents an individual sample in a heap.

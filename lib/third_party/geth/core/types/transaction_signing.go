@@ -56,34 +56,6 @@ func MakeSigner(config *params.ChainConfig, blockNumber *big.Int, blockTime uint
 	return signer
 }
 
-// LatestSigner returns the 'most permissive' Signer available for the given chain
-// configuration. Specifically, this enables support of all types of transactions
-// when their respective forks are scheduled to occur at any block number (or time)
-// in the chain config.
-//
-// Use this in transaction-handling code where the current block number is unknown. If you
-// have the current block number available, use MakeSigner instead.
-func LatestSigner(config *params.ChainConfig) Signer {
-	var signer Signer
-	if config.ChainID != nil {
-		switch {
-		case config.CancunTime != nil:
-			signer = NewCancunSigner(config.ChainID)
-		case config.LondonBlock != nil:
-			signer = NewLondonSigner(config.ChainID)
-		case config.BerlinBlock != nil:
-			signer = NewEIP2930Signer(config.ChainID)
-		case config.EIP155Block != nil:
-			signer = NewEIP155Signer(config.ChainID)
-		default:
-			signer = HomesteadSigner{}
-		}
-	} else {
-		signer = HomesteadSigner{}
-	}
-	return signer
-}
-
 // LatestSignerForChainID returns the 'most permissive' Signer available. Specifically,
 // this enables support for EIP-155 replay protection and all implemented EIP-2718
 // transaction types if chainID is non-nil.
@@ -114,16 +86,6 @@ func SignTx(tx *Transaction, s Signer, prv *ecdsa.PrivateKey) (*Transaction, err
 // SignNewTx creates a transaction and signs it.
 func SignNewTx(prv *ecdsa.PrivateKey, s Signer, txdata TxData) (*Transaction, error) {
 	return SignTx(NewTx(txdata), s, prv)
-}
-
-// MustSignNewTx creates a transaction and signs it.
-// This panics if the transaction cannot be signed.
-func MustSignNewTx(prv *ecdsa.PrivateKey, s Signer, txdata TxData) *Transaction {
-	tx, err := SignNewTx(prv, s, txdata)
-	if err != nil {
-		panic(err)
-	}
-	return tx
 }
 
 // Sender returns the address derived from the signature (V, R, S) using secp256k1

@@ -128,13 +128,6 @@ func LogsBloom(logs []*Log) []byte {
 	return bin[:]
 }
 
-// Bloom9 returns the bloom filter for the given data
-func Bloom9(data []byte) []byte {
-	var b Bloom
-	b.SetBytes(data)
-	return b.Bytes()
-}
-
 // bloomValues returns the bytes (index-value pairs) to set for the given data
 func bloomValues(data []byte, hashbuf []byte) (uint, byte, uint, byte, uint, byte) {
 	sha := hasherPool.Get().(crypto.KeccakState)

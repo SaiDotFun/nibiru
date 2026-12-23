@@ -19,7 +19,6 @@ package kzg4844
 
 import (
 	"embed"
-	"errors"
 	"hash"
 	"reflect"
 	"sync/atomic"
@@ -84,43 +83,6 @@ type Claim [32]byte
 // useCKZG controls whether the cryptography should use the Go or C backend.
 var useCKZG atomic.Bool
 
-// UseCKZG can be called to switch the default Go implementation of KZG to the C
-// library if for some reason the user wishes to do so (e.g. consensus bug in one
-// or the other).
-func UseCKZG(use bool) error {
-	if use && !ckzgAvailable {
-		return errors.New("CKZG unavailable on your platform")
-	}
-	useCKZG.Store(use)
-
-	// Initializing the library can take 2-4 seconds - and can potentially crash
-	// on CKZG and non-ADX CPUs - so might as well do it now and don't wait until
-	// a crypto operation is actually needed live.
-	if use {
-		ckzgIniter.Do(ckzgInit)
-	} else {
-		gokzgIniter.Do(gokzgInit)
-	}
-	return nil
-}
-
-// BlobToCommitment creates a small commitment out of a data blob.
-func BlobToCommitment(blob *Blob) (Commitment, error) {
-	if useCKZG.Load() {
-		return ckzgBlobToCommitment(blob)
-	}
-	return gokzgBlobToCommitment(blob)
-}
-
-// ComputeProof computes the KZG proof at the given point for the polynomial
-// represented by the blob.
-func ComputeProof(blob *Blob, point Point) (Proof, Claim, error) {
-	if useCKZG.Load() {
-		return ckzgComputeProof(blob, point)
-	}
-	return gokzgComputeProof(blob, point)
-}
-
 // VerifyProof verifies the KZG proof that the polynomial represented by the blob
 // evaluated at the given point is the claimed value.
 func VerifyProof(commitment Commitment, point Point, claim Claim, proof Proof) error {
@@ -128,25 +90,6 @@ func VerifyProof(commitment Commitment, point Point, claim Claim, proof Proof) e
 		return ckzgVerifyProof(commitment, point, claim, proof)
 	}
 	return gokzgVerifyProof(commitment, point, claim, proof)
-}
-
-// ComputeBlobProof returns the KZG proof that is used to verify the blob against
-// the commitment.
-//
-// This method does not verify that the commitment is correct with respect to blob.
-func ComputeBlobProof(blob *Blob, commitment Commitment) (Proof, error) {
-	if useCKZG.Load() {
-		return ckzgComputeBlobProof(blob, commitment)
-	}
-	return gokzgComputeBlobProof(blob, commitment)
-}
-
-// VerifyBlobProof verifies that the blob data corresponds to the provided commitment.
-func VerifyBlobProof(blob *Blob, commitment Commitment, proof Proof) error {
-	if useCKZG.Load() {
-		return ckzgVerifyBlobProof(blob, commitment, proof)
-	}
-	return gokzgVerifyBlobProof(blob, commitment, proof)
 }
 
 // CalcBlobHashV1 calculates the 'versioned blob hash' of a commitment.
@@ -160,9 +103,4 @@ func CalcBlobHashV1(hasher hash.Hash, commit *Commitment) (vh [32]byte) {
 	hasher.Sum(vh[:0])
 	vh[0] = 0x01 // version
 	return vh
-}
-
-// IsValidVersionedHash checks that h is a structurally-valid versioned blob hash.
-func IsValidVersionedHash(h []byte) bool {
-	return len(h) == 32 && h[0] == 0x01
 }

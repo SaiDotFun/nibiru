@@ -18,15 +18,8 @@
 package netutil
 
 import (
-	"bytes"
 	"errors"
-	"fmt"
-	"net"
 	"net/netip"
-	"slices"
-	"strings"
-
-	"golang.org/x/exp/maps"
 )
 
 var special4, special6 Netlist
@@ -66,50 +59,6 @@ func init() {
 // Netlist is a list of IP networks.
 type Netlist []netip.Prefix
 
-// ParseNetlist parses a comma-separated list of CIDR masks.
-// Whitespace and extra commas are ignored.
-func ParseNetlist(s string) (*Netlist, error) {
-	ws := strings.NewReplacer(" ", "", "\n", "", "\t", "")
-	masks := strings.Split(ws.Replace(s), ",")
-	l := make(Netlist, 0)
-	for _, mask := range masks {
-		if mask == "" {
-			continue
-		}
-		prefix, err := netip.ParsePrefix(mask)
-		if err != nil {
-			return nil, err
-		}
-		l = append(l, prefix)
-	}
-	return &l, nil
-}
-
-// MarshalTOML implements toml.MarshalerRec.
-func (l Netlist) MarshalTOML() interface{} {
-	list := make([]string, 0, len(l))
-	for _, net := range l {
-		list = append(list, net.String())
-	}
-	return list
-}
-
-// UnmarshalTOML implements toml.UnmarshalerRec.
-func (l *Netlist) UnmarshalTOML(fn func(interface{}) error) error {
-	var masks []string
-	if err := fn(&masks); err != nil {
-		return err
-	}
-	for _, mask := range masks {
-		prefix, err := netip.ParsePrefix(mask)
-		if err != nil {
-			return err
-		}
-		*l = append(*l, prefix)
-	}
-	return nil
-}
-
 // Add parses a CIDR mask and appends it to the list. It panics for invalid masks and is
 // intended to be used for setting up static lists.
 func (l *Netlist) Add(cidr string) {
@@ -120,61 +69,6 @@ func (l *Netlist) Add(cidr string) {
 	*l = append(*l, prefix)
 }
 
-// Contains reports whether the given IP is contained in the list.
-func (l *Netlist) Contains(ip net.IP) bool {
-	return l.ContainsAddr(IPToAddr(ip))
-}
-
-// ContainsAddr reports whether the given IP is contained in the list.
-func (l *Netlist) ContainsAddr(ip netip.Addr) bool {
-	if l == nil {
-		return false
-	}
-	for _, net := range *l {
-		if net.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// IsLAN reports whether an IP is a local network address.
-func IsLAN(ip net.IP) bool {
-	return AddrIsLAN(IPToAddr(ip))
-}
-
-// AddrIsLAN reports whether an IP is a local network address.
-func AddrIsLAN(ip netip.Addr) bool {
-	if ip.Is4In6() {
-		ip = netip.AddrFrom4(ip.As4())
-	}
-	if ip.IsLoopback() {
-		return true
-	}
-	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
-}
-
-// IsSpecialNetwork reports whether an IP is located in a special-use network range
-// This includes broadcast, multicast and documentation addresses.
-func IsSpecialNetwork(ip net.IP) bool {
-	return AddrIsSpecialNetwork(IPToAddr(ip))
-}
-
-// AddrIsSpecialNetwork reports whether an IP is located in a special-use network range
-// This includes broadcast, multicast and documentation addresses.
-func AddrIsSpecialNetwork(ip netip.Addr) bool {
-	if ip.Is4In6() {
-		ip = netip.AddrFrom4(ip.As4())
-	}
-	if ip.IsMulticast() {
-		return true
-	}
-	if ip.Is4() {
-		return special4.ContainsAddr(ip)
-	}
-	return special6.ContainsAddr(ip)
-}
-
 var (
 	errInvalid     = errors.New("invalid IP")
 	errUnspecified = errors.New("zero address")
@@ -183,67 +77,6 @@ var (
 	errLAN         = errors.New("LAN address from WAN host")
 )
 
-// CheckRelayIP reports whether an IP relayed from the given sender IP
-// is a valid connection target.
-//
-// There are four rules:
-//   - Special network addresses are never valid.
-//   - Loopback addresses are OK if relayed by a loopback host.
-//   - LAN addresses are OK if relayed by a LAN host.
-//   - All other addresses are always acceptable.
-func CheckRelayIP(sender, addr net.IP) error {
-	return CheckRelayAddr(IPToAddr(sender), IPToAddr(addr))
-}
-
-// CheckRelayAddr reports whether an IP relayed from the given sender IP
-// is a valid connection target.
-//
-// There are four rules:
-//   - Special network addresses are never valid.
-//   - Loopback addresses are OK if relayed by a loopback host.
-//   - LAN addresses are OK if relayed by a LAN host.
-//   - All other addresses are always acceptable.
-func CheckRelayAddr(sender, addr netip.Addr) error {
-	if !addr.IsValid() {
-		return errInvalid
-	}
-	if addr.IsUnspecified() {
-		return errUnspecified
-	}
-	if AddrIsSpecialNetwork(addr) {
-		return errSpecial
-	}
-	if addr.IsLoopback() && !sender.IsLoopback() {
-		return errLoopback
-	}
-	if AddrIsLAN(addr) && !AddrIsLAN(sender) {
-		return errLAN
-	}
-	return nil
-}
-
-// SameNet reports whether two IP addresses have an equal prefix of the given bit length.
-func SameNet(bits uint, ip, other net.IP) bool {
-	ip4, other4 := ip.To4(), other.To4()
-	switch {
-	case (ip4 == nil) != (other4 == nil):
-		return false
-	case ip4 != nil:
-		return sameNet(bits, ip4, other4)
-	default:
-		return sameNet(bits, ip.To16(), other.To16())
-	}
-}
-
-func sameNet(bits uint, ip, other net.IP) bool {
-	nb := int(bits / 8)
-	mask := ^byte(0xFF >> (bits % 8))
-	if mask != 0 && nb < len(ip) && ip[nb]&mask != other[nb]&mask {
-		return false
-	}
-	return nb <= len(ip) && ip[:nb].Equal(other[:nb])
-}
-
 // DistinctNetSet tracks IPs, ensuring that at most N of them
 // fall into the same network range.
 type DistinctNetSet struct {
@@ -251,92 +84,4 @@ type DistinctNetSet struct {
 	Limit  uint // maximum number of IPs in each subnet
 
 	members map[netip.Prefix]uint
-}
-
-// Add adds an IP address to the set. It returns false (and doesn't add the IP) if the
-// number of existing IPs in the defined range exceeds the limit.
-func (s *DistinctNetSet) Add(ip net.IP) bool {
-	return s.AddAddr(IPToAddr(ip))
-}
-
-// AddAddr adds an IP address to the set. It returns false (and doesn't add the IP) if the
-// number of existing IPs in the defined range exceeds the limit.
-func (s *DistinctNetSet) AddAddr(ip netip.Addr) bool {
-	key := s.key(ip)
-	n := s.members[key]
-	if n < s.Limit {
-		s.members[key] = n + 1
-		return true
-	}
-	return false
-}
-
-// Remove removes an IP from the set.
-func (s *DistinctNetSet) Remove(ip net.IP) {
-	s.RemoveAddr(IPToAddr(ip))
-}
-
-// RemoveAddr removes an IP from the set.
-func (s *DistinctNetSet) RemoveAddr(ip netip.Addr) {
-	key := s.key(ip)
-	if n, ok := s.members[key]; ok {
-		if n == 1 {
-			delete(s.members, key)
-		} else {
-			s.members[key] = n - 1
-		}
-	}
-}
-
-// Contains reports whether the given IP is contained in the set.
-func (s DistinctNetSet) Contains(ip net.IP) bool {
-	return s.ContainsAddr(IPToAddr(ip))
-}
-
-// ContainsAddr reports whether the given IP is contained in the set.
-func (s DistinctNetSet) ContainsAddr(ip netip.Addr) bool {
-	key := s.key(ip)
-	_, ok := s.members[key]
-	return ok
-}
-
-// Len returns the number of tracked IPs.
-func (s DistinctNetSet) Len() int {
-	n := uint(0)
-	for _, i := range s.members {
-		n += i
-	}
-	return int(n)
-}
-
-// key returns the map key for ip.
-func (s *DistinctNetSet) key(ip netip.Addr) netip.Prefix {
-	// Lazily initialize storage.
-	if s.members == nil {
-		s.members = make(map[netip.Prefix]uint)
-	}
-	p, err := ip.Prefix(int(s.Subnet))
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
-// String implements fmt.Stringer
-func (s DistinctNetSet) String() string {
-	keys := maps.Keys(s.members)
-	slices.SortFunc(keys, func(a, b netip.Prefix) int {
-		return strings.Compare(a.String(), b.String())
-	})
-
-	var buf bytes.Buffer
-	buf.WriteString("{")
-	for i, k := range keys {
-		fmt.Fprintf(&buf, "%v×%d", k, s.members[k])
-		if i != len(keys)-1 {
-			buf.WriteString(" ")
-		}
-	}
-	buf.WriteString("}")
-	return buf.String()
 }

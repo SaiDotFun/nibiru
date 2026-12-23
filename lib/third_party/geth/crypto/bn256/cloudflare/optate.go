@@ -258,13 +258,3 @@ func finalExponentiation(in *gfP12) *gfP12 {
 
 	return t0
 }
-
-func optimalAte(a *twistPoint, b *curvePoint) *gfP12 {
-	e := miller(a, b)
-	ret := finalExponentiation(e)
-
-	if a.IsInfinity() || b.IsInfinity() {
-		ret.SetOne()
-	}
-	return ret
-}
