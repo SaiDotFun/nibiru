@@ -2,6 +2,7 @@ package lthash
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -115,7 +116,7 @@ func BenchmarkVerifyLive(b *testing.B) {
 				}
 				done <- n
 			}()
-			err = readBatches(liveIterator{it, 0}, "", batches)
+			err = readBatches(context.Background(), liveIterator{it, 0}, "", batches)
 			close(batches)
 			n := <-done
 			if err := errors.Join(err, it.Close()); err != nil {

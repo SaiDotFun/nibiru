@@ -17,7 +17,9 @@ package lthash
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -50,6 +52,19 @@ func Decode(b []byte) (Summary, error) {
 		return Summary{}, fmt.Errorf("%w: summary has %d bytes, want %d", flat.ErrCorrupt, len(b), Size)
 	}
 	return Summary(b), nil
+}
+
+// MarshalText encodes the summary as hex.
+func (s Summary) MarshalText() ([]byte, error) { return hex.AppendEncode(nil, s[:]), nil }
+
+// UnmarshalText is the inverse of MarshalText.
+func (s *Summary) UnmarshalText(text []byte) error {
+	b, err := hex.DecodeString(string(text))
+	if err != nil {
+		return err
+	}
+	*s, err = Decode(b)
+	return err
 }
 
 // Add includes a live record. A nil value is a present empty value.
@@ -210,12 +225,12 @@ func Scan(r flat.Reader, store string) (sum Summary, err error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	return scan(it, store)
+	return scan(context.Background(), it, store, runtime.GOMAXPROCS(0))
 }
 
-// scan reads it to the end and closes it.
-func scan(it flat.Iterator, store string) (sum Summary, err error) {
-	parts := make([]Summary, runtime.GOMAXPROCS(0))
+// scan reads it to the end, hashing on workers goroutines, and closes it.
+func scan(ctx context.Context, it flat.Iterator, store string, workers int) (sum Summary, err error) {
+	parts := make([]Summary, workers)
 	batches := make(chan []flat.Change)
 	var wg sync.WaitGroup
 	for i := range parts {
@@ -225,7 +240,7 @@ func scan(it flat.Iterator, store string) (sum Summary, err error) {
 			}
 		})
 	}
-	err = readBatches(it, store, batches)
+	err = readBatches(ctx, it, store, batches)
 	close(batches)
 	wg.Wait()
 	if err := errors.Join(err, it.Close()); err != nil {
@@ -238,9 +253,12 @@ func scan(it flat.Iterator, store string) (sum Summary, err error) {
 }
 
 // readBatches sends every record as an insertion, copied out of the iterator.
-func readBatches(it flat.Iterator, store string, batches chan<- []flat.Change) error {
+func readBatches(ctx context.Context, it flat.Iterator, store string, batches chan<- []flat.Change) error {
 	var last []byte
 	for first := true; it.Valid(); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		batch := make([]flat.Change, 0, scanBatchRecords)
 		buf := make([]byte, 0, scanBatchBytes)
 		for ; it.Valid() && len(batch) < scanBatchRecords && len(buf) < scanBatchBytes; it.Next() {
