@@ -20,15 +20,14 @@ import (
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
-	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
 const postActivationBlocks = 60
 
 // TestStakingFamilyBlocksAfterActivation runs blocks after the staking family
 // activates. From one history, a native branch keeps the Go modules and a
-// contract branch activates x-staking, x-slashing and x-distribution with
-// xcontract.ActivateAll, deleting the Go records as an upgrade would. Both
+// contract branch runs app.ActivateStakingFamily, m4's upgrade handler body
+// (staking, slashing, distribution and gov, Go records deleted). Both
 // branches then get the same blocks through the app's BeginBlocker and
 // EndBlocker: fees to distribute, val2 absent until it is jailed for
 // downtime and later unjailed, and messages through the app's router (a
@@ -37,21 +36,20 @@ const postActivationBlocks = 60
 // the contracts' state must equal the native branch. The first divergence
 // ends the run. M2_BLOCKS_RESULTS names a JSON file for the results.
 func TestStakingFamilyBlocksAfterActivation(t *testing.T) {
-	code := familyCode(t)
 	nibiru, _ := testapp.NewNibiruTestAppPreXConsensus()
 	ctx := stakingHistory(t, nibiru)
-	staking, slash, distr := stakingFamily(t, nibiru, ctx, code, true)
 
 	goCtx, _ := ctx.CacheContext()
 	wasmCtx, _ := ctx.CacheContext()
-	require.NoError(t, xcontract.ActivateAll(wasmCtx, staking, slash, distr))
-	addrOf := func(c xcontract.Contract[xcontract.None]) sdk.AccAddress {
-		a, active := nibiru.WasmKeeper.XContract(wasmCtx, c.Role)
-		require.True(t, active, c.Role)
+	// m4's upgrade handler body, with the contracts embedded in app/stakingnet.
+	require.NoError(t, nibiru.ActivateStakingFamily(wasmCtx))
+	addrOf := func(role string) sdk.AccAddress {
+		a, active := nibiru.WasmKeeper.XContract(wasmCtx, role)
+		require.True(t, active, role)
 		return a
 	}
-	stakingAddr, slashAddr, distrAddr := addrOf(staking), addrOf(slash), addrOf(distr)
-	_, active := nibiru.WasmKeeper.XContract(goCtx, staking.Role)
+	stakingAddr, slashAddr, distrAddr := addrOf("x/staking"), addrOf("x/slashing"), addrOf("x/distribution")
+	_, active := nibiru.WasmKeeper.XContract(goCtx, "x/staking")
 	require.False(t, active)
 
 	sp := nibiru.StakingKeeper.GetParams(goCtx)

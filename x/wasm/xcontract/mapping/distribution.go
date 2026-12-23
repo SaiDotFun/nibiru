@@ -196,7 +196,8 @@ func (m *distrMapper) withdrawAddr(rest, value []byte) error {
 	if err := sdk.VerifyAddressFormat(value); err != nil {
 		return err
 	}
-	return emit(m.out, MapKey("w", del), value)
+	// local m2 stand-in: the contract stores AccAddr as bech32, not base64 bytes
+	return emit(m.out, MapKey("w", del), sdk.AccAddress(value).String())
 }
 
 func (m *distrMapper) startingInfo(rest, value []byte) error {
