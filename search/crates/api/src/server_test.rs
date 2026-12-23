@@ -274,21 +274,28 @@ async fn slow_and_surplus_searches_end_with_an_error() {
     let (status, body) = get(port, &query).await;
     assert_eq!((status, &body["error"]["data"]), (500, &"context deadline exceeded".into()));
 
-    // The node never answers, so one block search holds the only place.
+    // The node never answers, so each block search holds the only place for the
+    // full second. The event search waits a second too, but behind two of them.
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", silent.local_addr().unwrap());
     let dir = tempfile::tempdir().unwrap();
-    let limits = Limits { searches: 1, search_time: Duration::from_millis(300), ..FAST };
+    let limits = Limits { searches: 1, search_time: Duration::from_secs(1), ..FAST };
     let port = start(dir.path(), &blocks(), limits, &url).await;
     let blocks = format!("/block_search?query={}", encoded(r#""block.height = 1""#));
-    let held = tokio::spawn(async move { get(port, &blocks).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut held = Vec::new();
+    for wait in [200, 400] {
+        let blocks = blocks.clone();
+        held.push(tokio::spawn(async move { get(port, &blocks).await }));
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+    }
     let (status, body) = get(port, &query).await;
     let busy = "too many searches are running, try again";
     assert_eq!((status, &body["error"]["data"]), (500, &busy.into()));
     // Health still answers while searches are blocked.
     assert_eq!(get(port, "/health").await.0, 200);
-    assert_eq!(held.await.unwrap().0, 500);
+    for search in held {
+        assert_eq!(search.await.unwrap().0, 500);
+    }
 }
 
 /// Answers every `/block` with these transactions and counts the requests.
@@ -306,8 +313,12 @@ fn fake_node(txs: &[&str]) -> (String, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let _ = stream.read(&mut [0; 4096]);
-            counter.fetch_add(1, Ordering::Relaxed);
+            let mut request = [0; 4096];
+            let length = stream.read(&mut request).unwrap_or(0);
+            // Port scanners on a workstation also connect.
+            if String::from_utf8_lossy(&request[..length]).contains("/block?") {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
             let length = body.len();
             let _ = write!(
                 stream,
