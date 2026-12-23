@@ -39,7 +39,10 @@ pub(crate) struct Writer<'a> {
 
 impl<'a> Writer<'a> {
     pub fn new(version: u8) -> Self {
-        Self { out: vec![version], shared: HashMap::new() }
+        Self {
+            out: vec![version],
+            shared: HashMap::new(),
+        }
     }
 
     pub fn uint(&mut self, mut v: u64) {
@@ -83,13 +86,20 @@ impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8], version: u8) -> Result<Self> {
         match bytes.split_first() {
             None => Err(DecodeError::Truncated),
-            Some((v, rest)) if *v == version => Ok(Self { rest, shared: Vec::new() }),
+            Some((v, rest)) if *v == version => Ok(Self {
+                rest,
+                shared: Vec::new(),
+            }),
             Some((v, _)) => Err(DecodeError::Version(*v)),
         }
     }
 
     pub fn finish(self) -> Result<()> {
-        if self.rest.is_empty() { Ok(()) } else { Err(DecodeError::Trailing) }
+        if self.rest.is_empty() {
+            Ok(())
+        } else {
+            Err(DecodeError::Trailing)
+        }
     }
 
     pub fn byte(&mut self) -> Result<u8> {
@@ -124,14 +134,20 @@ impl<'a> Reader<'a> {
     }
 
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
-        let (a, rest) = self.rest.split_first_chunk().ok_or(DecodeError::Truncated)?;
+        let (a, rest) = self
+            .rest
+            .split_first_chunk()
+            .ok_or(DecodeError::Truncated)?;
         self.rest = rest;
         Ok(*a)
     }
 
     fn take(&mut self, len: u64) -> Result<&'a [u8]> {
         let len = usize::try_from(len).map_err(|_| DecodeError::Truncated)?;
-        let (v, rest) = self.rest.split_at_checked(len).ok_or(DecodeError::Truncated)?;
+        let (v, rest) = self
+            .rest
+            .split_at_checked(len)
+            .ok_or(DecodeError::Truncated)?;
         self.rest = rest;
         Ok(v)
     }
@@ -144,10 +160,13 @@ impl<'a> Reader<'a> {
     pub fn string(&mut self) -> Result<String> {
         let n = self.uint()?;
         if n & 1 == 1 {
-            let s = usize::try_from(n >> 1).ok().and_then(|i| self.shared.get(i));
+            let s = usize::try_from(n >> 1)
+                .ok()
+                .and_then(|i| self.shared.get(i));
             return s.map(|s| s.to_string()).ok_or(DecodeError::Reference);
         }
-        let s = std::str::from_utf8(self.take(n >> 1)?).map_err(|_| DecodeError::Utf8)?;
+        let s = std::str::from_utf8(self.take(n >> 1)?)
+            .map_err(|_| DecodeError::Utf8)?;
         if s.len() <= MAX_SHARED {
             self.shared.push(s);
         }

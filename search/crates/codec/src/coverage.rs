@@ -16,7 +16,11 @@ pub struct Link {
 
 impl From<&BlockRecord> for Link {
     fn from(b: &BlockRecord) -> Self {
-        Self { height: b.height, hash: b.hash, parent_hash: b.parent_hash }
+        Self {
+            height: b.height,
+            hash: b.hash,
+            parent_hash: b.parent_hash,
+        }
     }
 }
 
@@ -58,7 +62,11 @@ impl Coverage {
         block: Link,
         stored_hash: impl FnOnce(u64) -> Result<[u8; 32], Error>,
     ) -> Result<bool, Error> {
-        let Link { height, hash, parent_hash } = block;
+        let Link {
+            height,
+            hash,
+            parent_hash,
+        } = block;
         // The first range that ends at or above the block.
         let i = self.0.partition_point(|r| r.to < height);
         if self.0.get(i).is_some_and(|r| r.from <= height) {
@@ -90,7 +98,15 @@ impl Coverage {
                 self.0[i].parent_hash = parent_hash;
             }
             (false, false) => {
-                self.0.insert(i, Range { from: height, to: height, parent_hash, hash });
+                self.0.insert(
+                    i,
+                    Range {
+                        from: height,
+                        to: height,
+                        parent_hash,
+                        hash,
+                    },
+                );
             }
         }
         Ok(true)
@@ -118,9 +134,9 @@ impl Coverage {
                 parent_hash: r.array()?,
                 hash: r.array()?,
             };
-            let apart = ranges
-                .last()
-                .is_none_or(|p| range.from.checked_sub(p.to).is_some_and(|d| d > 1));
+            let apart = ranges.last().is_none_or(|p| {
+                range.from.checked_sub(p.to).is_some_and(|d| d > 1)
+            });
             if range.from > range.to || !apart {
                 return Err(DecodeError::Coverage);
             }

@@ -103,8 +103,14 @@ fn sample() -> TxRecord {
         gas_wanted: -1,
         gas_used: 64,
         events: vec![
-            Event { kind: "tx".into(), attributes: vec![a("fee", "1", true)] },
-            Event { kind: "tx".into(), attributes: vec![a("fee", "1", false)] },
+            Event {
+                kind: "tx".into(),
+                attributes: vec![a("fee", "1", true)],
+            },
+            Event {
+                kind: "tx".into(),
+                attributes: vec![a("fee", "1", false)],
+            },
         ],
     }
 }
