@@ -108,7 +108,12 @@ await preflight()
 
 const provider: ethers.JsonRpcProvider = await (async () => {
   await preflight()
-  return new ethers.JsonRpcProvider(JSON_RPC_ENDPOINT)
+  // Ethers polls every 4 s and caches reads for 250 ms by default. Both span
+  // many localnet blocks, so waits would be slow and reads could be stale.
+  return new ethers.JsonRpcProvider(JSON_RPC_ENDPOINT, undefined, {
+    pollingInterval: 25,
+    cacheTimeout: -1,
+  })
 })()
 
 /**

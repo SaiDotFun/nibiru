@@ -117,7 +117,7 @@ export const txWait = async (
 
   const attempts = options.attempts ?? 4
   const blockTimeoutMs = options.blockTimeoutMs ?? TX_WAIT_TIMEOUT
-  const pollIntervalMs = options.pollIntervalMs ?? 250
+  const pollIntervalMs = options.pollIntervalMs ?? 25
   const requireSuccess = options.requireSuccess ?? true
   const label = options.label ?? "tx"
   const startedAt = Date.now()
