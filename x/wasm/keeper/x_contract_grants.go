@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	sdkioerrors "cosmossdk.io/errors"
@@ -137,7 +138,7 @@ type XBankKeeper interface {
 // XAccountKeeper resolves accounts for the grants.
 type XAccountKeeper interface {
 	GetAccount(ctx sdk.Context, addr sdk.AccAddress) authtypes.AccountI
-	GetModuleAccount(ctx sdk.Context, name string) authtypes.ModuleAccountI
+	GetModuleAddressAndPermissions(name string) (sdk.AccAddress, []string)
 }
 
 // xSignerCheckGasPerByte prices decoding the transaction for send_from_caller.
@@ -155,14 +156,19 @@ type xSigner struct{ contract, caller sdk.AccAddress }
 // ExecuteXWithSigner runs a role's contract for a Go adapter that has already
 // checked caller's protobuf signature, with caller as the sender. For this
 // call, and its replies, the contract may use send_from_caller from caller.
-// Contracts it calls do not inherit that.
+// Contracts it calls do not inherit that. A failed call writes nothing.
 func (k *Keeper) ExecuteXWithSigner(ctx sdk.Context, role string, caller sdk.AccAddress, msg []byte, funds sdk.Coins) ([]byte, error) {
 	addr, ok := k.XContract(ctx, role)
 	if !ok {
 		return nil, types.ErrNotFound.Wrapf("no registered instance for %s", role)
 	}
-	ctx = ctx.WithValue(xNestedKey{}, false).WithValue(xSignerKey{}, xSigner{addr, caller})
-	return NewDefaultPermissionKeeper(k).Execute(ctx, addr, caller, msg, funds)
+	cache, commit := ctx.WithValue(xNestedKey{}, false).WithValue(xSignerKey{}, xSigner{addr, caller}).CacheContext()
+	data, err := NewDefaultPermissionKeeper(k).Execute(cache, addr, caller, msg, funds)
+	if err != nil {
+		return nil, err
+	}
+	commit()
+	return data, nil
 }
 
 // XRoleHandler applies a role's own custom messages, such as x/staking's
@@ -299,6 +305,10 @@ func (h *XHost) apply(ctx sdk.Context, actor sdk.AccAddress, role string, grant 
 		if err != nil {
 			return err
 		}
+		// The bank keeper panics on an unknown module account.
+		if addr, _ := h.accounts.GetModuleAddressAndPermissions(grant.Module); addr == nil {
+			return unauthorized("unknown module account %q", grant.Module)
+		}
 		return h.bank.SendCoinsFromModuleToAccount(ctx, grant.Module, to, coins)
 	default:
 		if !grant.SendFromCaller {
@@ -353,13 +363,13 @@ func (h *XHost) isModuleOrBlocked(ctx sdk.Context, addr sdk.AccAddress) bool {
 }
 
 // moduleWith checks the permission up front because the bank keeper panics
-// on a module account without it.
-func (h *XHost) moduleWith(ctx sdk.Context, name, permission string) error {
-	acc := h.accounts.GetModuleAccount(ctx, name)
-	if acc == nil || !acc.HasPermission(permission) {
-		return unauthorized("module account %q lacks %s permission", name, permission)
+// on an unknown module account or one without it.
+func (h *XHost) moduleWith(name, permission string) error {
+	addr, perms := h.accounts.GetModuleAddressAndPermissions(name)
+	if addr != nil && slices.Contains(perms, permission) {
+		return nil
 	}
-	return nil
+	return unauthorized("module account %q lacks %s permission", name, permission)
 }
 
 func (h *XHost) mint(ctx sdk.Context, role string, grant XGrant, op XMint) error {
@@ -377,7 +387,7 @@ func (h *XHost) mint(ctx sdk.Context, role string, grant XGrant, op XMint) error
 	if h.isModuleOrBlocked(ctx, to) {
 		return unauthorized("may not mint to %s", to)
 	}
-	if err := h.moduleWith(ctx, grant.Module, authtypes.Minter); err != nil {
+	if err := h.moduleWith(grant.Module, authtypes.Minter); err != nil {
 		return err
 	}
 	if err := h.bank.MintCoins(ctx, grant.Module, coins); err != nil {
@@ -386,9 +396,9 @@ func (h *XHost) mint(ctx sdk.Context, role string, grant XGrant, op XMint) error
 	return h.bank.SendCoinsFromModuleToAccount(ctx, grant.Module, to, coins)
 }
 
-// burn takes a granted denom from the contract or any user account, as token
-// admins may. Any other denom may be burned only from a caller who signed a
-// direct call, when the role may spend from its caller.
+// burn takes a Burn denom from the contract itself, a BurnFromAny denom from
+// any user account, as token factory admins may, and any denom from a caller
+// who signed this call, when the role may spend from its caller.
 func (h *XHost) burn(ctx sdk.Context, actor sdk.AccAddress, role string, grant XGrant, op XBurn) error {
 	coins, err := parseCoin(op.Denom, op.Amount)
 	if err != nil {
@@ -400,18 +410,20 @@ func (h *XHost) burn(ctx sdk.Context, actor sdk.AccAddress, role string, grant X
 			return err
 		}
 	}
-	if !denomAllowed(grant.Burn, op.Denom) {
-		if !grant.SendFromCaller || op.From == "" {
-			return unauthorized("%s may not burn %q", role, op.Denom)
-		}
+	switch {
+	case from.Equals(actor) && denomAllowed(grant.Burn, op.Denom):
+	case !from.Equals(actor) && denomAllowed(grant.BurnFromAny, op.Denom):
+	case !from.Equals(actor) && grant.SendFromCaller:
 		if err := h.calledBySigner(ctx, actor, from); err != nil {
 			return err
 		}
+	default:
+		return unauthorized("%s may not burn %q from %s", role, op.Denom, from)
 	}
 	if h.isModuleOrBlocked(ctx, from) {
 		return unauthorized("may not burn from %s", from)
 	}
-	if err := h.moduleWith(ctx, grant.Module, authtypes.Burner); err != nil {
+	if err := h.moduleWith(grant.Module, authtypes.Burner); err != nil {
 		return err
 	}
 	if err := h.bank.SendCoinsFromAccountToModule(ctx, from, grant.Module, coins); err != nil {

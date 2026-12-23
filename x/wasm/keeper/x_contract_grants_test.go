@@ -158,7 +158,7 @@ func TestXGrantMintBurn(t *testing.T) {
 	err := f.exec(t, f.ctx, f.user, f.system, custom(t, mintOp("tf/a", 5, f.user)))
 	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
 
-	f.grant(t, XGrant{Module: xTestModule, Mint: []string{"tf/*"}, Burn: []string{"tf/a"}})
+	f.grant(t, XGrant{Module: xTestModule, Mint: []string{"tf/*"}, Burn: []string{"tf/a"}, BurnFromAny: []string{"tf/a"}})
 	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, custom(t, mintOp("tf/a", 5, f.user))))
 	require.EqualValues(t, 5, f.balance(f.user, "tf/a"))
 	require.EqualValues(t, 5, f.keepers.BankKeeper.GetSupply(f.ctx, "tf/a").Amount.Int64())
@@ -185,6 +185,12 @@ func TestXGrantMintBurn(t *testing.T) {
 	require.EqualValues(t, 0, f.balance(f.system, "tf/a"))
 	require.EqualValues(t, 2, f.balance(f.user, "tf/a"))
 	require.EqualValues(t, 2, f.keepers.BankKeeper.GetSupply(f.ctx, "tf/a").Amount.Int64())
+
+	// Burn alone covers only the contract's own balance.
+	f.grant(t, XGrant{Module: xTestModule, Burn: []string{"tf/a"}})
+	err = f.exec(t, f.ctx, f.user, f.system, custom(t, XMsg{Burn: &XBurn{Denom: "tf/a", Amount: sdkmath.NewInt(1), From: f.user.String()}}))
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.EqualValues(t, 2, f.balance(f.user, "tf/a"))
 
 	// A module account without the Minter permission errors instead of panicking.
 	f.grant(t, XGrant{Module: types.ModuleName, Mint: []string{"tf/a"}})
@@ -218,6 +224,8 @@ func TestXGrantUnauthorizedSenders(t *testing.T) {
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Mint: []string{"tf/a"}}))
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: xTestModule, Mint: []string{"*"}}))
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: xTestModule, Burn: []string{"*"}}))
+	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: xTestModule, BurnFromAny: []string{"*"}}))
+	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: "x-mint-adapter", SendFromModule: true}))
 	// Metadata alone may cover every denom.
 	require.NoError(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Metadata: []string{"*"}}))
 }
@@ -232,6 +240,12 @@ func TestXGrantSpend(t *testing.T) {
 	require.NoError(t, f.exec(t, f.ctx, f.user, f.system,
 		custom(t, XMsg{SendFromModule: &XSendFromModule{To: other.String(), Amount: coins}})))
 	require.EqualValues(t, 1010, f.balance(other, "unibi"))
+
+	// An unknown module account errors instead of panicking in the bank keeper.
+	f.grant(t, XGrant{Module: "no_such_module", SendFromModule: true})
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system,
+		custom(t, XMsg{SendFromModule: &XSendFromModule{To: other.String(), Amount: coins}})), sdkerrors.ErrUnauthorized)
+	f.grant(t, XGrant{Module: xTestModule, SendFromModule: true, SendFromCaller: true})
 
 	pull := custom(t, XMsg{SendFromCaller: &XSendFromCaller{From: f.user.String(), To: other.String(), Amount: coins}})
 	for name, ctx := range map[string]sdk.Context{
@@ -495,6 +509,13 @@ func TestXGrantAdapterSigner(t *testing.T) {
 	require.EqualValues(t, 995, f.balance(f.user, "unibi"))
 	stranger := f.keepers.Faucet.NewFundedRandomAccount(f.ctx, sdk.NewInt64Coin("unibi", 100))
 	require.ErrorIs(t, run(f.ctx, f.user, pull(stranger)), sdkerrors.ErrUnauthorized)
+
+	// A failed call writes nothing, even if the adapter goes on.
+	bz, err := json.Marshal([]wvm.SubMsg{pull(f.user), pull(stranger)})
+	require.NoError(t, err)
+	_, err = f.keepers.WasmKeeper.ExecuteXWithSigner(f.ctx, xTestRole, f.user, bz, nil)
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.EqualValues(t, 995, f.balance(f.user, "unibi"))
 
 	// Not inherited: the system contract calls itself through another
 	// contract, which reaches it as a nested call.

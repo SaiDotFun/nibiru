@@ -128,16 +128,21 @@ func (c *Contract) UnpackInterfaces(unpacker codectypes.AnyUnpacker) error {
 	return c.ContractInfo.UnpackInterfaces(unpacker)
 }
 
-// Validate checks that operations on module funds name a module account and
-// that denom patterns are a valid denom, optionally followed by "*". Only
-// Metadata may hold a bare "*" (every denom); Mint and Burn may not.
+// Validate checks that operations on module funds name a module account,
+// that the module is not a Go adapter's identity, and that denom patterns are
+// a valid denom, optionally followed by "*". Only Metadata may hold a bare
+// "*" (every denom).
 func (g XGrant) Validate() error {
-	if g.Module == "" && (len(g.Mint) > 0 || len(g.Burn) > 0 || g.SendFromModule || g.ActAsModule) {
+	usesModule := len(g.Mint) > 0 || len(g.Burn) > 0 || len(g.BurnFromAny) > 0 || g.SendFromModule || g.ActAsModule
+	if g.Module == "" && usesModule {
 		return ErrInvalid.Wrap("X grant needs a module account")
 	}
-	for i, patterns := range [][]string{g.Mint, g.Burn, g.Metadata} {
+	if strings.HasSuffix(g.Module, "-adapter") {
+		return ErrInvalid.Wrapf("X grant module %q is a Go adapter identity", g.Module)
+	}
+	for i, patterns := range [][]string{g.Metadata, g.Mint, g.Burn, g.BurnFromAny} {
 		for _, p := range patterns {
-			if p == "*" && i == 2 {
+			if p == "*" && i == 0 {
 				continue
 			}
 			if err := sdk.ValidateDenom(strings.TrimSuffix(p, "*")); err != nil {
