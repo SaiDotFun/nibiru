@@ -41,6 +41,29 @@ the height the node had at the start, so new blocks change no answer. Go has no
 `eth_getBlockReceipts`, so those replies are compared with the node's single
 receipts.
 
+## The Newest Block
+
+A search service indexes a block shortly after the node makes it. A client that
+pages by height and gets a page without the newest block, and without an error,
+skips that block for good. So `live` ends with a check of 30 new blocks (`-tip`).
+Whenever the node has a new block H, it asks at once for the last ten heights up to
+H, and then up to H+1. When the node and the service both have those blocks, it compares
+the answers with the node's and counts them:
+
+- `complete`: every match that the node had when asked.
+- `refused`: an error that says which heights are not indexed. The client can ask
+  again after a block or two.
+- `declared`: `event_search` returned fewer heights and says so in `coverage`.
+- `behind`: only for H+1, which is above the newest block. As in Go, such a search
+  covers everything indexed so far. The answer is complete up to the height that
+  `/coverage` named just before.
+- `short`: matches are missing and nothing says so. This fails the run.
+- `wrong`: anything else, such as a gap in the middle. This fails the run.
+
+A missing block shows only if it has matches. So the run also fails if a method met
+fewer than three newest blocks with matches: send transactions meanwhile. `-tip 0`
+leaves this check out.
+
 ## Generated Blocks
 
 The body of a height depends only on the flags and the height. The blocks have
@@ -124,11 +147,11 @@ Peak memory in MiB for a page of 30, on 12,000 blocks in Pebble with 79,797
 searchable matches at the largest size. The sizes are 73, 775, 7,962 and 79,797
 matches.
 
-- Go with position paging, one client: 44, 53, 61 and 63. With four clients:
-  43, 54, 62 and 67.
+- Go with position paging at `cac8cf68c`, one client: 44, 53, 61 and 63. With four
+  clients: 43, 54, 62 and 67. Its raw rows are not kept here.
 - Rust service, one client: 90, 89, 88 and 88. With four clients: 93, 92, 92 and
   93. It holds about 86 when idle, where Go holds 30. An index cache of 16 MiB
-  instead of the default 256 made no clear difference. The raw rows are in
+  instead of the default 256 made no clear difference. Its raw rows are in
   `results/`. Other builds shared the machine, so the latencies there are rough.
 
 All read about one index key for each match. Go also reads one stored record for

@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -265,6 +264,7 @@ func live(args []string) error {
 	calls := flags.Int("n", 700, "searches for each seed, and eth_getLogs calls")
 	seeds := flags.Int("seeds", 4, "query seeds, compared at the same time")
 	least := flags.Int("min", 20, "replies with matches that each method must have")
+	tip := flags.Int("tip", 30, "new blocks to ask for as soon as the node has them")
 	wait := flags.Duration("wait", 2*time.Minute, "time allowed for the service to index the node's blocks")
 	_ = flags.Parse(args)
 	if flags.NArg() != 0 {
@@ -276,14 +276,9 @@ func live(args []string) error {
 	node, ethNode := NewClient(*nodeURL), NewClient(*nodeEVM)
 	service, ethService := NewClient(*rust), NewClient(*rustEVM)
 
-	status, err := node.Post("status", map[string]any{})
+	last, err := server{node, ethNode}.height()
 	if err != nil {
 		return err
-	}
-	sync, _ := status.result("sync_info").(map[string]any)
-	last, err := strconv.ParseInt(fmt.Sprint(sync["latest_block_height"]), 10, 64)
-	if err != nil || last < 1 {
-		return fmt.Errorf("the node has no block: %v", status.Body)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *wait)
 	defer cancel()
@@ -313,5 +308,9 @@ func live(args []string) error {
 		fmt.Printf("  %s %v\n    node: %v\n    rust: %v\n", m.Request.Method, m.Request.Params["params"], m.A, m.B)
 	}
 	fmt.Printf("other differences: %d, and %d refused polls that must be empty pages\n", len(report.Mismatches)-report.pollsLast(), report.pollsLast())
-	return errors.Join(report.print(10), report.requireMatches(slices.Concat(cosmosMethods, ethMethods), *least))
+	compared := errors.Join(report.print(10), report.requireMatches(slices.Concat(cosmosMethods, ethMethods), *least))
+	if *tip == 0 {
+		return compared
+	}
+	return errors.Join(compared, compareTip(server{node, ethNode}, server{service, ethService}, *tip, *wait))
 }
