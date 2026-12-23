@@ -251,7 +251,7 @@ func (k Keeper) proposalMsgs(ctx sdk.Context, id uint64) ([]sdk.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := stored.UnpackInterfaces(k.cdc.InterfaceRegistry()); err != nil {
+	if err := stored.UnpackInterfaces(k.cdc); err != nil {
 		return nil, err
 	}
 	return stored.GetMsgs()
