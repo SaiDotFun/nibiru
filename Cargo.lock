@@ -4374,12 +4374,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-gov"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "nibiru-std",
+ "prost 0.12.6",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "x-mint"
 version = "0.1.0"
 dependencies = [
  "bech32 0.9.1",
  "bnum",
  "nibiru-std",
+]
+
+[[package]]
+name = "x-staking"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "hex",
+ "nibiru-std",
+ "prost 0.12.6",
+ "prost-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -4390,6 +4419,15 @@ dependencies = [
  "hex",
  "nibiru-std",
  "schemars",
+ "serde",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "x-tokenfactory"
+version = "0.1.0"
+dependencies = [
+ "nibiru-std",
  "serde",
  "thiserror 1.0.69",
 ]

@@ -190,6 +190,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 			app.InflationKeeper.Hooks(),
 		),
 	)
+	app.EpochsKeeper.SetWasmKeeper(&app.WasmKeeper)
 	evmKeeper := evmstate.NewKeeper(
 		app.appCodec,
 		app.keys[evm.StoreKey],

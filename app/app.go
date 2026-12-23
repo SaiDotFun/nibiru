@@ -538,6 +538,10 @@ func (app *NibiruApp) InitChainer(ctx sdk.Context, req abci.RequestInitChain) ab
 	if err := app.InflationKeeper.InitContract(ctx, false); err != nil {
 		panic(fmt.Errorf("initialize x-mint contract: %w", err))
 	}
+	// Same for x-epochs, which only an upgrade creates.
+	if err := app.EpochsKeeper.InitContract(ctx, false); err != nil {
+		panic(fmt.Errorf("initialize x-epochs contract: %w", err))
+	}
 
 	// Create x-consensus after module genesis: it is seeded from the params
 	// baseapp stored before genesis, Wasm genesis must have run, and on an
