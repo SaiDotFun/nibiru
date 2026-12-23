@@ -9,7 +9,9 @@ mod events;
 mod json;
 mod methods;
 mod node;
+mod pause;
 mod server;
+mod slow;
 mod target;
 
 pub use args::Args;

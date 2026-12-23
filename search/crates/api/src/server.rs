@@ -26,12 +26,16 @@ use crate::args::Args;
 use crate::eth;
 use crate::json::encode;
 use crate::methods::{Api, Failure, Method, METHODS};
+use crate::slow::{shape, SlowLog};
 use crate::target::{LenientTarget, NextRequest};
 
 /// Limits of the Go node.
 const MAX_BODY: usize = 1_000_000;
 const MAX_BATCH: usize = 10;
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What Go says when a search runs out of time.
+pub(crate) const TIME_LIMIT: &str = "context deadline exceeded";
 
 const PARSE: (i64, &str) = (-32700, "Parse error. Invalid JSON");
 const INVALID_REQUEST: (i64, &str) = (-32600, "Invalid Request");
@@ -56,6 +60,7 @@ pub struct Server<E> {
     pub(crate) api: Api<E>,
     limits: Limits,
     searches: Arc<Semaphore>,
+    pub(crate) slow: SlowLog,
     /// One permit for each KiB of `Limits::reply_bytes`.
     replies: Arc<Semaphore>,
 }
@@ -90,7 +95,7 @@ impl<E: Engine + 'static> Server<E> {
     pub fn new(api: Api<E>, limits: Limits) -> Arc<Self> {
         let searches = Arc::new(Semaphore::new(limits.searches));
         let replies = Arc::new(Semaphore::new(limits.reply_bytes >> 10));
-        Arc::new(Server { api, limits, searches, replies })
+        Arc::new(Server { api, limits, searches, slow: SlowLog::default(), replies })
     }
 
     /// Answers requests until the listener fails.
@@ -258,7 +263,14 @@ impl<E: Engine + 'static> Server<E> {
         let server = self.clone();
         let size = |result: &(String, bool)| result.0.len();
         self.limited(method.needs_place(&args), size, move |deadline, check| {
-            let result = server.api.call(method.name, &args, deadline, check)?;
+            let result = server.api.call(method.name, &args, deadline, check);
+            // A client that left ends its search with the same error, but earlier.
+            if matches!(&result, Err(Failure::Call(e)) if e == TIME_LIMIT)
+                && Instant::now() >= deadline
+            {
+                server.slow.write(method.name, || shape(method.name, &args));
+            }
+            let result = result?;
             Ok((result, method.cacheable && server.api.complete()?))
         })
         .await
@@ -294,7 +306,7 @@ impl<E: Engine + 'static> Server<E> {
             let _place = place;
             work(deadline, &|| {
                 if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
-                    return Err(Error::Query("context deadline exceeded".into()));
+                    return Err(Error::Query(TIME_LIMIT.into()));
                 }
                 Ok(())
             })

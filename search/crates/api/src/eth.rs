@@ -11,7 +11,8 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::methods::{Api, Failure};
-use crate::server::{error, success, Held, Server};
+use crate::server::{error, success, Held, Server, TIME_LIMIT};
+use crate::slow::eth_shape;
 
 /// Needs the transaction itself, which the search store has and the EVM index
 /// does not.
@@ -39,10 +40,14 @@ pub(crate) async fn reply<E: Engine + 'static>(
     } else {
         // Wallets poll for a receipt, and one costs a few reads, like `tx`.
         let search = matches!(method, "eth_getLogs" | "eth_getBlockReceipts");
-        let evm = server.api.evm.clone();
-        let work = move |_: Instant, check: &dyn Fn() -> Result<()>| {
-            let result = call(&evm, Limits::default(), method, &params, check);
-            Ok(result.expect("the method is in the list").map(|v| v.to_string()))
+        let owner = server.clone();
+        let work = move |deadline: Instant, check: &dyn Fn() -> Result<()>| {
+            let result = call(&owner.api.evm, Limits::default(), method, &params, check)
+                .expect("the method is in the list");
+            if out_of_time(&result, deadline) {
+                owner.slow.write(method, || eth_shape(&params));
+            }
+            Ok(result.map(|v| v.to_string()))
         };
         server.limited(search, size, work).await
     };
@@ -53,6 +58,11 @@ pub(crate) async fn reply<E: Engine + 'static>(
         Err(Failure::Call(message) | Failure::Params(message)) => RpcError { code: -32000, message },
     };
     Some((error(Some(id), (failure.code, &failure.message), ""), None))
+}
+
+/// A client that left ends its call with the same error, but earlier.
+fn out_of_time<T>(result: &std::result::Result<T, RpcError>, deadline: Instant) -> bool {
+    result.as_ref().is_err_and(|e| e.message == TIME_LIMIT) && Instant::now() >= deadline
 }
 
 fn size(outcome: &Outcome) -> usize {
@@ -97,7 +107,11 @@ async fn transaction<E: Engine + 'static>(
             // It can have moved from the mempool to a block since the first look.
             Ok(included(api, &hash)?.unwrap_or_else(|| "null".into()))
         };
-        Ok(look().map_err(RpcError::from))
+        let result = look().map_err(RpcError::from);
+        if out_of_time(&result, deadline) {
+            owner.slow.write(BY_HASH, Vec::new);
+        }
+        Ok(result)
     };
     server.limited(true, size, work).await
 }
