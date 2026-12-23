@@ -148,14 +148,17 @@ func openToRead(name, dir string) (dbm.DB, error) {
 	if openPebble == nil {
 		return nil, errors.New("this build does not support Pebble")
 	}
+	// Pebble opens some GoLevelDB directories without an error.
+	engine, err := dbdetect.DetectEngine(filepath.Join(dir, name+".db"))
+	if err != nil {
+		return nil, err
+	}
+	if engine != dbdetect.PebbleDB && engine != dbdetect.None {
+		return nil, fmt.Errorf("%s.db in %s is a %s database, and this command reads only Pebble here", name, dir, engine)
+	}
 	db, err := openPebble(name, dir, &pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
 	if err != nil {
-		reason := "is the node stopped?"
-		if engine, detectErr := dbdetect.DetectEngine(filepath.Join(dir, name+".db")); detectErr == nil &&
-			engine != dbdetect.None && engine != dbdetect.PebbleDB {
-			reason = fmt.Sprintf("it is a %s database, and this command reads only Pebble here.", engine)
-		}
-		return nil, fmt.Errorf("open %s.db in %s: %s Keep application.db until this command can read it: %w", name, dir, reason, err)
+		return nil, fmt.Errorf("open %s.db in %s, is the node stopped? Keep application.db until this command can read it: %w", name, dir, err)
 	}
 	return db, nil
 }
