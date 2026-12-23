@@ -23,8 +23,9 @@ pub(crate) async fn reply<E: Engine + 'static>(
     // The request parsed, so its parameters do.
     let params = params.map_or(Value::Null, |p| serde_json::from_str(p.get()).unwrap_or_default());
     let evm = server.api.evm.clone();
-    // Wallets poll for receipts, and one costs a few reads, like `tx`.
-    let result = server.limited(method == "eth_getLogs", move |_, check| {
+    // Wallets poll for a receipt, and one costs a few reads, like `tx`.
+    let search = matches!(method, "eth_getLogs" | "eth_getBlockReceipts");
+    let result = server.limited(search, move |_, check| {
         let result = call(&evm, Limits::default(), method, &params, check);
         Ok(result.expect("the method is in the list").map(|v| v.to_string()))
     });

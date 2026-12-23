@@ -28,6 +28,8 @@ JSON. Two more methods report on the service:
 answered as JSON-RPC at `/`, like the node's Ethereum server on its own port.
 Their index is a second directory, `--db` with `.evm` added unless `--evm-db`
 names another. The service fills it from the first index, so it can be deleted.
+Delete it whenever you delete `--db`: the service does not start with an Ethereum
+index of another chain, or one that has blocks the first index lacks.
 `/coverage` lists its heights in `evm_coverage`, and `/health` also fails when it
 is more than `--max-lag` blocks behind the first index.
 

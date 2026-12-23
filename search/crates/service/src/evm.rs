@@ -9,6 +9,14 @@ use nibiru_search_types::{Error, Result, SearchStore};
 /// Blocks in one commit. They are in memory together.
 const BATCH: u64 = 100;
 
+/// Fails if the EVM index was not filled from this store, for example because
+/// only the store was deleted.
+pub fn verify<E: Engine>(index: &EvmIndex, store: &Store<E>) -> Result<()> {
+    index.verify(&store.coverage()?, |height| {
+        Ok(store.block_head(height)?.map(|block| block.hash))
+    })
+}
+
 /// Runs until the process ends. A failure does not concern the other searches:
 /// `eth_` calls report heights that are not indexed, and `/health` fails.
 pub fn follow<E: Engine>(index: &EvmIndex, store: &Store<E>) {
@@ -77,7 +85,7 @@ mod tests {
     fn a_bad_event_leaves_one_height_out() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_fjall(dir.path().join("db"), 1 << 20).unwrap();
-        let index = EvmIndex::open(dir.path().join("evm"), 1).unwrap();
+        let index = EvmIndex::open(dir.path().join("evm"), "test-1", 1).unwrap();
         assert_eq!(advance(&index, &store).unwrap(), 0);
 
         store.append(&[block(1, Some("[{}]")), block(2, None)]).unwrap();
@@ -88,6 +96,11 @@ mod tests {
         while advance(&index, &store).unwrap() > 0 {}
         assert_eq!(index.coverage().unwrap(), [(1, 2), (4, 4)]);
         assert_eq!(index.skipped(), [3]);
+
+        verify(&index, &store).unwrap();
+        // The store was deleted, and the index beside it was not.
+        let new = Store::open_fjall(dir.path().join("new"), 1 << 20).unwrap();
+        assert!(verify(&index, &new).is_err());
         assert_eq!(store.coverage().unwrap(), [(1, 4)]);
     }
 }
