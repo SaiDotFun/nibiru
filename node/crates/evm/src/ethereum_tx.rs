@@ -15,7 +15,7 @@ use nibiru_node_types::{Batch, Event, KvRead, KvWrite};
 use nibiru_std::proto::eth::evm as proto;
 use prost::Message as _;
 use revm::primitives::alloy_primitives::{Bloom, BloomInput};
-use revm::primitives::{hex, Address, B256, U256};
+use revm::primitives::{hex, Address, Log, B256, U256};
 
 /// What a block's Ethereum transactions share. Starts empty in every block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -98,32 +98,14 @@ pub fn execute_ethereum_tx(
     let failed = !receipt.vm_error.is_empty();
 
     let mut bloom = progress.bloom;
-    let logs: Vec<proto::Log> = logs
-        .iter()
-        .enumerate()
-        .map(|(i, log)| {
-            bloom.accrue(BloomInput::Raw(&log.address[..]));
-            for topic in log.data.topics() {
-                bloom.accrue(BloomInput::Raw(&topic[..]));
-            }
-            proto::Log {
-                address: log.address.to_string(),
-                topics: log
-                    .data
-                    .topics()
-                    .iter()
-                    .map(hex::encode_prefixed)
-                    .collect(),
-                data: log.data.data.0.clone(),
-                block_number: block.ctx.height,
-                tx_hash: hex::encode_prefixed(tx.hash),
-                tx_index: progress.tx_index,
-                block_hash: hex::encode_prefixed(tx.block_hash),
-                index: progress.log_count + i as u64,
-                removed: false,
-            }
-        })
-        .collect();
+    for log in &logs {
+        bloom.accrue(BloomInput::Raw(&log.address[..]));
+        for topic in log.data.topics() {
+            bloom.accrue(BloomInput::Raw(&topic[..]));
+        }
+    }
+    let logs =
+        proto_logs(&logs, block.ctx.height, progress, tx.hash, tx.block_hash);
 
     if let Some(price) = tx.paid_per_gas {
         let left = msg.gas_limit.saturating_sub(receipt.gas_used);
@@ -167,6 +149,30 @@ pub fn execute_ethereum_tx(
         events,
         writes: store.into_batch(),
     })
+}
+
+/// Logs as the chain reports them, numbered after the block's earlier logs.
+pub(crate) fn proto_logs(
+    logs: &[Log],
+    height: u64,
+    progress: &BlockProgress,
+    tx_hash: B256,
+    block_hash: B256,
+) -> Vec<proto::Log> {
+    logs.iter()
+        .zip(progress.log_count..)
+        .map(|(log, index)| proto::Log {
+            address: log.address.to_string(),
+            topics: log.data.topics().iter().map(hex::encode_prefixed).collect(),
+            data: log.data.data.0.clone(),
+            block_number: height,
+            tx_hash: hex::encode_prefixed(tx_hash),
+            tx_index: progress.tx_index,
+            block_hash: hex::encode_prefixed(block_hash),
+            index,
+            removed: false,
+        })
+        .collect()
 }
 
 /// Writes `vm_error` with the bytes it has in Go, which need not be UTF-8.
@@ -305,7 +311,7 @@ pub fn end_block(
 }
 
 /// A typed event: one JSON value per field, sorted by field name.
-fn typed(name: &str, fields: Vec<(&str, String)>) -> Event {
+pub(crate) fn typed(name: &str, fields: Vec<(&str, String)>) -> Event {
     Event {
         kind: format!("eth.evm.v1.{name}"),
         attributes: fields
@@ -315,21 +321,11 @@ fn typed(name: &str, fields: Vec<(&str, String)>) -> Event {
     }
 }
 
-fn json_logs(logs: &[proto::Log]) -> String {
+pub(crate) fn json_logs(logs: &[proto::Log]) -> String {
     let log = |l: &proto::Log| {
-        let topics: Vec<String> =
-            l.topics.iter().map(|t| text::json_string(t)).collect();
-        let data = if l.data.is_empty() {
-            "null".to_string()
-        } else {
-            text::json_string(
-                &base64::engine::general_purpose::STANDARD.encode(&l.data),
-            )
-        };
         format!(
-            "{{\"address\":{},\"topics\":[{}],\"data\":{data},\"block_number\":\"{}\",\"tx_hash\":{},\"tx_index\":\"{}\",\"block_hash\":{},\"index\":\"{}\",\"removed\":false}}",
-            text::json_string(&l.address),
-            topics.join(","),
+            "{{{},\"block_number\":\"{}\",\"tx_hash\":{},\"tx_index\":\"{}\",\"block_hash\":{},\"index\":\"{}\",\"removed\":false}}",
+            log_fields(&l.address, &l.topics, &l.data),
             l.block_number,
             text::json_string(&l.tx_hash),
             l.tx_index,
@@ -338,4 +334,26 @@ fn json_logs(logs: &[proto::Log]) -> String {
         )
     };
     format!("[{}]", logs.iter().map(log).collect::<Vec<_>>().join(","))
+}
+
+/// The fields that `Log` and `LogLite` share, without the braces.
+pub(crate) fn log_fields(
+    address: &str,
+    topics: &[String],
+    data: &[u8],
+) -> String {
+    let topics: Vec<String> =
+        topics.iter().map(|t| text::json_string(t)).collect();
+    let data = if data.is_empty() {
+        "null".to_string()
+    } else {
+        text::json_string(
+            &base64::engine::general_purpose::STANDARD.encode(data),
+        )
+    };
+    format!(
+        "\"address\":{},\"topics\":[{}],\"data\":{data}",
+        text::json_string(address),
+        topics.join(","),
+    )
 }

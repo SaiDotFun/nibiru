@@ -7,9 +7,13 @@
 //! addresses and slots, logs, events, and created or destroyed accounts.
 
 use crate::layout::{self, corrupt, EVM};
-use nibiru_node_fees::{Account as AuthAccount, Accounts, Bank, NativeBank};
+use nibiru_node_fees::{
+    Account as AuthAccount, Accounts, Bank, GasKv, NativeBank,
+};
 use nibiru_node_store::{store_key, Checkpoint, Overlay};
-use nibiru_node_types::{Error, Event, KvRead, KvWrite, Result};
+use nibiru_node_types::{
+    Batch, Error, Event, GasMeter, KvRead, KvWrite, MemStore, Result,
+};
 use revm::context_interface::context::{
     SStoreResult, SelfDestructResult, StateLoad,
 };
@@ -25,6 +29,7 @@ use revm::primitives::{
 };
 use revm::state::{Account, AccountInfo, Bytecode};
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 /// Module address of `evm`.
@@ -81,12 +86,22 @@ enum Status {
     Destroyed,
 }
 
+/// The newest mark of an account.
+#[derive(Clone, Copy)]
+struct Marked {
+    status: Status,
+    level: u64,
+    /// Counts the first marks of accounts. A later mark at the same level
+    /// keeps the number.
+    order: u64,
+}
+
 /// Reverses one bookkeeping change.
 enum Undo {
     Warm(Address),
     WarmSlot(Address, U256),
     Transient(Address, U256, U256),
-    Status(Address, Option<Status>),
+    Status(Address, Option<Marked>),
 }
 
 struct Mark {
@@ -95,6 +110,30 @@ struct Mark {
     logs: usize,
     log_bytes: usize,
     events: usize,
+}
+
+/// A read of Go's `SDB`, by the name of its method.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Read {
+    Account(Address),
+    Nonce(Address),
+    Balance(Address),
+    Code(Address),
+    CodeSize(Address),
+    State(Address, U256),
+    CommittedState(Address, U256),
+}
+
+/// Runs `f` on the store. With a meter, each operation costs gas.
+fn paid<T>(
+    store: &mut Overlay<&dyn KvRead>,
+    meter: &mut Option<&mut dyn GasMeter>,
+    f: impl FnOnce(&mut dyn KvWrite) -> T,
+) -> T {
+    match meter {
+        Some(meter) => f(&mut GasKv::new(store, &mut **meter)),
+        None => f(store),
+    }
 }
 
 pub struct Sdb<'a> {
@@ -106,8 +145,15 @@ pub struct Sdb<'a> {
     pub limit_logs: bool,
     /// Set once a log limit is hit; the transaction then fails as a whole.
     pub log_limit: Option<String>,
+    /// The meter of a Cosmos message, which pays for the store work of its
+    /// EVM calls. An Ethereum transaction has none: that work is free there.
+    /// Methods of `Sdb` that write charge it. Reads are free, because Go makes
+    /// others: `charge` lists those.
+    pub(crate) meter: Option<&'a mut (dyn GasMeter + 'a)>,
     /// State before this transaction.
     base: &'a dyn KvRead,
+    /// Writes that `commit` has added to that state.
+    committed: Batch,
     db: BlockHashes<'a>,
     no_state: (),
     logs: Vec<Log>,
@@ -115,7 +161,12 @@ pub struct Sdb<'a> {
     warm: AddressMap<HashSet<U256>>,
     precompiles: AddressSet,
     transient: HashMap<(Address, U256), U256>,
-    status: BTreeMap<Address, Status>,
+    status: BTreeMap<Address, Marked>,
+    /// The last `Marked::order`.
+    marked: u64,
+    /// Goes up where Go takes a snapshot: at each checkpoint and after each
+    /// revert.
+    pub(crate) level: u64,
     undo: Vec<Undo>,
     marks: Vec<Mark>,
     code: HashMap<B256, Bytecode>,
@@ -154,6 +205,8 @@ impl<'a> Sdb<'a> {
             events: Vec::new(),
             limit_logs: false,
             log_limit: None,
+            meter: None,
+            committed: Batch::new(),
             db,
             no_state: (),
             logs: Vec::new(),
@@ -162,6 +215,8 @@ impl<'a> Sdb<'a> {
             precompiles: AddressSet::default(),
             transient: HashMap::new(),
             status: BTreeMap::new(),
+            marked: 0,
+            level: 0,
             undo: Vec::new(),
             marks: Vec::new(),
             code: HashMap::new(),
@@ -169,6 +224,98 @@ impl<'a> Sdb<'a> {
             alias_registry: None,
             fault: None,
         }
+    }
+
+    /// Runs `f` on the state, at the cost of the message that has the meter.
+    pub(crate) fn paid<T>(
+        &mut self,
+        f: impl FnOnce(&mut dyn KvWrite) -> T,
+    ) -> T {
+        paid(&mut self.store, &mut self.meter, f)
+    }
+
+    /// Charges for reads that Go makes at this point. Free without a meter.
+    pub(crate) fn charge(&mut self, reads: &[Read]) -> Result<()> {
+        if self.meter.is_none() {
+            return Ok(());
+        }
+        reads.iter().try_for_each(|read| self.charge_one(*read))
+    }
+
+    fn charge_one(&mut self, read: Read) -> Result<()> {
+        match read {
+            Read::Nonce(addr) => {
+                self.paid(|kv| Accounts::get(kv, &addr[..]))?;
+            }
+            Read::Account(addr) => {
+                if self.paid(|kv| Accounts::get(kv, &addr[..]))?.is_some() {
+                    self.charge_one(Read::Balance(addr))?;
+                }
+            }
+            Read::Balance(addr) => {
+                let account = self.paid_bank_address(addr)?;
+                let bank = self.bank;
+                self.paid(|kv| bank.wei_balance(kv, &account))?;
+            }
+            Read::Code(addr) => {
+                let hash = self
+                    .account(addr)?
+                    .map_or(B256::ZERO, |a| layout::code_hash(&a));
+                self.charge_one(Read::Account(addr))?;
+                if hash != KECCAK_EMPTY {
+                    self.paid(|kv| kv.get(&layout::code_key(&hash)))?;
+                }
+            }
+            Read::CodeSize(addr) => {
+                let has_code = self
+                    .account(addr)?
+                    .is_some_and(|a| layout::code_hash(&a) != KECCAK_EMPTY);
+                self.charge_one(Read::Account(addr))?;
+                if has_code {
+                    self.charge_one(Read::Code(addr))?;
+                }
+            }
+            Read::State(addr, slot) => {
+                self.paid(|kv| kv.get(&layout::slot_key(&addr, slot)))?;
+            }
+            Read::CommittedState(addr, slot) => {
+                let key = layout::slot_key(&addr, slot);
+                let value = self.committed_record(&key)?;
+                self.charge_as_if(&key, value, |kv, key| kv.get(key).map(drop))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Charges what `f` would cost if the record at `key` held `value`.
+    pub(crate) fn charge_as_if(
+        &mut self,
+        key: &[u8],
+        value: Option<Vec<u8>>,
+        f: impl FnOnce(&mut GasKv<'_>, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let Some(meter) = &mut self.meter else {
+            return Ok(());
+        };
+        let mut record = MemStore::default();
+        if let Some(value) = value {
+            record.set(key, &value)?;
+        }
+        f(&mut GasKv::new(&mut record, &mut **meter), key)
+    }
+
+    fn committed_record(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        match self.committed.get(key) {
+            Some(value) => Ok(value.clone()),
+            None => self.base.get(key),
+        }
+    }
+
+    fn paid_bank_address(&mut self, addr: Address) -> Result<Vec<u8>> {
+        let registry = self.alias_registry.as_deref();
+        paid(&mut self.store, &mut self.meter, |kv| {
+            layout::bank_address(kv, registry, addr)
+        })
     }
 
     pub fn take_fault(&mut self) -> Result<()> {
@@ -203,8 +350,7 @@ impl<'a> Sdb<'a> {
     }
 
     pub fn exists(&self, addr: Address) -> Result<bool> {
-        Ok(self.account(addr)?.is_some()
-            || self.status.get(&addr) == Some(&Status::Destroyed))
+        Ok(self.account(addr)?.is_some() || self.is_destroyed(addr))
     }
 
     /// EIP-161 emptiness. A bank balance without an auth account is empty.
@@ -217,6 +363,13 @@ impl<'a> Sdb<'a> {
                     && self.balance(addr)?.is_zero()
             }
         })
+    }
+
+    pub fn code_size(&mut self, addr: Address) -> Result<usize> {
+        let hash = self
+            .account(addr)?
+            .map_or(KECCAK_EMPTY, |a| layout::code_hash(&a));
+        Ok(self.code(hash)?.original_bytes().len())
     }
 
     pub fn code(&mut self, hash: B256) -> Result<Bytecode> {
@@ -236,33 +389,51 @@ impl<'a> Sdb<'a> {
     }
 
     pub fn create_account(&mut self, addr: Address) -> Result<()> {
-        if self.account(addr)?.is_none() {
-            Accounts::create(&mut self.store, &addr[..])?;
-        }
+        self.charge(&[Read::Balance(addr), Read::Account(addr)])?;
+        let metered = self.meter.is_some();
+        self.paid(|kv| match Accounts::get(kv, &addr[..])? {
+            None => Accounts::create(kv, &addr[..]).map(drop),
+            // Go writes it back unchanged, which only a meter sees.
+            Some(account) if metered => Accounts::set(kv, &addr[..], &account),
+            Some(_) => Ok(()),
+        })?;
+        self.charge_unchanged_balance(addr)?;
         self.set_status(addr, Status::Created);
         Ok(())
+    }
+
+    /// Every `SetAccount` in Go ends with a look at the balance.
+    fn charge_unchanged_balance(&mut self, addr: Address) -> Result<()> {
+        if self.meter.is_some() {
+            self.paid_bank_address(addr)?;
+        }
+        self.charge(&[Read::Balance(addr)])
     }
 
     /// An overflow is an error of the node here and a failed transaction in Go.
     /// It cannot happen: every amount comes out of a balance, and the supply of
     /// NIBI is far below 2^256 wei.
     pub fn add_balance(&mut self, addr: Address, wei: U256) -> Result<()> {
+        self.charge(&[Read::Balance(addr)])?;
         if wei.is_zero() {
             return Ok(());
         }
-        let account = self.bank_address(addr)?;
-        self.events
-            .extend(self.bank.add_wei(&mut self.store, &account, wei)?);
+        let account = self.paid_bank_address(addr)?;
+        let bank = self.bank;
+        let events = self.paid(|kv| bank.add_wei(kv, &account, wei))?;
+        self.events.extend(events);
         Ok(())
     }
 
     pub fn sub_balance(&mut self, addr: Address, wei: U256) -> Result<()> {
+        self.charge(&[Read::Balance(addr)])?;
         if wei.is_zero() {
             return Ok(());
         }
-        let account = self.bank_address(addr)?;
-        self.events
-            .extend(self.bank.sub_wei(&mut self.store, &account, wei)?);
+        let account = self.paid_bank_address(addr)?;
+        let bank = self.bank;
+        let events = self.paid(|kv| bank.sub_wei(kv, &account, wei))?;
+        self.events.extend(events);
         Ok(())
     }
 
@@ -305,8 +476,9 @@ impl<'a> Sdb<'a> {
         addr: Address,
         slot: U256,
     ) -> Result<(U256, U256)> {
+        let key = layout::slot_key(&addr, slot);
         Ok((
-            layout::load_slot(self.base, &addr, slot)?,
+            layout::slot_value(self.committed_record(&key)?),
             layout::load_slot(&self.store, &addr, slot)?,
         ))
     }
@@ -316,25 +488,65 @@ impl<'a> Sdb<'a> {
     }
 
     fn set_status(&mut self, addr: Address, status: Status) {
-        let old = self.status.insert(addr, status);
+        let level = self.level;
+        let old = self.status.get(&addr).copied();
+        let order = match old {
+            Some(old) if old.level == level => old.order,
+            _ => {
+                self.marked += 1;
+                self.marked
+            }
+        };
+        let new = Marked {
+            status,
+            level,
+            order,
+        };
+        self.status.insert(addr, new);
         self.undo.push(Undo::Status(addr, old));
+    }
+
+    pub(crate) fn mark_destroyed(&mut self, addr: Address) {
+        self.set_status(addr, Status::Destroyed);
+    }
+
+    fn is_destroyed(&self, addr: Address) -> bool {
+        self.status
+            .get(&addr)
+            .is_some_and(|m| m.status == Status::Destroyed)
+    }
+
+    /// In the order of removal: from the newest level to the oldest, and by
+    /// first mark within a level.
+    fn destroyed(&self) -> Vec<Address> {
+        let mut gone: Vec<_> = self
+            .status
+            .iter()
+            .filter(|(_, m)| m.status == Status::Destroyed)
+            .map(|(addr, m)| (Reverse(m.level), m.order, *addr))
+            .collect();
+        gone.sort_unstable();
+        gone.into_iter().map(|(.., addr)| addr).collect()
     }
 
     /// Removes destroyed accounts. Value that reached one after its
     /// destruction goes to the evm module, which keeps supply constant.
     /// Storage slots stay behind, as in Go.
     pub fn remove_destroyed(&mut self) -> Result<()> {
-        let gone: Vec<Address> = self
-            .status
-            .iter()
-            .filter(|(_, s)| **s == Status::Destroyed)
-            .map(|(a, _)| *a)
-            .collect();
-        for addr in gone {
+        for addr in self.destroyed() {
             let left = self.balance(addr)?;
+            self.charge(&[Read::Balance(addr)])?;
             self.move_balance(addr, EVM_MODULE, left)?;
-            Accounts::remove(&mut self.store, &addr[..])?;
+            self.paid(|kv| Accounts::remove(kv, &addr[..]))?;
         }
+        Ok(())
+    }
+
+    /// `SDB.Commit` between two calls of one message. From here on SSTORE takes
+    /// the values written so far as the original ones.
+    pub(crate) fn commit(&mut self) -> Result<()> {
+        self.remove_destroyed()?;
+        self.committed.clone_from(self.store.writes());
         Ok(())
     }
 
@@ -430,8 +642,10 @@ impl<'a> JournalTr for Sdb<'a> {
         let cold = self.warm_slot(addr, key);
         // The value before this transaction. It ignores account creation, so
         // slots left by a destroyed contract still count.
-        let original_value =
-            layout::load_slot(self.base, &addr, key).map_err(fail)?;
+        let original_value = self
+            .committed_record(&layout::slot_key(&addr, key))
+            .map(layout::slot_value)
+            .map_err(fail)?;
         let present_value =
             layout::load_slot(&self.store, &addr, key).map_err(fail)?;
         layout::store_slot(&mut self.store, &addr, key, new_value)
@@ -499,14 +713,15 @@ impl<'a> JournalTr for Sdb<'a> {
             return Err(JournalLoadError::ColdLoadSkipped);
         }
         let cold = self.warm_address(target);
+        // `Tolls` has charged for this, if the opcode can pay for itself.
+        let meter = self.meter.take();
         let mut run = || -> Result<SelfDestructResult> {
             let target_exists = !self.is_empty(target)?;
-            let previously_destroyed =
-                self.status.get(&addr) == Some(&Status::Destroyed);
+            let previously_destroyed = self.is_destroyed(addr);
             let value = self.balance(addr)?;
             // Credit first, then clear: naming itself as target burns the value.
             self.add_balance(target, value)?;
-            self.set_status(addr, Status::Destroyed);
+            self.mark_destroyed(addr);
             let left = self.balance(addr)?;
             self.sub_balance(addr, left)?;
             Ok(SelfDestructResult {
@@ -515,7 +730,9 @@ impl<'a> JournalTr for Sdb<'a> {
                 previously_destroyed,
             })
         };
-        run().map(|r| StateLoad::new(r, cold)).map_err(fail)
+        let result = run();
+        self.meter = meter;
+        result.map(|r| StateLoad::new(r, cold)).map_err(fail)
     }
 
     fn warm_access_list(&mut self, list: AddressMap<HashSet<U256>>) {
@@ -621,22 +838,28 @@ impl<'a> JournalTr for Sdb<'a> {
     fn set_code_with_hash(&mut self, addr: Address, code: Bytecode, hash: B256) {
         let raw: Bytes = code.original_bytes();
         let mut run = || -> Result<()> {
-            let mut acc = match self.account(addr)? {
-                Some(a) => a,
-                None => Accounts::create(&mut self.store, &addr[..])?,
-            };
-            layout::set_code_hash(&mut acc, hash);
-            Accounts::set(&mut self.store, &addr[..], &acc)?;
+            self.charge(&[Read::Account(addr)])?;
+            self.paid(|kv| {
+                let mut acc = match Accounts::get(kv, &addr[..])? {
+                    Some(a) => a,
+                    None => Accounts::create(kv, &addr[..])?,
+                };
+                layout::set_code_hash(&mut acc, hash);
+                Accounts::set(kv, &addr[..], &acc)
+            })?;
+            self.charge_unchanged_balance(addr)?;
+            let key = layout::code_key(&hash);
             if raw.is_empty() {
-                return Ok(());
+                return self.charge_as_if(&key, None, |kv, key| kv.delete(key));
             }
-            self.store.set(&layout::code_key(&hash), &raw)
+            self.paid(|kv| kv.set(&key, &raw))
         };
         let result = run();
         self.note(result);
     }
 
     fn checkpoint(&mut self) -> JournalCheckpoint {
+        self.level += 1;
         self.marks.push(Mark {
             store: self.store.checkpoint(),
             undo: self.undo.len(),
@@ -662,6 +885,7 @@ impl<'a> JournalTr for Sdb<'a> {
             checkpoint.journal_i < self.marks.len(),
             "checkpoint is already closed"
         );
+        self.level += 1;
         self.marks.truncate(checkpoint.journal_i + 1);
         let mark = self.marks.pop().expect("checked above");
         self.store.revert(mark.store);
@@ -708,6 +932,14 @@ impl<'a> JournalTr for Sdb<'a> {
         }
         let checkpoint = self.checkpoint();
         let mut run = || -> Result<()> {
+            // Go looks for the account, creates it if it is missing, and
+            // creates it as a contract in any case.
+            if self.meter.is_some() {
+                self.charge(&[Read::Account(addr)])?;
+                if !self.exists(addr)? {
+                    self.create_account(addr)?;
+                }
+            }
             self.create_account(addr)?;
             self.set_nonce(addr, 1)?;
             self.move_balance(caller, addr, wei)
@@ -741,5 +973,56 @@ impl<'a> JournalTr for Sdb<'a> {
             is_cold,
             is_empty,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removal_order() {
+        let store = MemStore::default();
+        let hash = |_| B256::ZERO;
+        let mut sdb = Sdb::bare(&store, &NativeBank, BlockHashes(&hash));
+        let [a, b, c, d] = [4, 3, 2, 1].map(Address::with_last_byte);
+        sdb.checkpoint();
+        sdb.set_status(a, Status::Created);
+        sdb.set_status(b, Status::Destroyed);
+        sdb.set_status(a, Status::Destroyed);
+        assert_eq!(sdb.destroyed(), [a, b]);
+
+        // A newer level comes first, and an account counts at its newest one.
+        let newer = sdb.checkpoint();
+        sdb.set_status(c, Status::Destroyed);
+        sdb.set_status(b, Status::Destroyed);
+        assert_eq!(sdb.destroyed(), [c, b, a]);
+        sdb.set_status(c, Status::Created);
+        assert_eq!(sdb.destroyed(), [b, a]);
+
+        // A revert brings the older marks back and starts a new level.
+        sdb.checkpoint_revert(newer);
+        assert_eq!(sdb.destroyed(), [a, b]);
+        sdb.set_status(d, Status::Destroyed);
+        assert_eq!(sdb.destroyed(), [d, a, b]);
+    }
+    /// The two calls of one FunToken message, with Go's commit between them.
+    #[test]
+    fn a_later_call_takes_the_committed_slot_as_original() {
+        let store = MemStore::default();
+        let hash = |_| B256::ZERO;
+        let mut sdb = Sdb::bare(&store, &NativeBank, BlockHashes(&hash));
+        let (token, slot) = (Address::with_last_byte(1), U256::from(5));
+        let [zero, first, second] = [0, 7, 8].map(U256::from);
+        let write = |sdb: &mut Sdb<'_>, value| {
+            let done = sdb.sstore(token, slot, value).unwrap().data;
+            (done.original_value, done.present_value)
+        };
+        assert_eq!(write(&mut sdb, first), (zero, zero));
+        assert_eq!(sdb.slot(token, slot).unwrap(), (zero, first));
+        sdb.commit().unwrap();
+        assert_eq!(sdb.slot(token, slot).unwrap(), (first, first));
+        assert_eq!(write(&mut sdb, second), (first, first));
+        assert_eq!(sdb.slot(token, slot).unwrap(), (first, second));
     }
 }

@@ -6,7 +6,7 @@
 
 use crate::abi::{self, Type, Value};
 use crate::address::{parse_bech32, parse_hex};
-use crate::exec::{Evm, MessageError};
+use crate::exec::{Evm, MessageError, Receipt};
 use crate::journal::{EVM_MODULE, EVM_READONLY};
 use crate::layout::{self, EVM};
 use crate::method::{self, take, Context, Fail, Method, Naming, Outcome, Run};
@@ -23,25 +23,25 @@ use nibiru_node_types::{GasMeter, KvRead, Result};
 use prost::Message;
 use revm::primitives::{Address, U256};
 
-const CALL_GAS: u64 = 200_000;
-const QUERY_GAS: u64 = 100_000;
+pub(crate) const CALL_GAS: u64 = 200_000;
+pub(crate) const QUERY_GAS: u64 = 100_000;
 
 pub struct FunToken;
 
 /// `eth.evm.v1.FunToken`. The proto file calls the address a string, but its
 /// Go type stores 20 raw bytes.
 #[derive(Clone, PartialEq, Message)]
-struct Mapping {
+pub(crate) struct Mapping {
     #[prost(bytes = "vec", tag = "1")]
-    erc20: Vec<u8>,
+    pub erc20: Vec<u8>,
     #[prost(string, tag = "2")]
-    denom: String,
+    pub denom: String,
     #[prost(bool, tag = "3")]
-    from_coin: bool,
+    pub from_coin: bool,
 }
 
 impl Mapping {
-    fn erc20(&self) -> Result<Address> {
+    pub fn erc20(&self) -> Result<Address> {
         Address::try_from(self.erc20.as_slice())
             .map_err(|_| layout::corrupt("FunToken"))
     }
@@ -125,85 +125,155 @@ fn parse_address(text: &str) -> std::result::Result<Vec<u8>, String> {
         .ok_or_else(|| "invalid EVM or Nibiru address".into())
 }
 
+/// `ResolveEVMAddr`. The inner error is the message's own.
+pub(crate) fn evm_address(
+    kv: &dyn KvRead,
+    registry: Option<&[u8]>,
+    addr: &[u8],
+) -> Result<std::result::Result<Address, String>> {
+    if addr.len() == 20 {
+        return Ok(Ok(Address::from_slice(addr)));
+    }
+    if addr.len() != 32 {
+        return Ok(Err(format!("invalid address length: {}", addr.len())));
+    }
+    let missing = Ok(Err("Wasm address has no registered EVM alias".into()));
+    let invalid = Ok(Err("invalid Wasm alias registry".into()));
+    let Some(registry) = registry else {
+        return missing;
+    };
+    let record = kv
+        .get(&layout::alias_key(registry, 1, addr))?
+        .unwrap_or_default();
+    match record.len() {
+        0 => return missing,
+        28 => {}
+        _ => return invalid,
+    }
+    let alias = Address::from_slice(&record[..20]);
+    let back = kv.get(&layout::alias_key(registry, 2, &alias[..]))?;
+    if alias.is_zero() || back.as_deref() != Some(addr) {
+        return invalid;
+    }
+    Ok(Ok(alias))
+}
+
+/// Mappings from one of the two indexes, 6 by ERC-20 and 7 by denom.
+pub(crate) fn mappings(
+    kv: &dyn KvRead,
+    index: u8,
+    key: &[u8],
+) -> Result<Vec<Mapping>> {
+    let start = store_key(EVM, &[&[index], key].concat());
+    let mut end = start.clone();
+    // The key never ends in 0xff bytes only, because it starts with a name.
+    while let Some(last) = end.pop() {
+        if last < 0xff {
+            end.push(last + 1);
+            break;
+        }
+    }
+    let ids = kv
+        .range(Some(&start), Some(&end), false)?
+        .map(|r| Ok(r?.0[start.len()..].to_vec()))
+        .collect::<Result<Vec<_>>>()?;
+    ids.iter()
+        .map(|id| {
+            let raw = kv
+                .get(&store_key(EVM, &[&[5], id.as_slice()].concat()))?
+                .ok_or_else(|| layout::corrupt("FunToken index"))?;
+            Mapping::decode(raw.as_slice())
+                .map_err(|_| layout::corrupt("FunToken"))
+        })
+        .collect()
+}
+
+/// The denom as the index holds it. The error is the text of Go's panic.
+pub(crate) fn denom_key(denom: &str) -> std::result::Result<Vec<u8>, String> {
+    let mut key = text::to_bytes(denom);
+    if let Some(i) = key.iter().position(|b| *b == 0) {
+        return Err(format!(
+            "invalid StringKey: invalid null character at index {i}: {denom}"
+        ));
+    }
+    key.push(0);
+    Ok(key)
+}
+
+/// The error of `CallContract` for a call that failed.
+pub(crate) fn succeeded(
+    receipt: &Receipt,
+    limit: u64,
+) -> std::result::Result<(), String> {
+    let e = &receipt.vm_error;
+    if e.is_empty() {
+        return Ok(());
+    }
+    Err(if e.contains("out of gas") {
+        format!("VMError: {e}: gas required exceeds gas limit ({limit})")
+    } else if e == "execution reverted" {
+        format!("VMError: {}", abi::describe_revert(&receipt.output))
+    } else {
+        format!("VMError: {e}")
+    })
+}
+
+/// Decodes the one value that a token's method returned.
+pub(crate) fn unpack(
+    t: Type,
+    output: &[u8],
+) -> std::result::Result<Value, String> {
+    if !output.len().is_multiple_of(32) {
+        return Err(format!(
+            "abi: improperly formatted output: {} - Bytes: {}",
+            text::quote(&text::from_bytes(output)),
+            format!("{output:?}").replace(',', "")
+        ));
+    }
+    Ok(take::<1>(abi::decode(&[t], output)?)
+        .into_iter()
+        .next()
+        .expect("one value"))
+}
+
+/// What a token transfer brought the recipient, if it brought anything.
+pub(crate) fn gained(
+    before: U256,
+    after: U256,
+    to: Address,
+    erc20: Address,
+) -> std::result::Result<U256, String> {
+    if after > before {
+        return Ok(after - before);
+    }
+    let change = if after == before {
+        "0".into()
+    } else {
+        format!("-{}", before - after)
+    };
+    Err(format!(
+        "amount of ERC20 tokens received MUST be positive: the balance of recipient {to} would've changed by {change} for token {erc20}"
+    ))
+}
+
 impl<'e> Run<'_, 'e, FunToken> {
     fn bank(&self) -> &'e dyn Bank {
         self.evm.ctx.journaled_state.bank
     }
 
-    /// `ResolveEVMAddr`.
     fn evm_address(&mut self, addr: &[u8]) -> Outcome<Address> {
-        if addr.len() == 20 {
-            return Ok(Address::from_slice(addr));
-        }
-        if addr.len() != 32 {
-            return Err(Fail::Reason(format!(
-                "invalid address length: {}",
-                addr.len()
-            )));
-        }
-        let missing =
-            || Fail::Reason("Wasm address has no registered EVM alias".into());
-        let invalid = || Fail::Reason("invalid Wasm alias registry".into());
-        let registry = self
-            .evm
-            .ctx
-            .journaled_state
-            .alias_registry
-            .clone()
-            .ok_or_else(missing)?;
-        let kv = self.kv();
-        let record = kv
-            .get(&layout::alias_key(&registry, 1, addr))?
-            .unwrap_or_default();
-        match record.len() {
-            0 => return Err(missing()),
-            28 => {}
-            _ => return Err(invalid()),
-        }
-        let alias = Address::from_slice(&record[..20]);
-        let back = kv.get(&layout::alias_key(&registry, 2, &alias[..]))?;
-        if alias.is_zero() || back.as_deref() != Some(addr) {
-            return Err(invalid());
-        }
-        Ok(alias)
+        let registry = self.evm.ctx.journaled_state.alias_registry.clone();
+        Ok(evm_address(&self.kv(), registry.as_deref(), addr)??)
     }
 
-    /// Mappings from one of the two indexes, 6 by ERC-20 and 7 by denom.
     fn mappings(&mut self, index: u8, key: &[u8]) -> Outcome<Vec<Mapping>> {
-        let start = store_key(EVM, &[&[index], key].concat());
-        let mut end = start.clone();
-        // The key never ends in 0xff bytes only, because it starts with a name.
-        while let Some(last) = end.pop() {
-            if last < 0xff {
-                end.push(last + 1);
-                break;
-            }
-        }
-        let kv = self.kv();
-        let ids = kv
-            .range(Some(&start), Some(&end), false)?
-            .map(|r| Ok(r?.0[start.len()..].to_vec()))
-            .collect::<Result<Vec<_>>>()?;
-        ids.iter()
-            .map(|id| {
-                let raw = kv
-                    .get(&store_key(EVM, &[&[5], id.as_slice()].concat()))?
-                    .ok_or_else(|| layout::corrupt("FunToken index"))?;
-                Mapping::decode(raw.as_slice())
-                    .map_err(|_| Fail::Node(layout::corrupt("FunToken")))
-            })
-            .collect()
+        Ok(mappings(&self.kv(), index, key)?)
     }
 
     fn by_denom(&mut self, denom: &str) -> Outcome<Vec<Mapping>> {
-        let mut key = text::to_bytes(denom);
-        if let Some(i) = key.iter().position(|b| *b == 0) {
-            // Go's key encoder panics.
-            return Err(Fail::Silent(format!(
-                "unexpected panic in precompile: invalid StringKey: invalid null character at index {i}: {denom}"
-            )));
-        }
-        key.push(0);
+        let key = denom_key(denom).map_err(|e| {
+            Fail::Silent(format!("unexpected panic in precompile: {e}"))
+        })?;
         self.mappings(7, &key)
     }
 
@@ -221,40 +291,19 @@ impl<'e> Run<'_, 'e, FunToken> {
         self.keep_module_account()?;
         let receipt = self.evm.call(from, to, data.into(), limit).map_err(
             |e| match e {
-                MessageError::Node(e) => Fail::Node(e),
+                // Go recovers here when the meter of a message runs out.
+                MessageError::Node(e) => e.into(),
                 e => Fail::Reason(e.to_string()),
             },
         )?;
-        let e = &receipt.vm_error;
-        Err(Fail::Reason(if e.is_empty() {
-            return Ok(receipt.output.to_vec());
-        } else if e.contains("out of gas") {
-            format!("VMError: {e}: gas required exceeds gas limit ({limit})")
-        } else if e == "execution reverted" {
-            format!("VMError: {}", abi::describe_revert(&receipt.output))
-        } else {
-            format!("VMError: {e}")
-        }))
-    }
-
-    fn unpack(t: Type, output: &[u8]) -> Outcome<Value> {
-        if !output.len().is_multiple_of(32) {
-            return Err(Fail::Reason(format!(
-                "abi: improperly formatted output: {} - Bytes: {}",
-                text::quote(&text::from_bytes(output)),
-                format!("{output:?}").replace(',', "")
-            )));
-        }
-        Ok(take::<1>(abi::decode(&[t], output)?)
-            .into_iter()
-            .next()
-            .expect("one value"))
+        succeeded(&receipt, limit)?;
+        Ok(receipt.output.to_vec())
     }
 
     fn balance_of(&mut self, erc20: Address, who: Address) -> Outcome<U256> {
         let data = abi::call("balanceOf(address)", &[abi::addr(who)]);
         let output = self.contract(EVM_READONLY, erc20, data, QUERY_GAS)?;
-        Ok(Self::unpack(Type::Uint, &output)?.uint())
+        Ok(unpack(Type::Uint, &output)?.uint())
     }
 
     /// Transfers and returns what the recipient gained, which a token with
@@ -271,23 +320,13 @@ impl<'e> Run<'_, 'e, FunToken> {
         let data =
             abi::call("transfer(address,uint256)", &[abi::addr(to), amount]);
         let output = self.contract(from, erc20, data, CALL_GAS)?;
-        if !matches!(Self::unpack(Type::Bool, &output)?, Value::Bool(true)) {
+        if !matches!(unpack(Type::Bool, &output)?, Value::Bool(true)) {
             return Err(Fail::Reason(
                 "transfer executed but returned success=false".into(),
             ));
         }
         let after = self.balance_of(erc20, to).context(prefix)?;
-        if after <= before {
-            let change = if after == before {
-                "0".into()
-            } else {
-                format!("-{}", before - after)
-            };
-            return Err(Fail::Reason(format!(
-                "amount of ERC20 tokens received MUST be positive: the balance of recipient {to} would've changed by {change} for token {erc20}"
-            )));
-        }
-        Ok(after - before)
+        Ok(gained(before, after, to, erc20)?)
     }
 
     /// Reads the evm module's account, as Go does before it mints, burns or

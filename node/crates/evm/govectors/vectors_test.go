@@ -144,16 +144,7 @@ func newRunner(t *testing.T, more ...string) *runner {
 
 	// Genesis holds random validator keys. Start from empty stores instead.
 	for _, name := range cleared {
-		store := r.store(name)
-		var keys [][]byte
-		it := store.Iterator(nil, nil)
-		for ; it.Valid(); it.Next() {
-			keys = append(keys, bytes.Clone(it.Key()))
-		}
-		_ = it.Close()
-		for _, key := range keys {
-			store.Delete(key)
-		}
+		r.clear(name)
 	}
 	require.NoError(t, r.deps.EvmKeeper.SetParams(r.ctx, params))
 	require.NoError(t, r.deps.App.AccountKeeper.SetParams(r.ctx, authtypes.DefaultParams()))
@@ -161,6 +152,19 @@ func newRunner(t *testing.T, more ...string) *runner {
 	r.cfg = r.deps.EvmKeeper.GetEVMConfig(r.ctx)
 	r.cfg.BlockCoinbase = gethcommon.HexToAddress("0xc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0")
 	return r
+}
+
+func (r *runner) clear(name string) {
+	store := r.store(name)
+	var keys [][]byte
+	it := store.Iterator(nil, nil)
+	for ; it.Valid(); it.Next() {
+		keys = append(keys, bytes.Clone(it.Key()))
+	}
+	_ = it.Close()
+	for _, key := range keys {
+		store.Delete(key)
+	}
 }
 
 // randomHeader gives the block a random time and hash of the last commit.

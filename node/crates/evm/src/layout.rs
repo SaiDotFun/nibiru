@@ -17,9 +17,13 @@ pub fn slot_key(addr: &Address, slot: U256) -> Vec<u8> {
 }
 
 pub fn load_slot(kv: &dyn KvRead, addr: &Address, slot: U256) -> Result<U256> {
-    let v = kv.get(&slot_key(addr, slot))?.unwrap_or_default();
-    // Like geth's BytesToHash: keep the last 32 bytes, pad on the left.
-    Ok(U256::from_be_slice(&v[v.len().saturating_sub(32)..]))
+    kv.get(&slot_key(addr, slot)).map(slot_value)
+}
+
+/// Like geth's BytesToHash: keep the last 32 bytes, pad on the left.
+pub fn slot_value(record: Option<Vec<u8>>) -> U256 {
+    let v = record.unwrap_or_default();
+    U256::from_be_slice(&v[v.len().saturating_sub(32)..])
 }
 
 pub fn store_slot(

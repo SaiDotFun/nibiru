@@ -92,6 +92,14 @@ impl Step {
         .into()
     }
 
+    /// Whether geth gets as far as asking if the target of this CALL is empty.
+    pub fn reaches_call_price(&self) -> bool {
+        let cold = if self.cold { COLD_SURCHARGE } else { 0 };
+        self.height >= 7
+            && self.gas >= 100 + cold
+            && self.memory_size().is_some()
+    }
+
     fn memory_failure(&self, constant: u64) -> Option<String> {
         let Some(gas) = self.gas.checked_sub(constant) else {
             return Some(OUT_OF_GAS.into());

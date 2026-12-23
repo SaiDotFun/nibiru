@@ -8,7 +8,7 @@
 
 use crate::failure::{describe, unpaid_write, Step};
 use crate::hook::{Enter, Exit, Hook};
-use crate::journal::{BlockHashes, Sdb, StateError, EVM_MODULE};
+use crate::journal::{BlockHashes, Read, Sdb, StateError, EVM_MODULE};
 use crate::precompile::{self, Precompile, PrecompileCall, PrecompileOutput};
 use nibiru_node_fees::{Bank, TxGas};
 use nibiru_node_store::Overlay;
@@ -199,7 +199,8 @@ pub struct Evm<'a> {
     pub module_is_caller: bool,
     pub(crate) limit_abi: bool,
     /// Gas of the calls precompiles make. The caller does not pay for it, but
-    /// together it may not exceed the transaction's limit.
+    /// together it may not exceed the transaction's limit. A message with a
+    /// meter in `Sdb` counts it there instead.
     inner_gas: TxGas,
     /// See [`transact`].
     pub(crate) last_error: Option<String>,
@@ -307,22 +308,41 @@ impl<'a> Evm<'a> {
         data: Bytes,
         gas_limit: u64,
     ) -> std::result::Result<Receipt, MessageError> {
+        self.call_contract(
+            Message {
+                from,
+                to: Some(to),
+                gas_limit,
+                data,
+                ..Default::default()
+            },
+            false,
+        )
+    }
+
+    /// `CallContract`, which sets the nonce of `msg` itself.
+    pub(crate) fn call_contract(
+        &mut self,
+        mut msg: Message,
+        commit: bool,
+    ) -> std::result::Result<Receipt, MessageError> {
         let was = self.module_is_caller;
-        self.module_is_caller |= from == EVM_MODULE;
-        let nonce = self.state().nonce(from)?;
-        let msg = Message {
-            from,
-            to: Some(to),
-            nonce,
-            gas_limit,
-            data,
-            ..Default::default()
-        };
+        self.module_is_caller |= msg.from == EVM_MODULE;
+        self.state().charge(&[Read::Nonce(msg.from)])?;
+        msg.nonce = self.state().nonce(msg.from)?;
         let receipt = self.apply(&msg);
         self.module_is_caller = was;
         let mut receipt = receipt?;
-        if self.inner_gas.consume(receipt.gas_used).is_err() {
-            return Err(MessageError::InnerGas(self.inner_gas.used()));
+        if commit {
+            self.state().commit()?;
+        }
+        let meter: &mut dyn GasMeter = match &mut self.ctx.journaled_state.meter
+        {
+            Some(meter) => &mut **meter,
+            None => &mut self.inner_gas,
+        };
+        if meter.consume(receipt.gas_used).is_err() {
+            return Err(MessageError::InnerGas(meter.used()));
         }
         if let (false, Some(last)) =
             (receipt.vm_error.is_empty(), &self.last_error)
@@ -780,6 +800,9 @@ impl<'a> Evm<'a> {
         let is_precompile = custom.is_some()
             || precompile::is_standard(&inputs.bytecode_address);
         let sdb = &mut self.ctx.journaled_state;
+        if !value.is_zero() || inputs.scheme == CallScheme::CallCode {
+            sdb.charge(&[Read::Balance(inputs.caller)])?;
+        }
         if !value.is_zero() && sdb.balance(inputs.caller)? < value {
             return end(InstructionResult::OutOfFunds);
         }
@@ -787,6 +810,7 @@ impl<'a> Evm<'a> {
         let checkpoint = sdb.checkpoint();
         if inputs.scheme == CallScheme::Call {
             let to = inputs.target_address;
+            sdb.charge(&[Read::Account(to)])?;
             if !sdb.exists(to)? {
                 if !is_precompile && value.is_zero() {
                     sdb.checkpoint_commit();
@@ -795,6 +819,8 @@ impl<'a> Evm<'a> {
                 sdb.create_account(to)?;
             }
             sdb.move_balance(inputs.caller, to, value)?;
+        } else if inputs.scheme == CallScheme::StaticCall {
+            sdb.add_balance(inputs.target_address, U256::ZERO)?;
         }
 
         let caller = callers.and_then(|c| c.last());
@@ -875,6 +901,15 @@ impl<'a> Evm<'a> {
         }
 
         let (hash, code) = inputs.known_bytecode.clone();
+        let at = inputs.bytecode_address;
+        if inputs.scheme != CallScheme::Call {
+            sdb.charge(&[Read::Account(at), Read::Code(at)])?;
+        } else {
+            sdb.charge(&[Read::Code(at)])?;
+            if !code.is_empty() {
+                sdb.charge(&[Read::Account(at)])?;
+            }
+        }
         if code.is_empty() {
             sdb.checkpoint_commit();
             return end(InstructionResult::Stop);
@@ -925,14 +960,20 @@ impl<'a> Evm<'a> {
                 ),
             )))
         };
+        let (caller, value) = (inputs.caller(), inputs.value());
+        let sdb = &mut self.ctx.journaled_state;
+        if inputs.scheme() == CreateScheme::Create {
+            // For the address.
+            sdb.charge(&[Read::Nonce(caller)])?;
+        }
         if depth > CALL_STACK_LIMIT as usize {
             return end(InstructionResult::CallTooDeep);
         }
-        let (caller, value) = (inputs.caller(), inputs.value());
-        let sdb = &mut self.ctx.journaled_state;
+        sdb.charge(&[Read::Balance(caller)])?;
         if sdb.balance(caller)? < value {
             return end(InstructionResult::OutOfFunds);
         }
+        sdb.charge(&[Read::Nonce(caller)])?;
         let nonce = sdb.nonce(caller)?;
         let Some(next) = nonce.checked_add(1) else {
             return end(InstructionResult::Return);
@@ -941,6 +982,7 @@ impl<'a> Evm<'a> {
         let address = inputs.created_address(nonce);
         // Stays warm even if the creation reverts.
         sdb.warm_address(address);
+        sdb.charge(&[Read::Account(address), Read::Nonce(address)])?;
         let checkpoint =
             match sdb.create_account_checkpoint(caller, address, value, SPEC) {
                 Ok(c) => c,
