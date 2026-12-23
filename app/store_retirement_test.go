@@ -29,7 +29,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	plan := upgrades.InertStoreRetirement{}.Upgrade("test-retire")
 	names := plan.StoreUpgrades.Deleted
-	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc"}, names)
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "crisis", "oracle"}, names)
 	previous := app.Upgrades
 	defer func() { app.Upgrades = previous }()
 	// Copying this plan's keys into an unrelated upgrade must not authorize detachment.
@@ -46,7 +46,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	}
 	require.NoError(t, before.LoadLatestVersion())
 	key := []byte{1}
-	for _, name := range []string{"authz", "devgas", "bank"} {
+	for _, name := range []string{"authz", "devgas", "crisis", "oracle", "bank"} {
 		ms.GetStoreByName(name).(storetypes.KVStore).Set(key, []byte("fixture"))
 	}
 	first := ms.Commit()
@@ -166,7 +166,7 @@ func TestInertStoreRetirementAfterFeeIBCRetired(t *testing.T) {
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	before := open(false)
 	ms := before.CommitMultiStore().(*rootmulti.Store)
-	for _, name := range []string{"authz", "devgas"} {
+	for _, name := range []string{"authz", "devgas", "crisis", "oracle"} {
 		ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
 	}
 	require.NoError(t, before.LoadLatestVersion())
@@ -201,7 +201,7 @@ func TestStoreRetirementWithAnotherDeletingUpgrade(t *testing.T) {
 		run     upgrades.Upgrade
 		present []string
 	}{
-		{"inert after the other", inert, []string{"authz", "devgas"}},
+		{"inert after the other", inert, []string{"authz", "devgas", "crisis", "oracle"}},
 		{"other after the inert", other, []string{"legacyx"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

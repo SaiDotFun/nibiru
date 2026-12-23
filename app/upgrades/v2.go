@@ -62,11 +62,7 @@ var (
 
 	Upgrade2_11_0 = NewVanillaUpgrade("v2.11.0")
 
-	Upgrade2_12_0 = Upgrade{
-		UpgradeName:   "v2.12.0",
-		Handler:       Handler_v2_12{},
-		StoreUpgrades: store.StoreUpgrades{},
-	}
+	Upgrade2_12_0 = NewVanillaUpgrade("v2.12.0")
 	Upgrade2_13_0 = NewVanillaUpgrade("v2.13.0")
 
 	// FIXME: Add v2.14.0 to all_upgrades.go before actual release.
@@ -200,29 +196,6 @@ func (h Handler_v2_7) Handler(
 		err := runUpgrade2_7_0(nibiru, ctx)
 		if err != nil {
 			return fromVM, fmt.Errorf("v2.7.0 upgrade failure: %w", err)
-		}
-
-		return mm.RunMigrations(ctx, cfg, fromVM)
-	}
-}
-
-var _ HandlerImpl = (*Handler_v2_12)(nil)
-
-type Handler_v2_12 struct{}
-
-func (h Handler_v2_12) Handler(
-	mm *module.Manager,
-	cfg module.Configurator,
-	nibiru *keepers.PublicKeepers,
-) upgradetypes.UpgradeHandler {
-	return func(
-		ctx sdk.Context,
-		plan upgradetypes.Plan,
-		fromVM module.VersionMap,
-	) (module.VersionMap, error) {
-		err := runUpgrade2_12_0(nibiru, ctx)
-		if err != nil {
-			return fromVM, fmt.Errorf("v2.12.0 upgrade failure: %w", err)
 		}
 
 		return mm.RunMigrations(ctx, cfg, fromVM)

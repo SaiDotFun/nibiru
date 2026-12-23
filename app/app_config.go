@@ -4,7 +4,6 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
@@ -91,7 +90,6 @@ var (
 		// --------------------------------------------------------------------
 		// Native x/ Modules
 		epochs.ModuleName,
-		oracletypes.ModuleName,
 		mint.ModuleName,
 		sudo.ModuleName,
 
@@ -109,12 +107,6 @@ var (
 		// CosmWasm
 		wasmtypes.ModuleName,
 		tftypes.ModuleName,
-
-		// NOTE (EndBlocker requirement): EVM corrects invariants for x/bank in
-		// its end block hook. Crisis enforces [sdk.Invariant] checks, like the
-		// total supply of coins and wei. This means crisis needs to come after
-		// the EVM.
-		crisistypes.ModuleName,
 
 		// Everything else should be before genmsg
 		genmsg.ModuleName,
