@@ -20,25 +20,6 @@ func RegisterInvariants(ir sdk.InvariantRegistry, k Keeper) {
 		ModuleAccountInvariant(k))
 }
 
-// AllInvariants runs all invariants of the distribution module
-func AllInvariants(k Keeper) sdk.Invariant {
-	return func(ctx sdk.Context) (string, bool) {
-		res, stop := CanWithdrawInvariant(k)(ctx)
-		if stop {
-			return res, stop
-		}
-		res, stop = NonNegativeOutstandingInvariant(k)(ctx)
-		if stop {
-			return res, stop
-		}
-		res, stop = ReferenceCountInvariant(k)(ctx)
-		if stop {
-			return res, stop
-		}
-		return ModuleAccountInvariant(k)(ctx)
-	}
-}
-
 // NonNegativeOutstandingInvariant checks that outstanding unwithdrawn fees are never negative
 func NonNegativeOutstandingInvariant(k Keeper) sdk.Invariant {
 	return func(ctx sdk.Context) (string, bool) {

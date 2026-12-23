@@ -14,13 +14,6 @@ func RegisterInvariants(ir sdk.InvariantRegistry, k Keeper) {
 	ir.RegisterRoute(types.ModuleName, "total-supply", TotalSupply(k))
 }
 
-// AllInvariants runs all invariants of the X/bank module.
-func AllInvariants(k Keeper) sdk.Invariant {
-	return func(ctx sdk.Context) (string, bool) {
-		return TotalSupply(k)(ctx)
-	}
-}
-
 // NonnegativeBalanceInvariant checks that all accounts in the application have non-negative balances
 func NonnegativeBalanceInvariant(k ViewKeeper) sdk.Invariant {
 	return func(ctx sdk.Context) (string, bool) {
