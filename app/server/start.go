@@ -513,6 +513,10 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			return err
 		}
 		defer grpcSrv.Stop()
+		// The client dialed this port before it was bound and is backing off.
+		if clientCtx.GRPCClient != nil {
+			clientCtx.GRPCClient.ResetConnectBackoff()
+		}
 		if conf.GRPCWeb.Enable {
 			grpcWebSrv, err = servergrpc.StartGRPCWeb(grpcSrv, conf.Config)
 			if err != nil {
