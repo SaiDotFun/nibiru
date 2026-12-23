@@ -244,7 +244,8 @@ func (r randomModule) damage(b []byte) []byte {
 	switch {
 	case len(b) == 0 || r.Intn(4) == 0:
 		// Unknown fields, which the bank's own decoder skips.
-		return pick(r.Rand, field(b, 15, []byte("more")), append(b, 0x78, 1), append(b, 0x7b, 0x7c), append(b, 0x7b), append(b, 0, 0))
+		return pick(r.Rand, field(b, 15, []byte("more")), append(b, 0x78, 1), append(b, 0x7b, 0x7c), append(b, 0x7b), append(b, 0, 0),
+			append(b, 0x7b, 0x84, 1), append(append(b, 0x78), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x21))
 	case r.Intn(3) == 0:
 		return b[:r.Intn(len(b))]
 	}

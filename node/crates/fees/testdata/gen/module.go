@@ -263,6 +263,30 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64)
 			messages = append(messages, exec(fmt.Sprintf("%T with amount %q", msg, amount), 0, raw, msg, func(sdk.Context) {}))
 		}
 	}
+	// A contract's messages do not pass the strict checks of a transaction, so
+	// numbers may be longer than 64 bits. Here a coin's length and first tag are.
+	long := func(n int) []byte {
+		return []byte{byte(n) | 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}
+	}
+	coin := append(append(long(0x0a), "\x05unibi"...), "\x12\x015"...)
+	longCoin := func(b []byte, tag byte) []byte {
+		return append(append(append(b, tag), long(len(coin))...), coin...)
+	}
+	longParty := func(n protowire.Number, a sdk.AccAddress) []byte {
+		return field(nil, n, longCoin(field(nil, 1, []byte(a.String())), 0x12))
+	}
+	for _, m := range []struct {
+		msg sdk.Msg
+		raw []byte
+	}{
+		{&bank.MsgSend{}, longCoin(field(field(nil, 1, []byte(alice.String())), 2, []byte(bob.String())), 0x1a)},
+		{&bank.MsgMultiSend{}, append(longParty(1, alice), longParty(2, bob)...)},
+	} {
+		if err := proto.Unmarshal(m.raw, m.msg); err != nil {
+			panic(err)
+		}
+		messages = append(messages, exec(fmt.Sprintf("%T with numbers over 64 bits", m.msg), 0, m.raw, m.msg, func(sdk.Context) {}))
+	}
 	for _, limit := range []uint64{500, 2500, 6000, 12000} {
 		msg := send(fresh.String(), c("unibi", 5))
 		raw, err := proto.Marshal(msg)
