@@ -117,7 +117,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	if err != nil {
 		panic(err)
 	}
-	detached := 0
+	detached := map[string]bool{}
 	for _, store := range info.StoreInfos {
 		if ms.StoreKeysByName()[store.Name] != nil {
 			continue
@@ -135,11 +135,14 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 				panic("feeibc must be empty before retirement")
 			}
 		}
-		detached++
+		detached[store.Name] = true
 	}
 	if retiringInertStores && upgradeInfo.Height == last+1 {
-		if detached != len(retired) || len(changes.Deleted) != detached {
-			panic("incomplete store retirement layout")
+		// feeibc may already be gone: the IBC retirement also deletes it.
+		for _, name := range retired {
+			if !detached[name] && name != deprecatedIBCFeeStoreKey {
+				panic("incomplete store retirement layout")
+			}
 		}
 		// A stale local upgrade-info.json cannot authorize a layout change.
 		load := upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes)

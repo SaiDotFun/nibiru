@@ -120,7 +120,7 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 		want        string
 	}{
 		{"all stores absent", nil, false, "incomplete store retirement layout"},
-		{"missing store", []string{"authz", "devgas"}, false, "incomplete store retirement layout"},
+		{"missing store", []string{"authz", "feeibc"}, false, "incomplete store retirement layout"},
 		{"extra store", append(retirement.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
 		{"unexpected fee state", retirement.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
 	} {
@@ -144,5 +144,41 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, first, info.CommitID())
 		})
+	}
+}
+
+// The IBC retirement also deletes feeibc. If it ran first, this retirement
+// must still detach authz and devgas.
+func TestInertStoreRetirementAfterFeeIBCRetired(t *testing.T) {
+	plan := upgrades.InertStoreRetirement{}.Upgrade("test-retire")
+	previous := app.Upgrades
+	defer func() { app.Upgrades = previous }()
+	app.Upgrades = []upgrades.Upgrade{plan}
+
+	db := tmdb.NewMemDB()
+	opts := sims.NewAppOptionsWithFlagHome(t.TempDir())
+	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
+	before := open(false)
+	ms := before.CommitMultiStore().(*rootmulti.Store)
+	for _, name := range []string{"authz", "devgas"} {
+		ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+	}
+	require.NoError(t, before.LoadLatestVersion())
+	ms.GetStoreByName("authz").(storetypes.KVStore).Set([]byte{1}, []byte("grant"))
+	ctx := before.NewUncachedContext(false, cmtproto.Header{Height: 1})
+	require.NoError(t, before.UpgradeKeeper.ScheduleUpgrade(ctx, upgradetypes.Plan{Name: plan.UpgradeName, Height: 2}))
+	ms.Commit()
+	require.NoError(t, before.UpgradeKeeper.DumpUpgradeInfoToDisk(2, upgradetypes.Plan{Name: plan.UpgradeName}))
+
+	after := open(true)
+	current := after.CommitMultiStore().(*rootmulti.Store)
+	for _, name := range plan.StoreUpgrades.Deleted {
+		require.Nil(t, current.GetStoreByName(name))
+	}
+	commit := current.Commit()
+	info, err := current.GetCommitInfo(commit.Version)
+	require.NoError(t, err)
+	for _, s := range info.StoreInfos {
+		require.NotContains(t, plan.StoreUpgrades.Deleted, s.Name)
 	}
 }
