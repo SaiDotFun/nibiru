@@ -14,7 +14,7 @@ use std::error::Error;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nibiru_search_query::ScanStore;
+use nibiru_search_query::{EventsOf, ScanStore};
 use nibiru_search_store::{Engine, Store, Table};
 use nibiru_search_types::{Attribute, BlockRecord, Event, SearchStore};
 
@@ -182,7 +182,7 @@ fn reads<E: Engine>(store: &Store<E>, gen: &Generator, top: u64) -> Res<()> {
     for (name, scan) in [("exact total", false), ("value scan, first 10,000 blocks,", true)] {
         let start = Instant::now();
         let count = if scan {
-            store.scan(&kind, &key, (1, top.min(10_000)), false)?.count()
+            store.scan(EventsOf::Transactions, &kind, &key, (1, top.min(10_000)), false)?.count()
         } else {
             store.positions(&kind, &key, &value, all, false)?.count()
         };

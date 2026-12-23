@@ -141,24 +141,28 @@ fn check<E: Engine>(store: &Store<E>, blocks: &[BlockRecord]) {
                         assert_eq!(found, want, "{joined}={value} {heights:?} {reverse}");
                     }
 
-                    let found: Vec<_> = store
-                        .scan(kind, key, heights, reverse)
-                        .unwrap()
-                        .map(Result::unwrap)
-                        .collect();
-                    let order: Vec<_> = found.iter().map(|(p, _)| *p).collect();
-                    assert!(order.is_sorted_by(|a, b| if reverse { a >= b } else { a <= b }));
-                    let mut want: Vec<_> = model
-                        .iter()
-                        .filter(|(p, _)| within(p))
-                        .flat_map(|(p, e)| e.attributes.iter().map(move |a| (p, e, a)))
-                        .filter(|(p, e, a)| same(p, e, a))
-                        .map(|(p, _, a)| (*p, a.value.clone()))
-                        .collect();
-                    let mut found = found;
-                    found.sort();
-                    want.sort();
-                    assert_eq!(found, want, "{joined} {heights:?} {reverse}");
+                    for of in [EventsOf::Transactions, EventsOf::Blocks] {
+                        let found: Vec<_> = store
+                            .scan(of, kind, key, heights, reverse)
+                            .unwrap()
+                            .map(Result::unwrap)
+                            .collect();
+                        let order: Vec<_> = found.iter().map(|(p, _)| *p).collect();
+                        assert!(order.is_sorted_by(|a, b| if reverse { a >= b } else { a <= b }));
+                        let mut want: Vec<_> = model
+                            .iter()
+                            .filter(|(p, _)| {
+                                within(p) && p.tx.is_some() == (of == EventsOf::Transactions)
+                            })
+                            .flat_map(|(p, e)| e.attributes.iter().map(move |a| (p, e, a)))
+                            .filter(|(p, e, a)| same(p, e, a))
+                            .map(|(p, _, a)| (*p, a.value.clone()))
+                            .collect();
+                        let mut found = found;
+                        found.sort();
+                        want.sort();
+                        assert_eq!(found, want, "{joined} {heights:?} {reverse}");
+                    }
                 }
             }
 

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nibiru_search_codec::{decode_head, decode_tx, require, BlockHead, Coverage};
-use nibiru_search_query::{PositionIter, ScanStore, ValueIter};
+use nibiru_search_query::{EventsOf, PositionIter, ScanStore, ValueIter};
 use nibiru_search_types::{BlockRecord, Error, Event, Position, Result, SearchStore, TxRecord};
 
 use batch::Batch;
@@ -366,6 +366,7 @@ impl<E: Engine> SearchStore for Store<E> {
 impl<E: Engine> ScanStore for Store<E> {
     fn scan<'a>(
         &'a self,
+        events: EventsOf,
         kind: &str,
         key: &str,
         heights: (u64, u64),
@@ -379,7 +380,12 @@ impl<E: Engine> ScanStore for Store<E> {
                 self.postings(&snapshot, Term::Field(kind, key), heights, reverse)
             })
             .collect::<Result<_>>()?;
-        let values = self.with_events(merge(lists, reverse), reverse).flat_map(move |item| {
+        // Skips the other records before reading them.
+        let wanted = Box::new(merge(lists, reverse).filter(move |item| match item {
+            Ok((at, _)) => at.tx.is_some() == (events == EventsOf::Transactions),
+            Err(_) => true,
+        }));
+        let values = self.with_events(wanted, reverse).flat_map(move |item| {
             let (at, event) = match item {
                 Ok(found) => found,
                 Err(e) => return vec![Err(e)],
