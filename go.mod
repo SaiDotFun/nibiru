@@ -329,7 +329,7 @@ replace (
 	//   for book keeping:
 	// github.com/cosmos/cosmos-sdk => github.com/NibiruChain/nibiru-cosmos v0.47.11-nibiru.6
 
-	github.com/cosmos/iavl => github.com/cosmos/iavl v0.20.0
+	github.com/cosmos/iavl => ./lib/third_party/iavl
 
 	github.com/ethereum/go-ethereum => github.com/NibiruChain/go-ethereum v1.14.14-0.20261210053317-452fd11f165a
 
