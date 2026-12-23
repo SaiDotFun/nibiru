@@ -56,8 +56,9 @@ fn values(blocks: &[BlockRecord]) -> Vec<(usize, String, String)> {
                     && !a.key.is_empty();
                 if usable {
                     let tag = format!("{}.{}", e.kind, a.key);
-                    let count =
-                        counts.entry((tag, a.value.clone())).or_insert((0, usize::MAX));
+                    let count = counts
+                        .entry((tag, a.value.clone()))
+                        .or_insert((0, usize::MAX));
                     if count.1 != i {
                         *count = (count.0 + 1, i);
                     }
@@ -65,8 +66,10 @@ fn values(blocks: &[BlockRecord]) -> Vec<(usize, String, String)> {
             }
         }
     }
-    let mut values: Vec<_> =
-        counts.into_iter().map(|((tag, value), (n, _))| (n, tag, value)).collect();
+    let mut values: Vec<_> = counts
+        .into_iter()
+        .map(|((tag, value), (n, _))| (n, tag, value))
+        .collect();
     values.sort();
     values
 }
@@ -98,11 +101,16 @@ fn main() -> Res<()> {
         store.append(&batch.iter().map(at).collect::<Vec<_>>())?;
     }
     store.engine_mut().compact()?;
-    println!("indexed and compacted in {:.0} s", start.elapsed().as_secs_f64());
+    println!(
+        "indexed and compacted in {:.0} s",
+        start.elapsed().as_secs_f64()
+    );
 
     let values = values(&blocks);
-    let (_, broad_tag, broad) = values.last().ok_or("no attributes in the sample")?;
-    let (_, rare_tag, rare) = values.first().ok_or("no attributes in the sample")?;
+    let (_, broad_tag, broad) =
+        values.last().ok_or("no attributes in the sample")?;
+    let (_, rare_tag, rare) =
+        values.first().ok_or("no attributes in the sample")?;
     let numeric = values
         .iter()
         .rev()
@@ -112,15 +120,30 @@ fn main() -> Res<()> {
     let queries = [
         ("rare value", format!("{rare_tag}='{rare}'")),
         ("broad value", format!("{broad_tag}='{broad}'")),
-        ("broad and rare", format!("{broad_tag}='{broad}' AND {rare_tag}='{rare}'")),
-        ("broad, last 1,000 heights", format!("{broad_tag}='{broad}' AND tx.height>{recent}")),
+        (
+            "broad and rare",
+            format!("{broad_tag}='{broad}' AND {rare_tag}='{rare}'"),
+        ),
+        (
+            "broad, last 1,000 heights",
+            format!("{broad_tag}='{broad}' AND tx.height>{recent}"),
+        ),
         ("every transaction", "tx.height>0".into()),
-        ("range, last 1,000 heights", format!("{}>1 AND tx.height>{recent}", numeric.1)),
-        ("range and rare", format!("{}>0 AND {rare_tag}='{rare}'", numeric.1)),
+        (
+            "range, last 1,000 heights",
+            format!("{}>1 AND tx.height>{recent}", numeric.1),
+        ),
+        (
+            "range and rare",
+            format!("{}>0 AND {rare_tag}='{rare}'", numeric.1),
+        ),
         ("range, all heights", format!("{}>1", numeric.1)),
         ("exists, all heights", format!("{broad_tag} EXISTS")),
     ];
-    println!("times in ms: first run, then the median of {} more", RUNS - 1);
+    println!(
+        "times in ms: first run, then the median of {} more",
+        RUNS - 1
+    );
     for (name, query) in &queries {
         for reverse in [false, true] {
             let mut times = Vec::new();
@@ -132,12 +155,25 @@ fn main() -> Res<()> {
                 let check = || {
                     if start.elapsed() > LIMIT {
                         late.set(true);
-                        return Err(nibiru_search_types::Error::Query("deadline".into()));
+                        return Err(nibiru_search_types::Error::Query(
+                            "deadline".into(),
+                        ));
                     }
                     Ok(())
                 };
-                let engine = Engine { store: &store, first: 1, latest, check: &check };
-                let found = engine.tx_search(query, PageRequest { reverse, ..Default::default() });
+                let engine = Engine {
+                    store: &store,
+                    first: 1,
+                    latest,
+                    check: &check,
+                };
+                let found = engine.tx_search(
+                    query,
+                    PageRequest {
+                        reverse,
+                        ..Default::default()
+                    },
+                );
                 times.push(start.elapsed());
                 outcome = match found {
                     Ok(page) => format!("{} matches", page.total),
@@ -159,6 +195,12 @@ fn main() -> Res<()> {
         println!("    {query}");
     }
     let status = std::fs::read_to_string("/proc/self/status")?;
-    println!("{}", status.lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default());
+    println!(
+        "{}",
+        status
+            .lines()
+            .find(|l| l.starts_with("VmHWM"))
+            .unwrap_or_default()
+    );
     Ok(())
 }

@@ -9,7 +9,10 @@ use std::error::Error;
 use nibiru_search_store::{Engine, Store, Table};
 use nibiru_search_types::{BlockRecord, SearchStore};
 
-fn print(engine: &impl Engine, blocks: &[BlockRecord]) -> Result<(), Box<dyn Error>> {
+fn print(
+    engine: &impl Engine,
+    blocks: &[BlockRecord],
+) -> Result<(), Box<dyn Error>> {
     let mut total = 0.0;
     print!(" ");
     for table in Table::ALL {
@@ -28,8 +31,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let attributes = |events: &[nibiru_search_types::Event]| -> usize {
             events.iter().map(|e| e.attributes.len()).sum()
         };
-        let in_blocks: usize = blocks.iter().map(|b| attributes(&b.block_events)).sum();
-        let in_txs: usize = blocks.iter().flat_map(|b| &b.txs).map(|t| attributes(&t.events)).sum();
+        let in_blocks: usize =
+            blocks.iter().map(|b| attributes(&b.block_events)).sum();
+        let in_txs: usize = blocks
+            .iter()
+            .flat_map(|b| &b.txs)
+            .map(|t| attributes(&t.events))
+            .sum();
         let each = |n: usize| n as f64 / blocks.len() as f64;
         println!(
             "{path}: {} blocks from {}, per block {:.2} txs, {:.0} block and {:.0} tx attributes",

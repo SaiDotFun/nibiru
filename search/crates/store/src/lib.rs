@@ -19,9 +19,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nibiru_search_codec::{decode_head, decode_tx, require, BlockHead, Coverage};
+use nibiru_search_codec::{
+    decode_head, decode_tx, require, BlockHead, Coverage,
+};
 use nibiru_search_query::{EventsOf, PositionIter, ScanStore, ValueIter};
-use nibiru_search_types::{BlockRecord, Error, Event, Position, Result, SearchStore, TxRecord};
+use nibiru_search_types::{
+    BlockRecord, Error, Event, Position, Result, SearchStore, TxRecord,
+};
 
 use batch::Batch;
 use engine::storage;
@@ -71,13 +75,18 @@ impl<E: Engine> Store<E> {
     pub fn new(engine: E) -> Result<Self> {
         let snapshot = engine.snapshot()?;
         let secret = match snapshot.get(Table::Meta, META_VERSION)? {
-            Some(v) if v == VERSION => snapshot
-                .get(Table::Meta, META_SECRET)?
-                .ok_or_else(|| storage("index without its term secret"))?,
-            Some(v) => return Err(storage(format!("unsupported index version {v:?}"))),
+            Some(v) if v == VERSION => {
+                snapshot
+                    .get(Table::Meta, META_SECRET)?
+                    .ok_or_else(|| storage("index without its term secret"))?
+            }
+            Some(v) => {
+                return Err(storage(format!("unsupported index version {v:?}")))
+            }
             None => {
                 // The standard library seeds each `RandomState` from the system.
-                let random = |i: u8| RandomState::new().hash_one(i).to_be_bytes();
+                let random =
+                    |i: u8| RandomState::new().hash_one(i).to_be_bytes();
                 let secret = [random(0), random(1)].concat();
                 engine.commit(vec![
                     Entry::put(Table::Meta, META_SECRET, secret.clone()),
@@ -86,7 +95,13 @@ impl<E: Engine> Store<E> {
                 secret
             }
         };
-        Ok(Self { engine, writer: Mutex::new(()), tidying: Mutex::new(()), secret, scanned: Arc::default() })
+        Ok(Self {
+            engine,
+            writer: Mutex::new(()),
+            tidying: Mutex::new(()),
+            secret,
+            scanned: Arc::default(),
+        })
     }
 
     pub fn engine(&self) -> &E {
@@ -107,7 +122,10 @@ impl<E: Engine> Store<E> {
     /// indexed.
     pub fn block_head(&self, height: u64) -> Result<Option<BlockHead>> {
         self.scanned.fetch_add(1, Ordering::Relaxed);
-        let bytes = self.engine.snapshot()?.get(Table::Block, &height.to_be_bytes())?;
+        let bytes = self
+            .engine
+            .snapshot()?
+            .get(Table::Block, &height.to_be_bytes())?;
         Ok(bytes.map(|b| decode_head(&b)).transpose()?)
     }
 
@@ -131,14 +149,18 @@ impl<E: Engine> Store<E> {
             EventKey::Kind(kind) => {
                 let kind = kind.to_string();
                 let found = list(Term::Kind(&kind))?;
-                return Ok(self.matching(found, reverse, move |e, _| e.kind == kind));
+                return Ok(
+                    self.matching(found, reverse, move |e, _| e.kind == kind)
+                );
             }
             EventKey::Key(key) => {
                 for kind in kinds_with(&snapshot, key)? {
                     lists.push(list(Term::Field(&kind, key))?);
                 }
                 let key = key.to_string();
-                let has = move |e: &Event, _| e.attributes.iter().any(|a| a.key == key);
+                let has = move |e: &Event, _| {
+                    e.attributes.iter().any(|a| a.key == key)
+                };
                 return Ok(self.matching(merge(lists, reverse), reverse, has));
             }
             EventKey::Value { key, value } => {
@@ -149,7 +171,8 @@ impl<E: Engine> Store<E> {
             EventKey::Json { key, value } => {
                 // The usual encoding is found through its raw value.
                 let usual = format!("\"{value}\"");
-                let usual = (json_string(&usual).as_deref() == Some(value)).then_some(usual);
+                let usual = (json_string(&usual).as_deref() == Some(value))
+                    .then_some(usual);
                 for kind in kinds_with(&snapshot, key)? {
                     if let Some(raw) = &usual {
                         lists.push(list(Term::Value(&kind, key, raw))?);
@@ -178,11 +201,17 @@ impl<E: Engine> Store<E> {
         }
         // A row that starts earlier in the same window may reach into the range.
         let first = keys::posting(&term, from - from % keys::WINDOW);
-        let rows = snapshot.range(Table::Posting, &first, &keys::posting(&term, to), reverse)?;
+        let rows = snapshot.range(
+            Table::Posting,
+            &first,
+            &keys::posting(&term, to),
+            reverse,
+        )?;
         Ok(Box::new(rows.flat_map(move |item| {
             scanned.fetch_add(1, Ordering::Relaxed);
             let row = item.and_then(|(key, value)| {
-                let mut row = posting::decode(keys::posting_height(&key)?, &value)?;
+                let mut row =
+                    posting::decode(keys::posting_height(&key)?, &value)?;
                 row.retain(|(p, _)| from <= p.height && p.height <= to);
                 if reverse {
                     row.reverse();
@@ -204,9 +233,13 @@ impl<E: Engine> Store<E> {
         reverse: bool,
         test: impl Fn(&Event, Option<u32>) -> bool + 'a,
     ) -> PositionIter<'a> {
-        Box::new(self.with_events(found, reverse).filter_map(move |item| match item {
-            Ok((position, event)) => test(&event, position.tx).then_some(Ok(position)),
-            Err(e) => Some(Err(e)),
+        Box::new(self.with_events(found, reverse).filter_map(move |item| {
+            match item {
+                Ok((position, event)) => {
+                    test(&event, position.tx).then_some(Ok(position))
+                }
+                Err(e) => Some(Err(e)),
+            }
         }))
     }
 
@@ -219,14 +252,27 @@ impl<E: Engine> Store<E> {
         once(found).flat_map(move |item| {
             let events = item.and_then(|at| {
                 let events = match at.tx {
-                    Some(index) => self.tx(at.height, index)?.map(|tx| tx.events),
-                    None => self.block_head(at.height)?.map(|head| head.block_events),
+                    Some(index) => {
+                        self.tx(at.height, index)?.map(|tx| tx.events)
+                    }
+                    None => {
+                        self.block_head(at.height)?.map(|head| head.block_events)
+                    }
                 };
-                let events = events.ok_or_else(|| storage("posting without its record"))?;
+                let events = events
+                    .ok_or_else(|| storage("posting without its record"))?;
                 let mut events: Vec<_> = events
                     .into_iter()
                     .enumerate()
-                    .map(|(i, e)| Ok((Position { event: Some(i as u32), ..at }, e)))
+                    .map(|(i, e)| {
+                        Ok((
+                            Position {
+                                event: Some(i as u32),
+                                ..at
+                            },
+                            e,
+                        ))
+                    })
                     .collect();
                 if reverse {
                     events.reverse();
@@ -259,33 +305,45 @@ impl<E: Engine> Store<E> {
             let (first, last) = heights(*window);
             require(&covered, first, last).is_ok()
         });
-        let Some((window, runs)) = finished else { return Ok(false) };
+        let Some((window, runs)) = finished else {
+            return Ok(false);
+        };
 
         let (first, last) = heights(window);
         let mut rows = Rows::default();
         for height in first..=last {
-            let block = read_block(&snapshot, height)?
-                .ok_or_else(|| storage(format!("covered height {height} has no block")))?;
+            let block = read_block(&snapshot, height)?.ok_or_else(|| {
+                storage(format!("covered height {height} has no block"))
+            })?;
             rows.add(&self.secret, &block);
         }
-        let mut entries: Vec<_> =
-            runs.iter().map(|first| Entry::delete(Table::Run, first.to_be_bytes())).collect();
+        let mut entries: Vec<_> = runs
+            .iter()
+            .map(|first| Entry::delete(Table::Run, first.to_be_bytes()))
+            .collect();
         for (term, row) in rows.0 {
             // Each run wrote one row, under the first height with the term.
-            let mut old: Vec<(usize, u64)> = row.positions()?
+            let mut old: Vec<(usize, u64)> = row
+                .positions()?
                 .iter()
-                .map(|(p, _)| (runs.partition_point(|run| *run <= p.height), p.height))
+                .map(|(p, _)| {
+                    (runs.partition_point(|run| *run <= p.height), p.height)
+                })
                 .collect();
             old.dedup_by_key(|(run, _)| *run);
             if old.len() > 1 {
                 let key = keys::posting(&term, row.first);
                 entries.push(Entry::put(Table::Posting, key, row.encode()));
                 for (_, height) in &old[1..] {
-                    entries.push(Entry::delete(Table::Posting, keys::posting(&term, *height)));
+                    entries.push(Entry::delete(
+                        Table::Posting,
+                        keys::posting(&term, *height),
+                    ));
                 }
             }
         }
-        entries.sort_unstable_by(|a, b| (a.table, &a.key).cmp(&(b.table, &b.key)));
+        entries
+            .sort_unstable_by(|a, b| (a.table, &a.key).cmp(&(b.table, &b.key)));
         self.engine.commit(entries)?;
         Ok(true)
     }
@@ -317,8 +375,16 @@ impl<E: Engine> SearchStore for Store<E> {
         let snapshot = self.engine.snapshot()?;
         match snapshot.get(Table::Tx, &keys::tx(height, index))? {
             Some(bytes) => Ok(Some(decode_tx(&bytes)?)),
-            None if snapshot.get(Table::Block, &height.to_be_bytes())?.is_some() => Ok(None),
-            None => Err(Error::NotCovered { from: height, to: height }),
+            None if snapshot
+                .get(Table::Block, &height.to_be_bytes())?
+                .is_some() =>
+            {
+                Ok(None)
+            }
+            None => Err(Error::NotCovered {
+                from: height,
+                to: height,
+            }),
         }
     }
 
@@ -326,7 +392,9 @@ impl<E: Engine> SearchStore for Store<E> {
     /// with the chain before reporting that the transaction does not exist.
     fn tx_by_hash(&self, hash: &[u8; 32]) -> Result<Option<(u64, TxRecord)>> {
         let snapshot = self.engine.snapshot()?;
-        let Some(bytes) = snapshot.get(Table::Hash, hash)? else { return Ok(None) };
+        let Some(bytes) = snapshot.get(Table::Hash, hash)? else {
+            return Ok(None);
+        };
         let height = keys::be64(bytes.get(..8).unwrap_or_default())?;
         let bytes = snapshot
             .get(Table::Tx, &bytes)?
@@ -346,13 +414,20 @@ impl<E: Engine> SearchStore for Store<E> {
         let lists = splits(&snapshot, kind, key)?
             .iter()
             .map(|(kind, key)| {
-                self.postings(&snapshot, Term::Value(kind, key, value), heights, reverse)
+                self.postings(
+                    &snapshot,
+                    Term::Value(kind, key, value),
+                    heights,
+                    reverse,
+                )
             })
             .collect::<Result<_>>()?;
-        Ok(Box::new(merge(lists, reverse).filter_map(|item| match item {
-            Ok((position, indexed)) => indexed.then_some(Ok(position)),
-            Err(e) => Some(Err(e)),
-        })))
+        Ok(Box::new(merge(lists, reverse).filter_map(
+            |item| match item {
+                Ok((position, indexed)) => indexed.then_some(Ok(position)),
+                Err(e) => Some(Err(e)),
+            },
+        )))
     }
 }
 
@@ -370,20 +445,30 @@ impl<E: Engine> ScanStore for Store<E> {
         let lists = splits
             .iter()
             .map(|(kind, key)| {
-                self.postings(&snapshot, Term::Field(kind, key), heights, reverse)
+                self.postings(
+                    &snapshot,
+                    Term::Field(kind, key),
+                    heights,
+                    reverse,
+                )
             })
             .collect::<Result<_>>()?;
         // Skips the other records before reading them.
-        let wanted = Box::new(merge(lists, reverse).filter(move |item| match item {
-            Ok((at, _)) => at.tx.is_some() == (events == EventsOf::Transactions),
-            Err(_) => true,
-        }));
+        let wanted =
+            Box::new(merge(lists, reverse).filter(move |item| match item {
+                Ok((at, _)) => {
+                    at.tx.is_some() == (events == EventsOf::Transactions)
+                }
+                Err(_) => true,
+            }));
         let values = self.with_events(wanted, reverse).flat_map(move |item| {
             let (at, event) = match item {
                 Ok(found) => found,
                 Err(e) => return vec![Err(e)],
             };
-            let Some((kind, key)) = splits.iter().find(|(kind, _)| *kind == event.kind) else {
+            let Some((kind, key)) =
+                splits.iter().find(|(kind, _)| *kind == event.kind)
+            else {
                 return Vec::new();
             };
             let same = event.attributes.into_iter().filter(|a| {
@@ -394,14 +479,24 @@ impl<E: Engine> ScanStore for Store<E> {
         Ok(Box::new(values))
     }
 
-    fn tx_positions<'a>(&'a self, heights: (u64, u64), reverse: bool) -> Result<PositionIter<'a>> {
+    fn tx_positions<'a>(
+        &'a self,
+        heights: (u64, u64),
+        reverse: bool,
+    ) -> Result<PositionIter<'a>> {
         if heights.0 > heights.1 {
             return Ok(Box::new(std::iter::empty()));
         }
         let (first, last) = (heights.0.to_be_bytes(), heights.1.to_be_bytes());
-        let blocks = self.engine.snapshot()?.range(Table::TxCount, &first, &last, reverse)?;
+        let blocks = self.engine.snapshot()?.range(
+            Table::TxCount,
+            &first,
+            &last,
+            reverse,
+        )?;
         Ok(Box::new(blocks.flat_map(move |item| {
-            let block = item.and_then(|(k, v)| Ok((keys::be64(&k)?, keys::be32(&v)?)));
+            let block =
+                item.and_then(|(k, v)| Ok((keys::be64(&k)?, keys::be32(&v)?)));
             let (count, failed) = match &block {
                 Ok((_, count)) => (*count, None),
                 Err(_) => (0, block.as_ref().err().map(|e| storage(e))),
@@ -410,7 +505,11 @@ impl<E: Engine> ScanStore for Store<E> {
             (0..count)
                 .map(move |i| {
                     let index = if reverse { count - 1 - i } else { i };
-                    Ok(Position { height, tx: Some(index), event: None })
+                    Ok(Position {
+                        height,
+                        tx: Some(index),
+                        event: None,
+                    })
                 })
                 .chain(failed.map(Err))
         })))
@@ -440,15 +539,27 @@ impl<E: Engine> ScanStore for Store<E> {
         }
         let term = Term::Value(kind, key, value).key(&self.secret);
         let start = from - from % keys::WINDOW;
-        let rows =
-            snapshot.range(Table::Posting, &keys::posting(&term, start), &keys::posting(&term, to), false)?;
+        let rows = snapshot.range(
+            Table::Posting,
+            &keys::posting(&term, start),
+            &keys::posting(&term, to),
+            false,
+        )?;
         let mut superseded = snapshot
-            .range(Table::Superseded, &keys::tx(from, 0), &keys::tx(to, u32::MAX), false)?
+            .range(
+                Table::Superseded,
+                &keys::tx(from, 0),
+                &keys::tx(to, u32::MAX),
+                false,
+            )?
             .map(|item| -> Result<(u64, u32)> {
-                let (height, index) = item.map(|(key, _)| key)?.split_at_checked(8).map_or_else(
-                    || Err(storage("bad superseded key")),
-                    |(height, index)| Ok((keys::be64(height)?, keys::be32(index)?)),
-                )?;
+                let (height, index) =
+                    item.map(|(key, _)| key)?.split_at_checked(8).map_or_else(
+                        || Err(storage("bad superseded key")),
+                        |(height, index)| {
+                            Ok((keys::be64(height)?, keys::be32(index)?))
+                        },
+                    )?;
                 Ok((height, index))
             })
             .peekable();
@@ -465,9 +576,9 @@ impl<E: Engine> ScanStore for Store<E> {
                 window = first / keys::WINDOW;
                 excluded.clear();
             }
-            while let Some(item) =
-                superseded.next_if(|item| !matches!(item, Ok((h, _)) if h / keys::WINDOW > window))
-            {
+            while let Some(item) = superseded.next_if(
+                |item| !matches!(item, Ok((h, _)) if h / keys::WINDOW > window),
+            ) {
                 // A rare value can leave many of these to pass over.
                 check()?;
                 let at = item?;
@@ -482,7 +593,11 @@ impl<E: Engine> ScanStore for Store<E> {
             }
             let mut counted = None;
             for (at, indexed) in posting::decode(first, &row)? {
-                let Some(tx) = at.tx.filter(|_| indexed).map(|tx| (at.height, tx)) else { continue };
+                let Some(tx) =
+                    at.tx.filter(|_| indexed).map(|tx| (at.height, tx))
+                else {
+                    continue;
+                };
                 let within = from <= at.height && at.height <= to;
                 if within && counted != Some(tx) && !excluded.contains(&tx) {
                     total += 1;
@@ -495,7 +610,11 @@ impl<E: Engine> ScanStore for Store<E> {
 
     fn is_canonical(&self, height: u64, index: u32) -> Result<bool> {
         let key = keys::tx(height, index);
-        Ok(self.engine.snapshot()?.get(Table::Superseded, &key)?.is_none())
+        Ok(self
+            .engine
+            .snapshot()?
+            .get(Table::Superseded, &key)?
+            .is_none())
     }
 }
 
@@ -503,7 +622,9 @@ impl<E: Engine> ScanStore for Store<E> {
 fn once(found: Stream<bool>) -> impl Iterator<Item = Result<Position>> {
     let mut last = None;
     found.filter_map(move |item| match item {
-        Ok((position, _)) => (last.replace(position) != Some(position)).then_some(Ok(position)),
+        Ok((position, _)) => {
+            (last.replace(position) != Some(position)).then_some(Ok(position))
+        }
         Err(e) => Some(Err(e)),
     })
 }
@@ -515,29 +636,46 @@ fn kinds_with(snapshot: &impl Snapshot, key: &str) -> Result<Vec<String>> {
     let first = keys::fields_of(key);
     let last = [&first[..], &[0xff; 16]].concat();
     let fields = snapshot.range(Table::Field, &first, &last, false)?;
-    fields.map(|item| String::from_utf8(item?.1).map_err(storage)).collect()
+    fields
+        .map(|item| String::from_utf8(item?.1).map_err(storage))
+        .collect()
 }
 
 /// Every known event type and attribute key that join to the same `kind.key`.
 /// Both may contain dots, and Go indexes only the joined string.
-fn splits(snapshot: &impl Snapshot, kind: &str, key: &str) -> Result<Vec<(String, String)>> {
+fn splits(
+    snapshot: &impl Snapshot,
+    kind: &str,
+    key: &str,
+) -> Result<Vec<(String, String)>> {
     let joined = format!("{kind}.{key}");
     let mut found = Vec::new();
     for (dot, _) in joined.match_indices('.') {
         let (kind, key) = (&joined[..dot], &joined[dot + 1..]);
-        if snapshot.get(Table::Field, &keys::field(key, kind))?.is_some() {
+        if snapshot
+            .get(Table::Field, &keys::field(key, kind))?
+            .is_some()
+        {
             found.push((kind.to_string(), key.to_string()));
         }
     }
     Ok(found)
 }
 
-fn read_block(snapshot: &impl Snapshot, height: u64) -> Result<Option<BlockRecord>> {
+fn read_block(
+    snapshot: &impl Snapshot,
+    height: u64,
+) -> Result<Option<BlockRecord>> {
     let Some(bytes) = snapshot.get(Table::Block, &height.to_be_bytes())? else {
         return Ok(None);
     };
     let txs = snapshot
-        .range(Table::Tx, &keys::tx(height, 0), &keys::tx(height, u32::MAX), false)?
+        .range(
+            Table::Tx,
+            &keys::tx(height, 0),
+            &keys::tx(height, u32::MAX),
+            false,
+        )?
         .map(|item| Ok(decode_tx(&item?.1)?))
         .collect::<Result<_>>()?;
     Ok(Some(decode_head(&bytes)?.into_block(txs)))

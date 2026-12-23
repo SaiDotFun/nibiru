@@ -55,12 +55,24 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn put(table: Table, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) -> Self {
-        Self { table, key: key.into(), value: Some(value.into()) }
+    pub fn put(
+        table: Table,
+        key: impl Into<Vec<u8>>,
+        value: impl Into<Vec<u8>>,
+    ) -> Self {
+        Self {
+            table,
+            key: key.into(),
+            value: Some(value.into()),
+        }
     }
 
     pub fn delete(table: Table, key: impl Into<Vec<u8>>) -> Self {
-        Self { table, key: key.into(), value: None }
+        Self {
+            table,
+            key: key.into(),
+            value: None,
+        }
     }
 }
 
@@ -80,7 +92,13 @@ pub trait Engine: Send + Sync {
 pub trait Snapshot {
     fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>>;
     /// Entries with `first <= key <= last`. The iterator owns its view.
-    fn range(&self, table: Table, first: &[u8], last: &[u8], reverse: bool) -> Result<EntryIter>;
+    fn range(
+        &self,
+        table: Table,
+        first: &[u8],
+        last: &[u8],
+        reverse: bool,
+    ) -> Result<EntryIter>;
 }
 
 pub(crate) fn storage(e: impl std::fmt::Display) -> Error {
@@ -92,7 +110,8 @@ fn fjall_options(table: Table) -> fjall::KeyspaceCreateOptions {
     // Every table has its own write buffer, and full ones wait in memory until
     // they are on disk. With the default of 64 MiB a first fill peaked at 417 MiB,
     // with 16 MiB at 270 MiB, and it was no slower.
-    let options = fjall::KeyspaceCreateOptions::default().max_memtable_size(16 << 20);
+    let options =
+        fjall::KeyspaceCreateOptions::default().max_memtable_size(16 << 20);
     // Files that arrive in height order move down the levels without being
     // rewritten, and would keep the filter and index of their first level in
     // memory until a restart: about 2.4 bytes for each block and transaction.
@@ -104,11 +123,12 @@ fn fjall_options(table: Table) -> fjall::KeyspaceCreateOptions {
     match table {
         // Neighboring records share most of their text. With lz4 on 64 KiB,
         // real records take a third of the space they do on 4 KiB.
-        Table::Block | Table::Tx => {
-            unpinned(options).data_block_size_policy(BlockSizePolicy::all(64 * 1024))
-        }
+        Table::Block | Table::Tx => unpinned(options)
+            .data_block_size_policy(BlockSizePolicy::all(64 * 1024)),
         // Only range reads, which cannot use a filter.
-        Table::Posting => unpinned(options).filter_policy(FilterPolicy::disabled()),
+        Table::Posting => {
+            unpinned(options).filter_policy(FilterPolicy::disabled())
+        }
         _ => options,
     }
 }
@@ -126,7 +146,9 @@ impl Fjall {
             .map_err(storage)?;
         let tables = Table::ALL
             .iter()
-            .map(|t| db.keyspace(t.name(), || fjall_options(*t)).map_err(storage))
+            .map(|t| {
+                db.keyspace(t.name(), || fjall_options(*t)).map_err(storage)
+            })
             .collect::<Result<_>>()?;
         Ok(Self { db, tables })
     }
@@ -150,11 +172,17 @@ impl Engine for Fjall {
     type Snapshot = FjallSnapshot;
 
     fn snapshot(&self) -> Result<Self::Snapshot> {
-        Ok(FjallSnapshot { view: self.db.snapshot(), tables: self.tables.clone() })
+        Ok(FjallSnapshot {
+            view: self.db.snapshot(),
+            tables: self.tables.clone(),
+        })
     }
 
     fn commit(&self, entries: Vec<Entry>) -> Result<()> {
-        let mut batch = self.db.batch().durability(Some(fjall::PersistMode::SyncAll));
+        let mut batch = self
+            .db
+            .batch()
+            .durability(Some(fjall::PersistMode::SyncAll));
         for e in entries {
             let table = &self.tables[e.table as usize];
             match e.value {
@@ -172,16 +200,29 @@ impl Engine for Fjall {
 
 impl Snapshot for FjallSnapshot {
     fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        let value = self.view.get(&self.tables[table as usize], key).map_err(storage)?;
+        let value = self
+            .view
+            .get(&self.tables[table as usize], key)
+            .map_err(storage)?;
         Ok(value.map(|v| v.to_vec()))
     }
 
-    fn range(&self, table: Table, first: &[u8], last: &[u8], reverse: bool) -> Result<EntryIter> {
+    fn range(
+        &self,
+        table: Table,
+        first: &[u8],
+        last: &[u8],
+        reverse: bool,
+    ) -> Result<EntryIter> {
         let range = self.view.range(&self.tables[table as usize], first..=last);
         let entries = range.map(|item| {
             let (k, v) = item.into_inner().map_err(storage)?;
             Ok((k.to_vec(), v.to_vec()))
         });
-        Ok(if reverse { Box::new(entries.rev()) } else { Box::new(entries) })
+        Ok(if reverse {
+            Box::new(entries.rev())
+        } else {
+            Box::new(entries)
+        })
     }
 }

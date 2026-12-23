@@ -15,12 +15,20 @@ struct Merge<T> {
 }
 
 /// Every stream must already be in the direction `reverse` asks for.
-pub fn merge<T: 'static>(mut streams: Vec<Stream<T>>, reverse: bool) -> Stream<T> {
+pub fn merge<T: 'static>(
+    mut streams: Vec<Stream<T>>,
+    reverse: bool,
+) -> Stream<T> {
     if streams.len() == 1 {
         return streams.remove(0);
     }
     let count = streams.len();
-    let mut merged = Merge { streams, heads: BTreeMap::new(), failed: None, reverse };
+    let mut merged = Merge {
+        streams,
+        heads: BTreeMap::new(),
+        failed: None,
+        reverse,
+    };
     for i in 0..count {
         merged.advance(i);
     }
@@ -48,8 +56,11 @@ impl<T> Iterator for Merge<T> {
             self.heads.clear();
             return Some(Err(e));
         }
-        let ((position, i), item) =
-            if self.reverse { self.heads.pop_last() } else { self.heads.pop_first() }?;
+        let ((position, i), item) = if self.reverse {
+            self.heads.pop_last()
+        } else {
+            self.heads.pop_first()
+        }?;
         self.advance(i);
         Some(Ok((position, item)))
     }

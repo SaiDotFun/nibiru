@@ -38,7 +38,10 @@ impl Rng {
     }
 
     fn bytes(&mut self, len: usize) -> Vec<u8> {
-        (0..len.div_ceil(8)).flat_map(|_| self.next().to_le_bytes()).take(len).collect()
+        (0..len.div_ceil(8))
+            .flat_map(|_| self.next().to_le_bytes())
+            .take(len)
+            .collect()
     }
 }
 
@@ -53,9 +56,14 @@ impl Generator {
         let sample = sample::load(path)?;
         let mut seen: HashMap<String, usize> = HashMap::new();
         for block in &sample {
-            let all = block.txs.iter().flat_map(|t| &t.events).chain(&block.block_events);
-            let mut values: Vec<_> =
-                all.flat_map(|e| e.attributes.iter().map(|a| a.value.clone())).collect();
+            let all = block
+                .txs
+                .iter()
+                .flat_map(|t| &t.events)
+                .chain(&block.block_events);
+            let mut values: Vec<_> = all
+                .flat_map(|e| e.attributes.iter().map(|a| a.value.clone()))
+                .collect();
             values.sort();
             values.dedup();
             for v in values {
@@ -67,9 +75,12 @@ impl Generator {
 
     fn block(&self, height: u64) -> BlockRecord {
         let mut rng = Rng(height);
-        let mut block = self.sample[(rng.next() % self.sample.len() as u64) as usize].clone();
+        let mut block = self.sample
+            [(rng.next() % self.sample.len() as u64) as usize]
+            .clone();
         block.height = height;
-        block.time_unix_nanos = 1_700_000_000_000_000_000 + height as i64 * 1_500_000_000;
+        block.time_unix_nanos =
+            1_700_000_000_000_000_000 + height as i64 * 1_500_000_000;
         block.hash = sample::block_hash(height);
         block.parent_hash = sample::block_hash(height - 1);
         // An address used twice in a block must stay one address.
@@ -104,12 +115,27 @@ impl Generator {
     /// The most common indexed transaction attribute: the broadest search.
     fn broadest(&self) -> (String, String, String) {
         let mut count: HashMap<(String, String, String), usize> = HashMap::new();
-        for e in self.sample.iter().flat_map(|b| &b.txs).flat_map(|t| &t.events) {
-            for a in e.attributes.iter().filter(|a| a.index && self.seen[&a.value] > 1) {
-                *count.entry((e.kind.clone(), a.key.clone(), a.value.clone())).or_default() += 1;
+        for e in self
+            .sample
+            .iter()
+            .flat_map(|b| &b.txs)
+            .flat_map(|t| &t.events)
+        {
+            for a in e
+                .attributes
+                .iter()
+                .filter(|a| a.index && self.seen[&a.value] > 1)
+            {
+                *count
+                    .entry((e.kind.clone(), a.key.clone(), a.value.clone()))
+                    .or_default() += 1;
             }
         }
-        count.into_iter().max_by_key(|(k, n)| (*n, k.clone())).unwrap().0
+        count
+            .into_iter()
+            .max_by_key(|(k, n)| (*n, k.clone()))
+            .unwrap()
+            .0
     }
 }
 
@@ -124,10 +150,19 @@ fn disk(path: &Path) -> Res<u64> {
 fn report(name: &str, mut times: Vec<Duration>) {
     times.sort();
     let at = |p: usize| times[(times.len() - 1) * p / 1000].as_secs_f64() * 1e6;
-    println!("{name}: p50 {:.0} us, p99 {:.0} us, max {:.0} us", at(500), at(990), at(1000));
+    println!(
+        "{name}: p50 {:.0} us, p99 {:.0} us, max {:.0} us",
+        at(500),
+        at(990),
+        at(1000)
+    );
 }
 
-fn timed(name: &str, count: usize, mut f: impl FnMut(usize) -> Res<()>) -> Res<()> {
+fn timed(
+    name: &str,
+    count: usize,
+    mut f: impl FnMut(usize) -> Res<()>,
+) -> Res<()> {
     let mut times = Vec::with_capacity(count);
     for i in 0..count {
         let start = Instant::now();
@@ -164,42 +199,76 @@ fn reads(store: &Store<Fjall>, gen: &Generator, top: u64) -> Res<()> {
     })?;
     timed("  selective search, all matches", QUERIES, |i| {
         let (height, tx) = &targets[i];
-        let mut attributes = tx.events.iter().flat_map(|e| e.attributes.iter().map(move |a| (e, a)));
-        let new = |a: &Attribute| a.index && !a.key.is_empty() && !gen.seen.contains_key(&a.value);
-        let Some((e, a)) = attributes.find(|(_, a)| new(a)) else { return Ok(()) };
+        let mut attributes = tx
+            .events
+            .iter()
+            .flat_map(|e| e.attributes.iter().map(move |a| (e, a)));
+        let new = |a: &Attribute| {
+            a.index && !a.key.is_empty() && !gen.seen.contains_key(&a.value)
+        };
+        let Some((e, a)) = attributes.find(|(_, a)| new(a)) else {
+            return Ok(());
+        };
         let mut found = store.positions(&e.kind, &a.key, &a.value, all, true)?;
         assert!(found.any(|p| p.is_ok_and(|p| p.height == *height)));
         Ok(())
     })?;
     let (kind, key, value) = gen.broadest();
-    timed("  broad search, one page from a random height", QUERIES, |i| {
-        let page = store.positions(&kind, &key, &value, (1, targets[i].0), true)?.take(PAGE);
-        for p in page {
-            p?;
-        }
-        Ok(())
-    })?;
-    for (name, scan) in [("exact total", false), ("value scan, first 10,000 blocks,", true)] {
+    timed(
+        "  broad search, one page from a random height",
+        QUERIES,
+        |i| {
+            let page = store
+                .positions(&kind, &key, &value, (1, targets[i].0), true)?
+                .take(PAGE);
+            for p in page {
+                p?;
+            }
+            Ok(())
+        },
+    )?;
+    for (name, scan) in [
+        ("exact total", false),
+        ("value scan, first 10,000 blocks,", true),
+    ] {
         let start = Instant::now();
         let count = if scan {
-            store.scan(EventsOf::Transactions, &kind, &key, (1, top.min(10_000)), false)?.count()
+            store
+                .scan(
+                    EventsOf::Transactions,
+                    &kind,
+                    &key,
+                    (1, top.min(10_000)),
+                    false,
+                )?
+                .count()
         } else {
             store.positions(&kind, &key, &value, all, false)?.count()
         };
         let rate = count as f64 / start.elapsed().as_secs_f64();
-        println!("  {name} of {kind}.{key}: {count} matches, {rate:.0} per second");
+        println!(
+            "  {name} of {kind}.{key}: {count} matches, {rate:.0} per second"
+        );
     }
     Ok(())
 }
 
-fn run(mut store: Store<Fjall>, gen: &Generator, blocks: u64, dir: &Path) -> Res<()> {
+fn run(
+    mut store: Store<Fjall>,
+    gen: &Generator,
+    blocks: u64,
+    dir: &Path,
+) -> Res<()> {
     let (mut events, mut attributes, mut txs) = (0, 0, 0);
     let mut spent = Duration::ZERO;
     let mut part = Duration::ZERO;
     for from in (1..=blocks).step_by(BACKFILL_BATCH as usize) {
-        let batch: Vec<_> =
-            (from..=blocks.min(from + BACKFILL_BATCH - 1)).map(|h| gen.block(h)).collect();
-        for e in batch.iter().flat_map(|b| b.txs.iter().flat_map(|t| &t.events).chain(&b.block_events)) {
+        let batch: Vec<_> = (from..=blocks.min(from + BACKFILL_BATCH - 1))
+            .map(|h| gen.block(h))
+            .collect();
+        for e in batch.iter().flat_map(|b| {
+            b.txs.iter().flat_map(|t| &t.events).chain(&b.block_events)
+        }) {
             events += 1;
             attributes += e.attributes.len();
         }
@@ -210,7 +279,8 @@ fn run(mut store: Store<Fjall>, gen: &Generator, blocks: u64, dir: &Path) -> Res
         part += start.elapsed();
         let done = from + batch.len() as u64 - 1;
         if done % (blocks / 5).next_multiple_of(BACKFILL_BATCH) == 0 {
-            let rate = (blocks / 5).next_multiple_of(BACKFILL_BATCH) as f64 / part.as_secs_f64();
+            let rate = (blocks / 5).next_multiple_of(BACKFILL_BATCH) as f64
+                / part.as_secs_f64();
             println!("  at {done} blocks: {rate:.0} blocks/s");
             part = Duration::ZERO;
         }
@@ -222,16 +292,24 @@ fn run(mut store: Store<Fjall>, gen: &Generator, blocks: u64, dir: &Path) -> Res
     );
     let size = |name: &str| -> Res<()> {
         let bytes = disk(dir)?;
-        println!("disk {name}: {} MiB, {:.0} bytes/event", bytes >> 20, bytes as f64 / events as f64);
+        println!(
+            "disk {name}: {} MiB, {:.0} bytes/event",
+            bytes >> 20,
+            bytes as f64 / events as f64
+        );
         Ok(())
     };
     size("after backfill")?;
     println!("reads after backfill:");
     reads(&store, gen, blocks)?;
 
-    let live: Vec<_> = (blocks + 1..=blocks + LIVE_BLOCKS).map(|h| gen.block(h)).collect();
+    let live: Vec<_> = (blocks + 1..=blocks + LIVE_BLOCKS)
+        .map(|h| gen.block(h))
+        .collect();
     println!("live:");
-    timed("  append one block, on disk", live.len(), |i| Ok(store.append(&live[i..=i])?))?;
+    timed("  append one block, on disk", live.len(), |i| {
+        Ok(store.append(&live[i..=i])?)
+    })?;
 
     let mut times = Vec::new();
     loop {
@@ -251,14 +329,24 @@ fn run(mut store: Store<Fjall>, gen: &Generator, blocks: u64, dir: &Path) -> Res
     size("after compaction")?;
     for table in Table::ALL {
         let bytes = store.engine().table_bytes(table)? as f64;
-        print!(" {} {:.0}", table.name(), bytes / (blocks + LIVE_BLOCKS) as f64);
+        print!(
+            " {} {:.0}",
+            table.name(),
+            bytes / (blocks + LIVE_BLOCKS) as f64
+        );
     }
     println!(" bytes/block");
     println!("reads after compaction:");
     reads(&store, gen, blocks)?;
 
     let status = std::fs::read_to_string("/proc/self/status")?;
-    println!("{}", status.lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default());
+    println!(
+        "{}",
+        status
+            .lines()
+            .find(|l| l.starts_with("VmHWM"))
+            .unwrap_or_default()
+    );
     Ok(())
 }
 
@@ -272,5 +360,10 @@ fn main() -> Res<()> {
     std::fs::create_dir(dir)?;
     let blocks = blocks.parse()?;
     println!("cache: {} MiB", CACHE >> 20);
-    run(Store::open_fjall(dir.join("index"), CACHE)?, &gen, blocks, dir)
+    run(
+        Store::open_fjall(dir.join("index"), CACHE)?,
+        &gen,
+        blocks,
+        dir,
+    )
 }
