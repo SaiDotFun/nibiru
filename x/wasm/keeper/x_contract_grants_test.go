@@ -75,7 +75,7 @@ func newXFixtureOn(t *testing.T, base bool) *xFixture {
 			if base {
 				return baseMessenger{old}
 			}
-			f.host = NewXHost(old, nil, nil, nil, nil)
+			f.host = NewXHost(old, nil, nil, nil, nil, nil)
 			return f.host
 		}),
 	)
@@ -517,4 +517,37 @@ func TestXQueryRoleAddress(t *testing.T) {
 	// Other custom queries from a role without a querier are still denied.
 	_, err := router.HandleQuery(f.ctx, f.system, wvm.QueryRequest{Custom: json.RawMessage(`{"ping":{}}`)})
 	require.ErrorAs(t, err, new(wvm.UnsupportedRequest))
+}
+
+func TestXRoleHandler(t *testing.T) {
+	f := newXFixture(t)
+	var got []string
+	f.host.handlers = map[string]XRoleHandler{xTestRole: func(ctx sdk.Context, raw json.RawMessage) ([]byte, error) {
+		nested, _ := ctx.Value(xNestedKey{}).(bool)
+		require.True(t, nested, "contracts the handler calls are not direct calls")
+		got = append(got, string(raw))
+		if string(raw) == `{"staking":"fail"}` {
+			f.keepers.Faucet.Fund(ctx, f.user, sdk.NewInt64Coin("unibi", 1))
+			return nil, types.ErrInvalid
+		}
+		return []byte("done"), nil
+	}}
+	effect := wvm.SubMsg{ID: 1, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"staking":[]}`)}, ReplyOn: wvm.ReplySuccess}
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, effect))
+	require.Equal(t, []string{`{"staking":[]}`}, got)
+	require.Len(t, f.got, 1)
+	require.Equal(t, []byte("done"), f.got[0].Result.Ok.Data)
+
+	// Grant operations still go to the grant checks, not the handler.
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, custom(t, mintOp("tf/a", 1, f.user))), sdkerrors.ErrUnauthorized)
+	require.Len(t, got, 1)
+
+	// Other contracts never reach the handler.
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.plain, effect), types.ErrUnknownMsg)
+	require.Len(t, got, 1)
+
+	// A handler error rolls back what the handler wrote.
+	fail := wvm.SubMsg{Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"staking":"fail"}`)}, ReplyOn: wvm.ReplyNever}
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, fail), types.ErrInvalid)
+	require.EqualValues(t, 1000, f.balance(f.user, "unibi"))
 }

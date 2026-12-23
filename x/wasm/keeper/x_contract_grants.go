@@ -165,20 +165,32 @@ func (k *Keeper) ExecuteXWithSigner(ctx sdk.Context, role string, caller sdk.Acc
 	return NewDefaultPermissionKeeper(k).Execute(ctx, addr, caller, msg, funds)
 }
 
+// XRoleHandler applies a role's own custom messages, such as x/staking's
+// ordered effects, and returns the message's data.
+type XRoleHandler func(ctx sdk.Context, raw json.RawMessage) ([]byte, error)
+
 // XHost routes custom messages: a lifecycle callback's own handler first,
-// then the emitting contract's role grant. Everything else is denied.
+// then the emitting contract's role grant, then its role's handler for any
+// message that is not a grant operation. Everything else is denied.
 type XHost struct {
 	next     Messenger
 	keeper   *Keeper
 	bank     XBankKeeper
 	accounts XAccountKeeper
 	decodeTx sdk.TxDecoder
+	handlers map[string]XRoleHandler
 }
 
 // NewXHost wraps next, which handles every non-custom message. A nil keeper
 // leaves only lifecycle callbacks.
-func NewXHost(next Messenger, k *Keeper, bank XBankKeeper, accounts XAccountKeeper, decodeTx sdk.TxDecoder) *XHost {
-	return &XHost{next, k, bank, accounts, decodeTx}
+func NewXHost(next Messenger, k *Keeper, bank XBankKeeper, accounts XAccountKeeper, decodeTx sdk.TxDecoder, handlers map[string]XRoleHandler) *XHost {
+	return &XHost{next, k, bank, accounts, decodeTx, handlers}
+}
+
+// xOperations are the grant operations; XMsg has one field for each.
+var xOperations = map[string]bool{
+	"mint": true, "burn": true, "send_from_module": true, "send_from_caller": true,
+	"as_module": true, "set_denom_metadata": true,
 }
 
 // DispatchMsg marks every message a contract sends so that contracts it
@@ -197,6 +209,17 @@ func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, 
 	}
 	if role == "" {
 		return nil, nil, DispatchXMessage(ctx, actor, msg.Custom)
+	}
+	if handler, ok := h.handlers[role]; ok && !isXOperation(msg.Custom) {
+		events := sdk.NewEventManager()
+		data, err := handler(ctx.WithEventManager(events).WithValue(xNestedKey{}, true), msg.Custom)
+		if err != nil {
+			return nil, nil, err
+		}
+		if data == nil {
+			return events.Events(), nil, nil
+		}
+		return events.Events(), [][]byte{data}, nil
 	}
 	grant := h.keeper.XGrantOf(ctx, role)
 	dec := json.NewDecoder(bytes.NewReader(msg.Custom))
@@ -223,6 +246,17 @@ func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, 
 		return nil, nil, err
 	}
 	return events.Events(), nil, nil
+}
+
+func isXOperation(raw json.RawMessage) bool {
+	var probe map[string]json.RawMessage
+	if json.Unmarshal(raw, &probe) != nil || len(probe) != 1 {
+		return false
+	}
+	for name := range probe {
+		return xOperations[name]
+	}
+	return false
 }
 
 func unauthorized(format string, args ...any) error {
