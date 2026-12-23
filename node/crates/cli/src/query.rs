@@ -47,6 +47,7 @@ pub enum QueryCommand {
     },
     /// Get the full tendermint validator set at given height
     TendermintValidatorSet {
+        #[arg(id = "at_height", value_name = "HEIGHT")]
         height: Option<i64>,
         /// Query a specific page of paginated results
         #[arg(long, default_value_t = 1)]

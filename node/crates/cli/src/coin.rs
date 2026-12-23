@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn a_fee_is_rounded_up() {
         let price = &parse_dec_coins("0.025unibi").unwrap()[0];
-        assert_eq!(price.times(200_000).unwrap(), Coin::new("unibi", 5000));
-        assert_eq!(price.times(200_001).unwrap(), Coin::new("unibi", 5001));
+        assert_eq!(price.times(200_000).unwrap(), Coin::new("unibi", U256::from(5000)));
+        assert_eq!(price.times(200_001).unwrap(), Coin::new("unibi", U256::from(5001)));
     }
 }

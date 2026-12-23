@@ -19,6 +19,7 @@ use crate::tx::{TxContext, TxFlags};
 pub enum BankTx {
     /// Send funds from one account to another
     Send {
+        #[arg(id = "sender", value_name = "FROM")]
         from: String,
         to: String,
         amount: String,
@@ -27,6 +28,7 @@ pub enum BankTx {
     },
     /// Send funds from one account to two or more accounts
     MultiSend {
+        #[arg(id = "sender", value_name = "FROM")]
         from: String,
         /// The receivers, then the amount
         #[arg(required = true, num_args = 3..)]

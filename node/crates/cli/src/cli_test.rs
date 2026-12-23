@@ -1,9 +1,10 @@
 use std::fs;
 use std::path::Path;
 
+use clap::CommandFactory;
 use serde_json::Value;
 
-use super::run;
+use super::{accept_go_flags, run, Cli};
 use crate::io::Io;
 
 pub fn nibiru(args: &[String], stdin: &str) -> (u8, String, String) {
@@ -27,8 +28,13 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+#[test]
+fn commands_are_well_formed() {
+    accept_go_flags(Cli::command()).debug_assert();
+}
+
 /// Go's libraries word these in their own way.
-const OTHER_WORDS: &[&str] = &[];
+const OTHER_WORDS: &[&str] = &["decoding bech32 failed", "invalid argument"];
 
 /// Runs the commands that `testdata/record.py` ran with the Go client, on the
 /// keyrings that Go made.
