@@ -3,8 +3,8 @@
 // Every database is copied into a staging directory beside it and compared
 // with its source record by record. Only when all copies are verified are the
 // directories exchanged, and only then is the configuration updated. The
-// originals stay on disk until a node has run on the converted databases and
-// is started again. A conversion killed at any point continues on the next
+// originals stay on disk until a node has run on the converted databases, shut
+// down cleanly and started again. A conversion killed at any point continues on the next
 // start. Nothing outside the database directories, dbconvert.json and the two
 // backend settings is written, so validator keys and signing state are safe.
 package dbconvert
@@ -120,7 +120,7 @@ func Run(o Options) error {
 	if err != nil {
 		return err
 	}
-	if st.Started {
+	if st.CleanStop {
 		if err := removeOriginals(o, st, dbs); err != nil {
 			return err
 		}
@@ -215,7 +215,7 @@ func removeOriginals(o Options, st *state, dbs []database) error {
 	}
 	// Keep entries this run does not cover, such as consensus databases when
 	// the application runs alone.
-	st.Started = false
+	st.CleanStop = false
 	for _, db := range dbs {
 		delete(st.Databases, db.name)
 	}
@@ -467,14 +467,16 @@ func checkDisk(needs map[uint64]*diskNeed) error {
 	return nil
 }
 
-// MarkStarted records that a node is running on the converted databases. The
-// next start then removes the originals.
-func MarkStarted(home string) error {
+// MarkCleanStop records that a node committed a block on the converted
+// databases and shut down in order. The next start then removes the originals. Call it after the
+// databases are closed. A node that crashes never gets here, so its originals
+// survive any number of restarts.
+func MarkCleanStop(home string) error {
 	st, found, err := loadState(home)
-	if err != nil || !found || st.Started {
+	if err != nil || !found || st.CleanStop {
 		return err
 	}
-	st.Started = true
+	st.CleanStop = true
 	return st.save()
 }
 

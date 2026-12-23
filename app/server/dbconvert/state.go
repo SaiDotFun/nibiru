@@ -15,9 +15,9 @@ import (
 // state is the conversion journal in data/dbconvert.json. Directory contents
 // decide which renames are done; the journal says which copies can be trusted.
 type state struct {
-	// Started is set once a node has run on the converted databases, which
-	// lets the next start remove the originals.
-	Started   bool              `json:"started"`
+	// CleanStop is set when a node that ran on the converted databases has
+	// shut down in order. It lets the next start remove the originals.
+	CleanStop bool              `json:"clean_stop"`
 	Databases map[string]*entry `json:"databases"`
 
 	path string
