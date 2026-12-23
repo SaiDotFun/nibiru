@@ -86,9 +86,10 @@ fn signatures_text(tx: &DecodedTx) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// Compares text, or the short hash the file holds instead.
+/// Compares text or hex, or the short hash the file holds instead.
 fn compare(wrong: &mut Vec<String>, name: &str, what: &str, got: &[u8], want: &str) {
-    if got != want.as_bytes() && hex::encode(&keccak(got)[..8]) != want {
+    let hashed = hex::encode(&keccak(got)[..8]);
+    if got != want.as_bytes() && hashed != want && hex::encode(got) != want {
         let got = String::from_utf8_lossy(got);
         wrong.push(format!("{name}: {what}\n   got {got}\n  want {want}"));
     }

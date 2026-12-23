@@ -12,7 +12,7 @@ use crate::json;
 use crate::message::{duration, timestamp, Message, Val, ANY};
 use crate::number::{parse_dec, parse_int};
 use crate::schema::{schema, Custom, Field, Kind};
-use crate::types::{Coin, DecodedTx, Int, SignerData, Tip};
+use crate::types::{Coin, DecodedTx, Fee, Int, SignerData, Tip};
 use crate::wire::Res;
 
 pub(crate) fn sign_bytes(tx: &DecodedTx, signer: &SignerData) -> Result<Vec<u8>> {
@@ -27,9 +27,12 @@ pub(crate) fn sign_bytes(tx: &DecodedTx, signer: &SignerData) -> Result<Vec<u8>>
     }
     let tip = tx.tip.as_ref();
     // By convention the tipper signs over an empty fee.
-    let fee = tx.fee.as_ref().ok_or_else(|| panicked("missing fee"))?;
-    let empty = crate::types::Fee::default();
-    let fee = if tip.is_some_and(|t| t.tipper == signer.address) { &empty } else { fee };
+    let empty = Fee::default();
+    let fee = if tip.is_some_and(|t| t.tipper == signer.address) {
+        &empty
+    } else {
+        tx.fee.as_ref().ok_or_else(|| panicked("missing fee"))?
+    };
 
     // Keys are written in sorted order.
     let mut out = format!(r#"{{"account_number":"{}","chain_id":"#, signer.account_number).into();
@@ -76,8 +79,11 @@ fn put_coins(out: &mut Vec<u8>, coins: &[Coin]) {
         if i > 0 {
             out.push(b',');
         }
-        out.extend(format!(r#"{{"amount":"{}","denom":"#, c.amount.unwrap_or_default()).bytes());
-        json::put_str(out, &c.denom);
+        out.extend(format!(r#"{{"amount":"{}""#, c.amount.unwrap_or_default()).bytes());
+        if !c.denom.is_empty() {
+            out.extend(b",\"denom\":");
+            json::put_str(out, &c.denom);
+        }
         out.push(b'}');
     }
     out.push(b']');
@@ -138,7 +144,11 @@ impl Encoder {
                     if i > 0 {
                         out.push(b',');
                     }
-                    self.registered(out, &key.packed(0)?)?;
+                    let key = key.packed(0)?;
+                    if !self.names.is_some_and(|names| names.contains_key(&key.ty.name)) {
+                        return Err(format!("{} has no amino name", key.ty.name));
+                    }
+                    self.registered(out, &key)?;
                 }
                 out.extend(b"]}");
                 return Ok(());
@@ -149,6 +159,18 @@ impl Encoder {
         let mut first = true;
         for f in m.ty.fields.iter().filter(|f| f.name != "-") {
             let v = m.fields.get(&f.num);
+            if f.oneof != 0 {
+                // Write each oneof once, where its first member is.
+                let mut group = m.ty.fields.iter().filter(|o| o.oneof == f.oneof);
+                if group.clone().next().is_some_and(|o| o.num == f.num) {
+                    if !std::mem::take(&mut first) {
+                        out.push(b',');
+                    }
+                    let set = group.find(|o| m.fields.contains_key(&o.num));
+                    self.oneof(out, m, &f.group, set)?;
+                }
+                continue;
+            }
             if v.is_none() && f.message == ANY && !f.repeated && !f.packed {
                 return Err(format!("{} is not set", f.name));
             }
@@ -166,10 +188,31 @@ impl Encoder {
         Ok(())
     }
 
-    fn field(&self, out: &mut Vec<u8>, f: &Field, v: Option<&Val>) -> Res<()> {
-        if f.oneof != 0 {
-            return Err(format!("amino cannot write oneof field {}", f.name));
+    /// Writes a oneof as an interface that holds a struct with one field.
+    fn oneof(&self, out: &mut Vec<u8>, m: &Message, group: &str, set: Option<&Field>) -> Res<()> {
+        json::put_str(out, group);
+        out.push(b':');
+        let Some(f) = set else {
+            out.extend(b"null");
+            return Ok(());
+        };
+        let key = format!("{}#{}", m.ty.name, f.num);
+        let name = self.names.and_then(|names| names.get(&key));
+        let name = name.ok_or_else(|| format!("{key} has no amino name"))?;
+        out.extend(b"{\"type\":");
+        json::put_str(out, name);
+        out.extend(b",\"value\":{");
+        let v = m.fields.get(&f.num);
+        if !(f.omit_empty && is_empty(f, v)) {
+            json::put_str(out, &f.name);
+            out.push(b':');
+            self.field(out, f, v)?;
         }
+        out.extend(b"}}");
+        Ok(())
+    }
+
+    fn field(&self, out: &mut Vec<u8>, f: &Field, v: Option<&Val>) -> Res<()> {
         if !f.repeated {
             return self.value(out, f, v);
         }

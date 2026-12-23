@@ -348,3 +348,26 @@ pub(crate) fn duration(b: &[u8]) -> Res<i64> {
         _ => Err("duration out of range".into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nesting_stops_at_the_limit() {
+        let ty = schema().message("cosmos.tx.v1beta1.ModeInfo");
+        // Each round is a ModeInfo.Multi inside a ModeInfo, two levels.
+        let nested = |rounds| {
+            (0..rounds).fold(vec![], |inner: Vec<u8>, _| {
+                let (mut multi, mut mode) = (vec![], vec![]);
+                put_bytes(&mut multi, 2, &inner);
+                put_bytes(&mut mode, 2, &multi);
+                mode
+            })
+        };
+        assert_eq!(check(ty, &nested(MAX_DEPTH / 2), false, 0), Ok(false));
+        assert!(Message::decode(ty, &nested(MAX_DEPTH / 2), 0).is_ok());
+        assert!(check(ty, &nested(MAX_DEPTH / 2 + 1), false, 0).is_err());
+        assert!(Message::decode(ty, &nested(MAX_DEPTH / 2 + 1), 0).is_err());
+    }
+}

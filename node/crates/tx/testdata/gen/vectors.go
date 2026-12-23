@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"encoding/hex"
 	"fmt"
 	"math/big"
@@ -178,6 +179,9 @@ func sigText(d signing.SignatureData) string {
 	case *signing.MultiSignatureData:
 		parts := []string{}
 		for _, s := range d.Signatures {
+			if s == nil { // a signature without a mode
+				s = &signing.SingleSignatureData{}
+			}
 			parts = append(parts, sigText(s))
 		}
 		bits, elems := uint32(0), []byte{}
@@ -254,9 +258,8 @@ func (g *gen) fill(v reflect.Value, top string, path []int32, depth int) {
 		*ptr = g.any(top, path, depth)
 		return
 	case *secp256r1.PubKey:
-		key, err := secp256r1.GenPrivKey()
-		must(err)
-		*ptr = *key.PubKey().(*secp256r1.PubKey)
+		x, y := elliptic.P256().ScalarBaseMult([]byte{1, byte(g.rng.Intn(256))})
+		must(ptr.Unmarshal(sized(1, elliptic.MarshalCompressed(elliptic.P256(), x, y))))
 		return
 	}
 	switch v.Kind() {
@@ -352,10 +355,21 @@ func (g *gen) message(name string, depth int) *codectypes.Any {
 	for {
 		msg := newMessage(name)
 		g.fill(reflect.ValueOf(msg).Elem(), name, nil, depth)
-		if bz, err := proto.Marshal(msg); err == nil {
+		if bz, ok := tryMarshal(msg); ok {
 			return &codectypes.Any{TypeUrl: "/" + name, Value: bz}
 		}
 	}
+}
+
+// tryMarshal reports values Go cannot encode, such as a list with a nil Any.
+func tryMarshal(msg proto.Message) (bz []byte, ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	bz, err := proto.Marshal(msg)
+	return bz, err == nil
 }
 
 func marshal(m proto.Message) []byte {
@@ -380,6 +394,9 @@ func (g *gen) tx(msgs ...*codectypes.Any) []byte {
 	auth := &txtypes.AuthInfo{}
 	if g.rng.Intn(3) == 0 {
 		g.fill(reflect.ValueOf(auth).Elem(), "cosmos.tx.v1beta1.AuthInfo", nil, 0)
+		if _, ok := tryMarshal(auth); !ok {
+			auth = &txtypes.AuthInfo{}
+		}
 	}
 	if g.rng.Intn(4) > 0 {
 		auth.Fee = &txtypes.Fee{Amount: g.coins(), GasLimit: pick[uint64](g, 0, 200_000, 1<<63)}
@@ -694,7 +711,8 @@ func (g *gen) vectors(perMessage, mutations int) (out []Vector) {
 			bz := g.tx(g.message(name, 0))
 			v := g.run(fmt.Sprintf("%s %d", name, i), bz)
 			// Past perMessage, look only for one that amino JSON can sign.
-			amino := !strings.Contains(v.Amino, "/") && v.Amino != ""
+			amino := v.Amino != "" && !strings.HasPrefix(v.Amino, "sdk/") &&
+				!strings.HasPrefix(v.Amino, "undefined/")
 			if i < perMessage || amino {
 				corpus = append(corpus, bz)
 				out = append(out, v)

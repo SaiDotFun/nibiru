@@ -183,13 +183,13 @@ fn signature_data(mode: &ModeInfo, signature: &[u8]) -> Result<SignatureData> {
             if modes.len() > parts.len() {
                 return Err(panicked("fewer signatures than sign modes"));
             }
+            let pairs = modes.iter().zip(&parts);
+            let mut signatures =
+                pairs.map(|(m, s)| signature_data(m, s)).collect::<Result<Vec<_>>>()?;
             // Go leaves a signature without a mode empty, and it never verifies.
-            let missing = std::iter::repeat(&ModeInfo::Single(SignMode::Other(0)));
-            let pairs = parts.iter().zip(modes.iter().chain(missing));
-            Ok(SignatureData::Multi {
-                bit_array: bit_array.clone(),
-                signatures: pairs.map(|(s, m)| signature_data(m, s)).collect::<Result<_>>()?,
-            })
+            let empty = SignatureData::Single { mode: SignMode::Other(0), signature: vec![] };
+            signatures.resize(parts.len(), empty);
+            Ok(SignatureData::Multi { bit_array: bit_array.clone(), signatures })
         }
         ModeInfo::Unset => Err(panicked("unexpected ModeInfo data type")),
     }
@@ -338,15 +338,19 @@ impl DecodedTx {
         put_nonempty(&mut doc, 3, signer.chain_id.as_bytes());
         put_uint(&mut doc, 4, signer.account_number);
         put_uint(&mut doc, 5, signer.sequence);
-        if let Some(tip) = &self.tip {
+        // Go encodes the decoded tip again. Take it from the wire, because
+        // `self.tip` has text with invalid bytes replaced.
+        let auth = strict("cosmos.tx.v1beta1.AuthInfo", &self.auth_info_bytes);
+        if let Some(tip) = auth.map_err(tx_decode)?.msg(3) {
             let mut out = vec![];
-            for c in &tip.amount {
+            for c in tip.msgs(1) {
                 let mut coin = vec![];
-                put_nonempty(&mut coin, 1, c.denom.as_bytes());
-                put_bytes(&mut coin, 2, c.amount.unwrap_or_default().to_string().as_bytes());
+                put_nonempty(&mut coin, 1, c.bytes(1));
+                let amount = number::parse_int(c.bytes(2)).unwrap_or_default();
+                put_bytes(&mut coin, 2, amount.to_string().as_bytes());
                 put_bytes(&mut out, 1, &coin);
             }
-            put_nonempty(&mut out, 2, tip.tipper.as_bytes());
+            put_nonempty(&mut out, 2, tip.bytes(2));
             put_bytes(&mut doc, 6, &out);
         }
         Ok(doc)

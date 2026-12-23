@@ -18,7 +18,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/legacy"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -49,6 +48,7 @@ type Field struct {
 	Repeated bool   `json:"r,omitempty"`
 	Pointer  bool   `json:"p,omitempty"` // Go keeps nil apart from zero
 	Oneof    int32  `json:"x,omitempty"` // 1-based group; a new member replaces the old
+	Group    string `json:"g,omitempty"` // Go name of the oneof
 	Custom   string `json:"c,omitempty"` // Go type with its own encoding
 	Name     string `json:"j"`           // JSON name
 	Omit     bool   `json:"o,omitempty"` // omitempty
@@ -80,6 +80,9 @@ type Schema struct {
 	Interfaces map[string][]string          `json:"interfaces"`
 	Codecs     map[string]map[string]string `json:"codecs"`
 	Messages   map[string]*Message          `json:"messages"`
+
+	// wrappers names the Go structs that hold oneof members, as "message#field".
+	wrappers map[reflect.Type]string
 }
 
 // aminoCodecs maps a proto package prefix to the codec its messages sign with.
@@ -115,7 +118,7 @@ func codecOf(name string) string {
 }
 
 // aminoNames reads the registered names, which go-amino keeps private.
-func aminoNames(cdc *codec.LegacyAmino) map[string]string {
+func (s *Schema) aminoNames(cdc *codec.LegacyAmino) map[string]string {
 	infos := reflect.ValueOf(cdc.Amino).Elem().FieldByName("concreteInfos")
 	infos = reflect.NewAt(infos.Type(), unsafe.Pointer(infos.UnsafeAddr())).Elem()
 	names := map[string]string{}
@@ -124,6 +127,8 @@ func aminoNames(cdc *codec.LegacyAmino) map[string]string {
 		typ := info.FieldByName("Type").Interface().(reflect.Type)
 		if msg, ok := reflect.New(typ).Interface().(proto.Message); ok {
 			names[proto.MessageName(msg)] = info.FieldByName("Name").String()
+		} else if wrapper, ok := s.wrappers[typ]; ok {
+			names[wrapper] = info.FieldByName("Name").String()
 		}
 	}
 	return names
@@ -203,6 +208,26 @@ func goFields(msg proto.Message) map[int32]reflect.StructField {
 	return out
 }
 
+// oneof records the wrapper of a oneof member and returns the name of the Go
+// field that holds it.
+func (s *Schema) oneof(msg proto.Message, name string, num int32) string {
+	for _, w := range msg.(interface{ XXX_OneofWrappers() []interface{} }).XXX_OneofWrappers() {
+		typ := reflect.TypeOf(w)
+		if n, _ := tagNumber(typ.Elem().Field(0).Tag.Get("protobuf")); n != num {
+			continue
+		}
+		s.wrappers[typ.Elem()] = fmt.Sprintf("%s#%d", name, num)
+		holder := reflect.TypeOf(msg).Elem()
+		for i := 0; i < holder.NumField(); i++ {
+			f := holder.Field(i)
+			if f.Type.Kind() == reflect.Interface && typ.Implements(f.Type) {
+				return f.Name
+			}
+		}
+	}
+	panic(fmt.Sprintf("%s: no oneof holds field %d", name, num))
+}
+
 func (s *Schema) add(name string) {
 	if s.Messages[name] != nil {
 		return
@@ -223,6 +248,7 @@ func (s *Schema) add(name string) {
 		}
 		if d.OneofIndex != nil {
 			f.Oneof = *d.OneofIndex + 1
+			f.Group = s.oneof(msg, name, f.Num)
 		}
 		if f.Kind == "message" {
 			f.Message = strings.TrimPrefix(d.GetTypeName(), ".")
@@ -379,6 +405,7 @@ func buildSchema(reg codectypes.InterfaceRegistry) *Schema {
 		Interfaces: map[string][]string{},
 		Codecs:     map[string]map[string]string{},
 		Messages:   map[string]*Message{},
+		wrappers:   map[reflect.Type]string{},
 	}
 	ifaceNames := map[reflect.Type]string{}
 	names := reflect.ValueOf(reg).Elem().FieldByName("interfaceNames")
@@ -418,8 +445,7 @@ func buildSchema(reg codectypes.InterfaceRegistry) *Schema {
 		}
 	}
 	for prefix, cdc := range aminoCodecs {
-		s.Codecs[prefix] = aminoNames(cdc)
+		s.Codecs[prefix] = s.aminoNames(cdc)
 	}
-	s.Codecs["legacy"] = aminoNames(legacy.Cdc)
 	return s
 }

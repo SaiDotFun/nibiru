@@ -63,6 +63,9 @@ pub(crate) struct Field {
     /// Fields with the same nonzero group replace each other.
     #[serde(rename = "x", default)]
     pub oneof: u32,
+    /// Go name of the oneof, which is also its amino JSON name.
+    #[serde(rename = "g", default)]
+    pub group: String,
     #[serde(rename = "c", default)]
     pub custom: Option<Custom>,
     #[serde(rename = "j")]
