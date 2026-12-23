@@ -72,6 +72,12 @@ func (k Keeper) XGrantOf(ctx sdk.Context, role string) XGrant {
 	return grant
 }
 
+// xRoleNoGas looks the role up without charging gas, so that contracts
+// without a role pay what they paid before grants and role routing existed.
+func (k Keeper) xRoleNoGas(ctx sdk.Context, addr sdk.AccAddress) string {
+	return k.xRole(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()), addr)
+}
+
 func denomAllowed(patterns []string, denom string) bool {
 	for _, p := range patterns {
 		if prefix, ok := strings.CutSuffix(p, "*"); ok && strings.HasPrefix(denom, prefix) || p == denom {
@@ -182,7 +188,7 @@ func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, 
 		role = h.keeper.xRoleNoGas(ctx, actor)
 	}
 	if role == "" {
-		return nil, nil, types.ErrUnknownMsg
+		return nil, nil, DispatchXMessage(ctx, actor, msg.Custom)
 	}
 	grant := h.keeper.XGrantOf(ctx, role)
 	dec := json.NewDecoder(bytes.NewReader(msg.Custom))
