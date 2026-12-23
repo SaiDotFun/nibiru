@@ -38,6 +38,13 @@ func (k Keeper) RegisterXContract(ctx sdk.Context, role string, addr sdk.AccAddr
 	return nil
 }
 
+// ImportXContractState writes one record into a contract's store while a
+// module activates its protocol contract. It refuses a key the contract
+// already holds.
+func (k Keeper) ImportXContractState(ctx sdk.Context, addr sdk.AccAddress, key, value []byte) error {
+	return k.importContractState(ctx, addr, []types.Model{{Key: key, Value: value}})
+}
+
 type callbackKey struct{}
 
 // XMessage applies a native operation granted to one lifecycle callback.
@@ -88,3 +95,6 @@ func (k *Keeper) ExecuteXCallback(ctx sdk.Context, role string, sender sdk.AccAd
 	}
 	return gas, err
 }
+
+// AccountKeeper returns the account keeper the Wasm keeper uses.
+func (k Keeper) AccountKeeper() types.AccountKeeper { return k.accountKeeper }

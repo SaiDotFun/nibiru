@@ -75,3 +75,27 @@ are rejected; use `MsgUpdateRoleMembers` to manage scoped privileges.
 
 Instantiation is reopened under normal Wasm permissions. Release this change
 with the runtime fix that permits removing the temporary instantiation guard.
+
+## x-sudo contract
+
+An upgrade can move this policy into the `wasm-contracts/x-sudo` contract with
+`Keeper.ActivateContract`. Until an instance holds the Wasm role `x/sudo`, the
+module reads and writes its own store, and gas use stays the same.
+
+Once the role is registered:
+
+- Reads come from the contract's raw Items `sudoers`, `zero_gas_actors` and
+  `wasm_block_hooks_contract`. They make no VM call, so the Wasm deployer guard
+  can check permissions while Wasm is running.
+- The protobuf messages and queries are unchanged. Each handler validates its
+  message, then executes the contract from the `x-sudo-adapter` module account
+  with the signer in the message body. The contract accepts writes only from
+  that account. A user or another contract that calls x-sudo directly is
+  refused, even with a forged signer.
+- Events are the module's own: contract events are not emitted.
+- The native store no longer holds the policy. Earlier heights still read it.
+
+The instance has no Wasm admin. Only a software upgrade can migrate its code,
+so the sudo root cannot change the code that defines its own powers.
+Activation uses `x/wasm/xcontract` and fails as a whole if the contract state
+differs from the native state.

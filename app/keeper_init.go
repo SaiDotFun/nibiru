@@ -58,6 +58,9 @@ func (app *NibiruApp) initUpgradeKeeper(appOpts servertypes.AppOptions) {
 		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
 	)
 	app.UpgradeKeeper.BindWasm(xUpgradeContractAdapter{Keeper: &app.WasmKeeper}, app.SudoKeeper, upgrade.ContractWasm)
+	// Every copy of the sudo keeper shares this binding, including the copies
+	// already handed to x/wasm, EVM, mint, fees and proposal lanes.
+	app.SudoKeeper.BindWasm(&app.WasmKeeper)
 }
 
 // xUpgradeContractAdapter connects the native upgrade keeper to the x-upgrade

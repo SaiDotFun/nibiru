@@ -55,6 +55,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `libwasmvm` 1.6.0 for the new callback. Contracts using the default
   `nibiru-std` features can run without that callback.
 
+### API Breaking
+
+- [#3126](https://github.com/SaiDotFun/nibiru/pull/3126) removes the
+  depinject runtime. gRPC no longer serves `cosmos.autocli.v1.Query` or
+  `cosmos.reflection.v1.ReflectionService`. gRPC server reflection and
+  `cosmos.base.reflection.v2alpha1` are unchanged.
+
 ## v2.25.0: ABCI 2.0, Reliable Event Search, and Live Sai Event Streams
 
 - Public release: December 11, 2026.
