@@ -3,3 +3,5 @@ self-hosted-runner:
     - blacksmith-2vcpu-ubuntu-2604
     - blacksmith-4vcpu-ubuntu-2604
     - blacksmith-8vcpu-ubuntu-2604
+    - blacksmith-4vcpu-ubuntu-2604-arm
+    - blacksmith-6vcpu-macos-latest
