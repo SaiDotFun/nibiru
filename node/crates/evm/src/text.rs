@@ -71,9 +71,7 @@ fn quote_char(c: char, out: &mut String) {
         '\t' => out.push_str("\\t"),
         c if is_printable(c) => out.push(c),
         '\0'..='\u{7f}' => out.push_str(&format!("\\x{:02x}", c as u32)),
-        '\u{80}'..='\u{ffff}' => {
-            out.push_str(&format!("\\u{:04x}", c as u32))
-        }
+        '\u{80}'..='\u{ffff}' => out.push_str(&format!("\\u{:04x}", c as u32)),
         c => out.push_str(&format!("\\U{:08x}", c as u32)),
     }
 }
@@ -105,7 +103,12 @@ mod tests {
 
     #[test]
     fn quotes_like_go() {
-        let text = from_bytes(b"a\"'\\\x00\x07\x7f\xff\xc3\xa9\xe2\x80\x8b\n\xf4\x8f\xbf\xbf");
-        assert_eq!(quote(&text), "\"a\\\"'\\\\\\x00\\a\\x7f\\xffé\\u200b\\n\\U0010ffff\"");
+        let text = from_bytes(
+            b"a\"'\\\x00\x07\x7f\xff\xc3\xa9\xe2\x80\x8b\n\xf4\x8f\xbf\xbf",
+        );
+        assert_eq!(
+            quote(&text),
+            "\"a\\\"'\\\\\\x00\\a\\x7f\\xffé\\u200b\\n\\U0010ffff\""
+        );
     }
 }

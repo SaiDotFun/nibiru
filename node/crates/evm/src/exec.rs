@@ -33,9 +33,8 @@ use revm::interpreter::{
     InterpreterResult, SharedMemory,
 };
 use revm::primitives::{
-    keccak256,
-    constants::CALL_STACK_LIMIT, hardfork::SpecId, Address, Bytes, Log, B256,
-    KECCAK_EMPTY, U256,
+    constants::CALL_STACK_LIMIT, hardfork::SpecId, keccak256, Address, Bytes,
+    Log, B256, KECCAK_EMPTY, U256,
 };
 use std::collections::HashMap;
 

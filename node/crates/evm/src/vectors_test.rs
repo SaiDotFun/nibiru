@@ -258,8 +258,10 @@ pub(crate) fn vectors(file: &str) -> String {
 fn assert_replays(text: &str) {
     let failures = replay(text);
     let first: Vec<_> = failures.iter().take(5).map(String::as_str).collect();
-    let names: Vec<_> =
-        failures.iter().filter_map(|f| f.split(':').next()).collect();
+    let names: Vec<_> = failures
+        .iter()
+        .filter_map(|f| f.split(':').next())
+        .collect();
     assert!(
         failures.is_empty(),
         "{} differ: {}\n{}",
