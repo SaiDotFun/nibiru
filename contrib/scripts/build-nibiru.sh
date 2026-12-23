@@ -305,7 +305,6 @@ run_go_compile() {
   ldflags+=" -X github.com/NibiruChain/nibiru/v2/bft/version.NibiruBFTSemVer=${version#v}"
   # Logged as "commit_hash" when the consensus node starts.
   ldflags+=" -X github.com/NibiruChain/nibiru/v2/bft/version.TMGitCommitHash=${commit}"
-  ldflags+=" -X github.com/cosmos/cosmos-sdk/types.DBBackend=pebbledb"
   ldflags+=" -linkmode=external -w -s"
 
   if [[ "$static_pie" == true ]]; then
