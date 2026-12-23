@@ -564,12 +564,8 @@ pub async fn start(
     servers
 }
 
-/// The two differences that are allowed, both in errors.
-///
-/// Some builds of Go put spaces into the JSON, so that nobody relies on its form.
-///
-/// Go writes `codespace wasm code 22: TEXT: DETAIL` for a module's own error.
-/// The application's ABCI query has only `DETAIL: TEXT`.
+/// Some builds of Go put spaces into the JSON of an error, so that nobody relies
+/// on its form. That difference is allowed.
 fn expected(go: &Answer) -> Answer {
     let mut go = go.clone();
     if go.body.starts_with("{\"code\":") {
@@ -578,16 +574,6 @@ fn expected(go: &Answer) -> Answer {
             go.body = format!("{message},\"details\":[]}}");
         }
     }
-    let end = go.body.find("\",\"details\":[]}").unwrap_or(go.body.len());
-    let Some(start) = go.body.find("codespace ") else { return go };
-    let error = &go.body[start..end];
-    if error.starts_with("codespace sdk ") || !error.contains(" code ") {
-        return go;
-    }
-    let mut parts = error.splitn(3, ": ").skip(1);
-    let (text, detail) = (parts.next().unwrap(), parts.next().unwrap());
-    let ours = format!("{detail}: {text}");
-    go.body.replace_range(start..end, &ours);
     go
 }
 
