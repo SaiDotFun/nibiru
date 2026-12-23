@@ -101,7 +101,7 @@ def memory(pid, field):
 def measured(b, chunks, records):
     """Start b and measure its restore, from accepting the snapshot to the end."""
     before = disk(b.home)
-    b.start_flat()
+    start_b(b)
     wait_for(lambda: "Snapshot accepted, restoring" in b.output(), "accepted snapshot")
     start, idle = time.time(), memory(b.node.pid, "VmRSS")
     with open(f"/proc/{b.node.pid}/clear_refs", "w") as f:
@@ -162,10 +162,14 @@ def join(nodes, home, trusted):
         "trust_height": trusted,
         "trust_hash": f'"{block_id(a, trusted)}"',
         "discovery_time": '"5s"',
-        "temp_dir": f'"{home}/data"',  # so that chunks count as disk use
     })
     edit(f"{home}/config/app.toml", b.host, {})
     return b
+
+
+def start_b(b):
+    """Start b with its temporary files, the chunks it downloads, in its home."""
+    b.start_flat(env={"TMPDIR": f"{b.home}/data"})
 
 
 def staged(b):
@@ -183,7 +187,7 @@ def installing(b):
 
 def killed_in(b, halfway, total):
     """Start b and send SIGKILL once halfway. False if the restore was faster."""
-    b.start_flat()
+    start_b(b)
     end = time.time() + 300
     while not halfway():
         if b.node.poll() is not None or time.time() > end:
@@ -205,9 +209,9 @@ def interrupted(nodes, out, trusted, chunks):
         ("is between two chunks", lambda: 3 <= applied() < chunks() and not installing(b)),
         ("has staged a table and writes the next", lambda: len(staged(b)) > 1 and not installing(b)),
     ]
+    staging = ("stages the records", lambda: os.path.isdir(f"{b.home}/data/snapshots/restore"))
     phases = [
-        *(many if chunks() > 3 else []),
-        ("stages the records", lambda: os.path.isdir(f"{b.home}/data/snapshots/restore")),
+        *(many if chunks() > 3 else [staging]),
         ("does the final write", lambda: installing(b)),
         # State is installed by now, and the marker for an unfinished one is set.
         ("stores the Wasm codes", lambda: 0 < codes(b) < codes(a)),
