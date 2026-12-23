@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use nibiru_node_eth_rpc::{serve, EthApi, Limits, ServerLimits};
 use nibiru_node_rpc::GoNode;
+use tokio::signal::unix::{signal, SignalKind};
 
 const USAGE: &str = "\
 usage: nibiru-eth-rpc BFT_RPC_URL LISTEN_ADDRESS [NAMESPACES]
@@ -28,8 +29,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let api = EthApi::new(node, limits).await.map_err(|e| e.message)?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     println!("listening on {}", listener.local_addr()?);
+    let mut terminate = signal(SignalKind::terminate())?;
     let stop = async {
-        let _ = tokio::signal::ctrl_c().await;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
     };
     serve(listener, Arc::new(api), ServerLimits::default(), stop).await;
     Ok(())
