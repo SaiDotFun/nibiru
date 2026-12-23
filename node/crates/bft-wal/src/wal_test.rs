@@ -8,6 +8,8 @@ use crate::{Error, Message};
 
 /// The consensus log of a Go validator, from genesis on.
 const GO_LOG: &[u8] = include_bytes!("../../bft/testdata/chain/wal");
+/// From `testdata/claims/main.go`.
+const GO_CLAIMS: &[u8] = include_bytes!("../testdata/claims.wal");
 
 fn read_all(mut reader: Reader) -> (Vec<Entry>, Option<Error>) {
     let mut entries = Vec::new();
@@ -108,6 +110,16 @@ fn keeps_claims_of_peers() {
     }
     let logged = records(wal.after_end_height(0).unwrap().unwrap());
     assert_eq!(logged, claims);
+
+    let path = dir.path().join("go");
+    fs::write(&path, GO_CLAIMS).unwrap();
+    let (entries, error) = read_all(Reader::new(vec![path]));
+    assert!(error.is_none(), "{error:?}");
+    let again: Vec<u8> =
+        entries.iter().flat_map(|e| e.encode().unwrap()).collect();
+    assert!(again == GO_CLAIMS, "encodes to other bytes");
+    let from_go: Vec<_> = entries.into_iter().map(|e| e.record).collect();
+    assert_eq!(from_go, claims);
 }
 
 /// Cuts the log at every byte. Everything that was complete survives, and the
