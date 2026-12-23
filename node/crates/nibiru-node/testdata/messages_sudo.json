@@ -1,0 +1,2693 @@
+{
+ "height": 1,
+ "time": 1797984005000000000,
+ "state": {
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnMwOC13YXNt": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnN0b2tlbmZhY3Rvcnk=": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnN0cmFuc2Zlcg==": "IjMi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnN1cGdyYWRl": "IjMi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnN3YXNt": "IjQi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNhdXRo": "IjQi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNhdXRoeg==": "IjIi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNiYW5r": "IjQi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNjYXBhYmlsaXR5": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNjb25zZW5zdXM=": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNjcmlzaXM=": "IjIi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNkZXZnYXM=": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNkaXN0cmlidXRpb24=": "IjMi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNlcG9jaHM=": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNldm0=": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNldmlkZW5jZQ==": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNmZWVncmFudA==": "IjIi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNnZW51dGls": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNnZW5tc2c=": "IjAi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNnb3Y=": "IjQi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNpYmM=": "IjQi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNpbmZsYXRpb24=": "IjMi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNpbnRlcmNoYWluYWNjb3VudHM=": "IjIi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNvcmFjbGU=": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNwYXJhbXM=": "IjEi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNzbGFzaGluZw==": "IjMi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNzdGFraW5n": "IjQi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAA9tb2R1bGVfdmVyc2lvbnNzdWRv": "IjIi",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uY29uZmln": "eyJnb3ZfYXV0aG9yaXR5IjoibmliaTEwZDA3eTI2NWdtbXV2dDR6MHc5YXc4ODBqbnNyNzAwamQ4aHVscSIsImFjdGl2YXRpb25fZGVsYXlfYmxvY2tzIjoiMTAwMCJ9",
+  "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "MQ==",
+  "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9YWRhcHRlcg==": "Im5pYmkxdmc0cTVnbHpqZmV3Z2hmM256eTBueGNkeWhlNjAzNDU0ODQ2ZHQi",
+  "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9aW5mbGF0aW9uX2FjY291bnQ=": "Im5pYmkxZDRlMzVoazNnazRrNnQ1Z2gwMmRjbTkyM3o4Y2s4NnEzdm43enUi",
+  "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6ZmFsc2UsImhhc19pbmZsYXRpb25fc3RhcnRlZCI6ZmFsc2UsImVwb2Noc19wZXJfcGVyaW9kIjoiMzAiLCJwZXJpb2RzX3Blcl95ZWFyIjoiMTIiLCJtYXhfcGVyaW9kIjoiOTYifSwicGVyaW9kIjoiMCIsInNraXBwZWRfZXBvY2hzIjoiMCJ9",
+  "wasm/A9/GVvTDInLWL1A1EP0lSvsWP2jK4Ns2UgEcFTJwKz6dcGFyYW1z": "eyJibG9jayI6eyJtYXhfYnl0ZXMiOiIyMDAwMDAiLCJtYXhfZ2FzIjoiMTAwMDAwMDAwIn0sImV2aWRlbmNlIjp7Im1heF9hZ2VfbnVtX2Jsb2NrcyI6IjMwMjQwMCIsIm1heF9hZ2VfZHVyYXRpb25fbnMiOiIxODE0NDAwMDAwMDAwMDAwIiwibWF4X2J5dGVzIjoiMTAwMDAifSwidmFsaWRhdG9yIjp7InB1Yl9rZXlfdHlwZXMiOlsiZWQyNTUxOSJdfSwibWluX2Jsb2NrX2NvbW1pdF9kdXJhdGlvbl9tcyI6bnVsbH0=",
+  "wasm/AQAAAAAAAAAB": "CiBpPbslsJL/6+jXzGXfC6UbmLoyLjHOysKfu74oglNzERIrbmliaTFjYW12OXY2Y3pjZDluM2h6ZndnZ3Y3ZGpwMm5sdHRqeGtnbDljOSoCCAE=",
+  "wasm/AQAAAAAAAAAC": "CiDxrJNnh5qsY3VTcMT/d5uNaEWY86QwITBnZDds5cORLhIrbmliaTF5MGp4aHU5Z3g0aHFzeDU2YXBra2xsZmpwY3RmNGZmc2syNWF0ZCoCCAE=",
+  "wasm/AQAAAAAAAAAD": "CiAKcWm72iog7Hg1kiLMiFA9NZzQnzPEp5HobdbW8xCyxxIrbmliaTE0bTlqZWNyYTh3MnI0bmd3YTV3cTlraG5rMGpkc2hoc3phaHFyYSoCCAE=",
+  "wasm/AQAAAAAAAAAE": "CiDH1Q0p55bWvp/YE3yjU0XiwKeaA6yGwmbSwseLxt+k4RIrbmliaTF2ZzRxNWdsempmZXdnaGYzbnp5MG54Y2R5aGU2MDM0NTQ4NDZkdCoCCAE=",
+  "wasm/AjyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdD": "CAMSK25pYmkxNG05amVjcmE4dzJyNG5nd2E1d3E5a2huazBqZHNoaHN6YWhxcmEiBngtc3VkbyoCCAE=",
+  "wasm/AkpXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5u": "CAESK25pYmkxY2Ftdjl2NmN6Y2Q5bjNoemZ3Z2d2N2RqcDJubHR0anhrZ2w5YzkaP25pYmkxZmZ0NGY5cHMwdmYyZ3h0eWx5OXZkNXUwOW1ubGh3MzN3Y2syeWZ0dzd1MzVkZHhucmVocWh0c2d4MyIJeC11cGdyYWRlKgA=",
+  "wasm/Al2Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9": "CAQSK25pYmkxdmc0cTVnbHpqZmV3Z2hmM256eTBueGNkeWhlNjAzNDU0ODQ2ZHQiBngtbWludCoCCAE=",
+  "wasm/At/GVvTDInLWL1A1EP0lSvsWP2jK4Ns2UgEcFTJwKz6d": "CAISK25pYmkxeTBqeGh1OWd4NGhxc3g1NmFwa2tsbGZqcGN0ZjRmZnNrMjVhdGQaP25pYmkxbWxyOWRheHJ5ZmVkdnQ2c3g1ZzA2ZjIybHZ0cjc2eDJ1cmRudjVzcHJzMm55dXB0ODZ3c2xxOHAwdiILeC1jb25zZW5zdXMqAA==",
+  "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDYWRhcHRlcg==": "Im5pYmkxNG05amVjcmE4dzJyNG5nd2E1d3E5a2huazBqZHNoaHN6YWhxcmEi",
+  "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDc3Vkb2Vycw==": "eyJyb290IjoibmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldCIsInJvbGVzIjpbeyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19LHsicm9sZSI6InRmX29wZXIiLCJtZW1iZXJzIjpbIm5pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQiLCJuaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5Il19XX0=",
+  "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDd2FzbV9ibG9ja19ob29rc19jb250cmFjdA==": "IiI=",
+  "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDemVyb19nYXNfYWN0b3Jz": "eyJzZW5kZXJzIjpbXSwiY29udHJhY3RzIjpbXSwiYWx3YXlzX3plcm9fZ2FzX2NvbnRyYWN0cyI6W119",
+  "wasm/BGxhc3RDb2RlSWQ=": "AAAAAAAAAAU=",
+  "wasm/BTyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDAAAAAAAAAAE=": "CAEQAxoCCAEihQN7ImFkYXB0ZXIiOiJuaWJpMTRtOWplY3JhOHcycjRuZ3dhNXdxOWtobmswamRzaGhzemFocXJhIiwic3Vkb2VycyI6eyJyb290IjoibmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldCIsInJvbGVzIjpbeyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19LHsicm9sZSI6InRmX29wZXIiLCJtZW1iZXJzIjpbIm5pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQiLCJuaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5Il19XX0sIndhc21fYmxvY2tfaG9va3NfY29udHJhY3QiOiIiLCJ6ZXJvX2dhc19hY3RvcnMiOnt9fQ==",
+  "wasm/BUpXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5uAAAAAAAAAAE=": "CAEQARoAIqwIeyJnb3ZfYXV0aG9yaXR5IjoibmliaTEwZDA3eTI2NWdtbXV2dDR6MHc5YXc4ODBqbnNyNzAwamQ4aHVscSIsInN0YXRlIjp7InBsYW4iOm51bGwsImNvbXBsZXRlZCI6W10sIm1vZHVsZV92ZXJzaW9ucyI6W3sibmFtZSI6IjA4LXdhc20iLCJ2ZXJzaW9uIjoiMSJ9LHsibmFtZSI6ImF1dGgiLCJ2ZXJzaW9uIjoiNCJ9LHsibmFtZSI6ImF1dGh6IiwidmVyc2lvbiI6IjIifSx7Im5hbWUiOiJiYW5rIiwidmVyc2lvbiI6IjQifSx7Im5hbWUiOiJjYXBhYmlsaXR5IiwidmVyc2lvbiI6IjEifSx7Im5hbWUiOiJjb25zZW5zdXMiLCJ2ZXJzaW9uIjoiMSJ9LHsibmFtZSI6ImNyaXNpcyIsInZlcnNpb24iOiIyIn0seyJuYW1lIjoiZGV2Z2FzIiwidmVyc2lvbiI6IjEifSx7Im5hbWUiOiJkaXN0cmlidXRpb24iLCJ2ZXJzaW9uIjoiMyJ9LHsibmFtZSI6ImVwb2NocyIsInZlcnNpb24iOiIxIn0seyJuYW1lIjoiZXZpZGVuY2UiLCJ2ZXJzaW9uIjoiMSJ9LHsibmFtZSI6ImV2bSIsInZlcnNpb24iOiIxIn0seyJuYW1lIjoiZmVlZ3JhbnQiLCJ2ZXJzaW9uIjoiMiJ9LHsibmFtZSI6Imdlbm1zZyIsInZlcnNpb24iOiIwIn0seyJuYW1lIjoiZ2VudXRpbCIsInZlcnNpb24iOiIxIn0seyJuYW1lIjoiZ292IiwidmVyc2lvbiI6IjQifSx7Im5hbWUiOiJpYmMiLCJ2ZXJzaW9uIjoiNCJ9LHsibmFtZSI6ImluZmxhdGlvbiIsInZlcnNpb24iOiIzIn0seyJuYW1lIjoiaW50ZXJjaGFpbmFjY291bnRzIiwidmVyc2lvbiI6IjIifSx7Im5hbWUiOiJvcmFjbGUiLCJ2ZXJzaW9uIjoiMSJ9LHsibmFtZSI6InBhcmFtcyIsInZlcnNpb24iOiIxIn0seyJuYW1lIjoic2xhc2hpbmciLCJ2ZXJzaW9uIjoiMyJ9LHsibmFtZSI6InN0YWtpbmciLCJ2ZXJzaW9uIjoiNCJ9LHsibmFtZSI6InN1ZG8iLCJ2ZXJzaW9uIjoiMiJ9LHsibmFtZSI6InRva2VuZmFjdG9yeSIsInZlcnNpb24iOiIxIn0seyJuYW1lIjoidHJhbnNmZXIiLCJ2ZXJzaW9uIjoiMyJ9LHsibmFtZSI6InVwZ3JhZGUiLCJ2ZXJzaW9uIjoiMyJ9LHsibmFtZSI6Indhc20iLCJ2ZXJzaW9uIjoiNCJ9XSwicHJvdG9jb2xfdmVyc2lvbiI6bnVsbH19",
+  "wasm/BV2Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9AAAAAAAAAAE=": "CAEQBBoCCAEi+QR7ImFkYXB0ZXIiOiJuaWJpMXZnNHE1Z2x6amZld2doZjNuenkwbnhjZHloZTYwMzQ1NDg0NmR0IiwiaW5mbGF0aW9uX2FjY291bnQiOiJuaWJpMWQ0ZTM1aGszZ2s0azZ0NWdoMDJkY205MjN6OGNrODZxM3ZuN3p1Iiwic3RhdGUiOnsicGFyYW1zIjp7ImluZmxhdGlvbl9lbmFibGVkIjpmYWxzZSwicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJlcG9jaHNfcGVyX3BlcmlvZCI6IjMwIiwicGVyaW9kc19wZXJfeWVhciI6IjEyIiwibWF4X3BlcmlvZCI6Ijk2IiwiaGFzX2luZmxhdGlvbl9zdGFydGVkIjpmYWxzZX0sInBlcmlvZCI6IjAiLCJza2lwcGVkX2Vwb2NocyI6IjAifX0=",
+  "wasm/Bd/GVvTDInLWL1A1EP0lSvsWP2jK4Ns2UgEcFTJwKz6dAAAAAAAAAAE=": "CAEQAhoAIvcBeyJwYXJhbXMiOnsiYmxvY2siOnsibWF4X2J5dGVzIjoiMjAwMDAwIiwibWF4X2dhcyI6IjEwMDAwMDAwMCJ9LCJldmlkZW5jZSI6eyJtYXhfYWdlX251bV9ibG9ja3MiOiIzMDI0MDAiLCJtYXhfYWdlX2R1cmF0aW9uX25zIjoiMTgxNDQwMDAwMDAwMDAwMCIsIm1heF9ieXRlcyI6IjEwMDAwIn0sInZhbGlkYXRvciI6eyJwdWJfa2V5X3R5cGVzIjpbImVkMjU1MTkiXX0sIm1pbl9ibG9ja19jb21taXRfZHVyYXRpb25fbXMiOm51bGx9fQ==",
+  "wasm/BgAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAEpXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5u": "",
+  "wasm/BgAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAN/GVvTDInLWL1A1EP0lSvsWP2jK4Ns2UgEcFTJwKz6d": "",
+  "wasm/BgAAAAAAAAADAAAAAAAAAAEAAAAAAAAAADyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdD": "",
+  "wasm/BgAAAAAAAAAEAAAAAAAAAAEAAAAAAAAAAF2Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9": "",
+  "wasm/BwAAAAAAAAAD": "AQ==",
+  "wasm/BwAAAAAAAAAE": "AQ==",
+  "wasm/CRQj5GvwqDVuCBqa6G1v/TIOFpqlMAAAAAAAAAAAAAAAAAAAAADfxlb0wyJy1i9QNRD9JUr7Fj9oyuDbNlIBHBUycCs+nQ==": "",
+  "wasm/CRRiKgoj4pJy5F0xmIj5mw0l86fGtAAAAAAAAAABAAAAAAAAAABdmcbbv46ESzfWpq+tPpTeUcoJyfaF+Svv+RV08xWQfQ==": "",
+  "wasm/CRSuyyzgfTuUOs0O7RwC2vOz5Nhe8AAAAAAAAAABAAAAAAAAAAA8oiWW+fC4OMSnCIKuqrBxiLzXfJ8xfl7GyPPok5UXQw==": "",
+  "wasm/CRTHdsKzWBYaWcbiS5CGebIKp/WuRgAAAAAAAAAAAAAAAAAAAABKV1SUMHsSpBlk+QrG048u5/u6MXYsoiVu9yNGtNMebg==": "",
+  "wasm/EA==": "CgIIAxAD",
+  "wasm/EXgvbWludA==": "XZnG27+OhEs31qavrT6U3lHKCcn2hfkr7/kVdPMVkH0=",
+  "wasm/EXgvc3Vkbw==": "PKIllvnwuDjEpwiCrqqwcYi813yfMX5exsjz6JOVF0M=",
+  "wasm/EjyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdD": "eC9zdWRv",
+  "wasm/El2Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9": "eC9taW50"
+ },
+ "checks": [
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "wasm block hooks contract address must be 32 bytes, got 20"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVy"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "member nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et cannot be added and removed together"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0KK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0SK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0aK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EAE="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRoA",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSABorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CgASK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CgASB3RmX29wZXI=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGgA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"\", Ethereum error: address '' is not a valid ethereum hex address: invalid address, bech32 error: empty address string is not allowed }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIgA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"\", Ethereum error: address '' is not a valid ethereum hex address: invalid address, bech32 error: empty address string is not allowed }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiAA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"\", Ethereum error: address '' is not a valid ethereum hex address: invalid address, bech32 error: empty address string is not allowed }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EgA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgIKABIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgISABIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"\", Ethereum error: address '' is not a valid ethereum hex address: invalid address, bech32 error: empty address string is not allowed }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgIaABIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CgAQAQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CgA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRoBIA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSASAaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CgEgEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgEg",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CgEgEgd0Zl9vcGVy",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGgEg",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \" \", Ethereum error: address ' ' is not a valid ethereum hex address: invalid address, bech32 error: empty address string is not allowed }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIgEg",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \" \", Ethereum error: address ' ' is not a valid ethereum hex address: invalid address, bech32 error: empty address string is not allowed }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiASA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \" \", Ethereum error: address ' ' is not a valid ethereum hex address: invalid address, bech32 error: empty address string is not allowed }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EgEg",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgMKASASK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgMSASASK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \" \", Ethereum error: address ' ' is not a valid ethereum hex address: invalid address, bech32 error: empty address string is not allowed }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgMaASASK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \" \" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CgEgEAE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CgEg",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "empty address string is not allowed"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRoBeA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSAXgaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CgF4EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgF4",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CgF4Egd0Zl9vcGVy",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGgF4",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"x\", Ethereum error: address 'x' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid bech32 string length 1 }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIgF4",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"x\", Ethereum error: address 'x' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid bech32 string length 1 }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiAXg=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"x\", Ethereum error: address 'x' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid bech32 string length 1 }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EgF4",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgMKAXgSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgMSAXgSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"x\", Ethereum error: address 'x' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid bech32 string length 1 }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CgMaAXgSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"x\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CgF4EAE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CgF4",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid bech32 string length 1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorTklCSTFFS1RKU01XNjlNTDNEMlhXVEhXNDdGS0E2RjVYU1o3NkZXRzdFVA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSK05JQkkxRUtUSlNNVzY5TUwzRDJYV1RIVzQ3RktBNkY1WFNaNzZGV0c3RVQaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "wasm block hooks contract address must be 32 bytes, got 20"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VUEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VU"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VUEgd0Zl9vcGVy"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VU"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VU"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiK05JQkkxRUtUSlNNVzY5TUwzRDJYV1RIVzQ3RktBNkY1WFNaNzZGV0c3RVQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "member nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et cannot be added and removed together"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VU"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0KK05JQkkxRUtUSlNNVzY5TUwzRDJYV1RIVzQ3RktBNkY1WFNaNzZGV0c3RVQSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0SK05JQkkxRUtUSlNNVzY5TUwzRDJYV1RIVzQ3RktBNkY1WFNaNzZGV0c3RVQSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0aK05JQkkxRUtUSlNNVzY5TUwzRDJYV1RIVzQ3RktBNkY1WFNaNzZGV0c3RVQSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"NIBI1EKTJSMW69ML3D2XWTHW47FKA6F5XSZ76FWG7ET\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VUEAE="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VU"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRo/bmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxMnJhbGh5"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "Cj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ej9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHk="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "Cj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkSB3RmX29wZXI="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHk="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHk="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeQ=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ej9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHk="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CkEKP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CkESP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CkEaP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2ralhy\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "Cj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkQAQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "Cj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHk="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRoqMHgwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBh",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSKjB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGESK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGESB3RmX29wZXI=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGE="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGE="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiKjB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "member nibi1pg9q5zs2pg9q5zs2pg9q5zs2pg9q5zs2m6knvu cannot be added and removed together"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CiwKKjB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CiwSKjB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CiwaKjB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEQAQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRooMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSKDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBh",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhEgd0Zl9vcGVy",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBh"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBh"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiKDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "member nibi1pg9q5zs2pg9q5zs2pg9q5zs2pg9q5zs2m6knvu cannot be added and removed together"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBh",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CioKKDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGESK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CioSKDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGESK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CioaKDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGESK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhEAE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBh",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRoqMFgwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBB",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSKjBYMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CiowWDBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEESK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EiowWDBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CiowWDBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEESB3RmX29wZXI=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGiowWDBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEE="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIiowWDBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEE="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiKjBYMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "member nibi1pg9q5zs2pg9q5zs2pg9q5zs2pg9q5zs2m6knvu cannot be added and removed together"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EiowWDBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CiwKKjBYMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CiwSKjBYMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CiwaKjBYMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CiowWDBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEQAQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CiowWDBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEEwQTBBMEE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRopMHgwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSKTB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CikweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMBIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EikweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CikweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMBIHdGZfb3Blcg==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGikweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\", Ethereum error: address '0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid separator index -1 }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIikweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\", Ethereum error: address '0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid separator index -1 }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiKTB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEw",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\", Ethereum error: address '0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid separator index -1 }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EikweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CisKKTB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CisSKTB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\", Ethereum error: address '0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid separator index -1 }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CisaKTB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"0x0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CikweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMBAB",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CikweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid separator index -1"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdlcQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXEaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2VxEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2Vx",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2VxEgd0Zl9vcGVy",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2Vx",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq\", Ethereum error: address 'nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq) }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2Vx",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq\", Ethereum error: address 'nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq) }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq\", Ethereum error: address 'nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq) }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2Vx",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0KK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXESK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0SK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXESK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq\", Ethereum error: address 'nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq' is not a valid ethereum hex address: invalid address, bech32 error: decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq) }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0aK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXESK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7eq\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2VxEAE=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2Vx",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "decoding bech32 failed: invalid checksum (expected fwg7et got fwg7eq)"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRoLbmliaTF4amhsMHQ=",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSC25pYmkxeGpobDB0GituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CgtuaWJpMXhqaGwwdBIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgtuaWJpMXhqaGwwdA==",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CgtuaWJpMXhqaGwwdBIHdGZfb3Blcg==",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGgtuaWJpMXhqaGwwdA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1xjhl0t\", Ethereum error: address 'nibi1xjhl0t' is not a valid ethereum hex address: invalid address, bech32 error: addresses cannot be empty: unknown address }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIgtuaWJpMXhqaGwwdA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1xjhl0t\", Ethereum error: address 'nibi1xjhl0t' is not a valid ethereum hex address: invalid address, bech32 error: addresses cannot be empty: unknown address }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiC25pYmkxeGpobDB0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1xjhl0t\", Ethereum error: address 'nibi1xjhl0t' is not a valid ethereum hex address: invalid address, bech32 error: addresses cannot be empty: unknown address }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EgtuaWJpMXhqaGwwdA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Cg0KC25pYmkxeGpobDB0EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Cg0SC25pYmkxeGpobDB0EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1xjhl0t\", Ethereum error: address 'nibi1xjhl0t' is not a valid ethereum hex address: invalid address, bech32 error: addresses cannot be empty: unknown address }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Cg0aC25pYmkxeGpobDB0EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"nibi1xjhl0t\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CgtuaWJpMXhqaGwwdBAB",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CgtuaWJpMXhqaGwwdA==",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "addresses cannot be empty: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRqlA25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFqejZwZWE=",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSpQNuaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxano2cGVhGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYQ==",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYRIHdGZfb3Blcg==",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea\", Ethereum error: address 'nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea' is not a valid ethereum hex address: invalid address, bech32 error: address max length is 255, got 256: unknown address }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea\", Ethereum error: address 'nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea' is not a valid ethereum hex address: invalid address, bech32 error: address max length is 255, got 256: unknown address }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEipQNuaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxano2cGVh",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea\", Ethereum error: address 'nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea' is not a valid ethereum hex address: invalid address, bech32 error: address max length is 255, got 256: unknown address }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CqgDCqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CqgDEqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea\", Ethereum error: address 'nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea' is not a valid ethereum hex address: invalid address, bech32 error: address max length is 255, got 256: unknown address }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CqgDGqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYRIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjz6pea\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYRAB",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CqUDbmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWp6NnBlYQ==",
+   "codespace": "sdk",
+   "code": 9,
+   "log": "address max length is 255, got 256: unknown address"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRoybmliaXZhbG9wZXIxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFkYTJhNm4=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSMm5pYml2YWxvcGVyMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxZGEyYTZuGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CjJuaWJpdmFsb3BlcjFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWRhMmE2bhIrbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EjJuaWJpdmFsb3BlcjFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWRhMmE2bg==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CjJuaWJpdmFsb3BlcjFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWRhMmE2bhIHdGZfb3Blcg==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGjJuaWJpdmFsb3BlcjFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWRhMmE2bg==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n\", Ethereum error: address 'nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n' is not a valid ethereum hex address: invalid address, bech32 error: invalid Bech32 prefix; expected nibi, got nibivaloper }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIjJuaWJpdmFsb3BlcjFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWRhMmE2bg==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n\", Ethereum error: address 'nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n' is not a valid ethereum hex address: invalid address, bech32 error: invalid Bech32 prefix; expected nibi, got nibivaloper }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiMm5pYml2YWxvcGVyMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxZGEyYTZu",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n\", Ethereum error: address 'nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n' is not a valid ethereum hex address: invalid address, bech32 error: invalid Bech32 prefix; expected nibi, got nibivaloper }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EjJuaWJpdmFsb3BlcjFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWRhMmE2bg==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CjQKMm5pYml2YWxvcGVyMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxZGEyYTZuEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CjQSMm5pYml2YWxvcGVyMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxZGEyYTZuEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: { given: \"nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n\", Ethereum error: address 'nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n' is not a valid ethereum hex address: invalid address, bech32 error: invalid Bech32 prefix; expected nibi, got nibivaloper }"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "CjQaMm5pYml2YWxvcGVyMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxZGEyYTZuEituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "ZeroGasActors stateless validation error: EIP55AddrError: input \"nibivaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqda2a6n\" is not an ERC55-compliant, 20 byte hex address"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CjJuaWJpdmFsb3BlcjFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWRhMmE2bhAB",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CjJuaWJpdmFsb3BlcjFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcWRhMmE2bg==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid Bech32 prefix; expected nibi, got nibivaloper"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiK25pYmkxcGc5cTV6czJwZzlxNXpzMnBnOXE1enMycGc5cTV6czJtNmtudnU=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "member nibi1pg9q5zs2pg9q5zs2pg9q5zs2pg9q5zs2m6knvu cannot be added and removed together"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "CgAaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type , expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "CgASP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type , expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "CgASP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRI/bmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxMnJhbGh5GituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type , expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Cg1hZGRfY29udHJhY3RzGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type add_contracts, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Cg1hZGRfY29udHJhY3RzEj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type add_contracts, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Cg1hZGRfY29udHJhY3RzEj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type add_contracts, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "ChByZW1vdmVfY29udHJhY3RzGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type remove_contracts, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "ChByZW1vdmVfY29udHJhY3RzEj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type remove_contracts, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "ChByZW1vdmVfY29udHJhY3RzEj9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type remove_contracts, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "edit_wasm_block_hooks_contract action expects exactly one contract argument, got 0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA=="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRI/bmliaTFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxMnJhbGh5GituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "edit_wasm_block_hooks_contract action expects exactly one contract argument, got 2"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "CgF4GituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type x, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "CgF4Ej9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type x, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "CgF4Ej9uaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXEycmFsaHkSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "invalid action type x, expected one of [edit_wasm_block_hooks_contract]"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgAaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "role must be nonempty without surrounding whitespace"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgEgGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "role must be nonempty without surrounding whitespace"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgFhGituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgIgYRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "role must be nonempty without surrounding whitespace"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgJhIBorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "role must be nonempty without surrounding whitespace"
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgNhIGIaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ="
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgPCoGEaK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "role must be nonempty without surrounding whitespace"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IggKABIBMBoBMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution staking rewards should not be nil"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IggKATASABoBMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution community pool should not be nil"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IggKATASATAaAA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution strategic reserves should not be nil"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgAaATEaATEaATEaATEaATE="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IhoKABIBLRoTMTAwMDAwMDAwMDAwMDAwMDAwMA==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"-\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgkKATASATAaATA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgkKATASATAaATA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgkKATASATAaATA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgEwGgExGgExGgExGgExGgEx"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IhwKATASAi0wGhMxMDAwMDAwMDAwMDAwMDAwMDAw"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IhsKEzEwMDAwMDAwMDAwMDAwMDAwMDASATAaATA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IhsKATASEzEwMDAwMDAwMDAwMDAwMDAwMDAaATA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IhsKATASATAaEzEwMDAwMDAwMDAwMDAwMDAwMDA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GhMxMDAwMDAwMDAwMDAwMDAwMDAwGgExGgExGgExGgExGgEx"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IkAKEzEwMDAwMDAwMDAwMDAwMDAwMDASFC0xMDAwMDAwMDAwMDAwMDAwMDAwGhMxMDAwMDAwMDAwMDAwMDAwMDAw"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgoKAi0xEgEwGgEw",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got -0.000000000000000001"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgoKATASAi0xGgEw",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got -0.000000000000000001"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgoKATASATAaAi0x",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got -0.000000000000000001"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgItMRoBMRoBMRoBMRoBMRoBMQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ih4KAi0xEgMtLTEaEzEwMDAwMDAwMDAwMDAwMDAwMDA=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"--1\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgkKAXgSATAaATA=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgkKATASAXgaATA=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgkKATASATAaAXg=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgF4GgExGgExGgExGgExGgEx",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IhwKAXgSAi14GhMxMDAwMDAwMDAwMDAwMDAwMDAw",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgsKAzAuNRIBMBoBMA==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"0.5\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgsKATASAzAuNRoBMA==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"0.5\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgsKATASATAaAzAuNQ==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"0.5\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgMwLjUaATEaATEaATEaATEaATE=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"0.5\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IiAKAzAuNRIELTAuNRoTMTAwMDAwMDAwMDAwMDAwMDAwMA==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"0.5\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgsKAzAxMBIBMBoBMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000008"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgsKATASAzAxMBoBMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000008"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgsKATASATAaAzAxMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000008"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgMwMTAaATEaATEaATEaATEaATE="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IiAKAzAxMBIELTAxMBoTMTAwMDAwMDAwMDAwMDAwMDAwMA=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgoKAisxEgEwGgEw",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000001"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgoKATASAisxGgEw",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000001"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgoKATASATAaAisx",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000000001"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgIrMRoBMRoBMRoBMRoBMRoBMQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ih4KAisxEgMtKzEaEzEwMDAwMDAwMDAwMDAwMDAwMDA=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"-+1\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ig0KBTFfMDAwEgEwGgEw",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000001000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ig0KATASBTFfMDAwGgEw",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000001000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ig0KATASATAaBTFfMDAw",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 0.000000000000001000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgUxXzAwMBoBMRoBMRoBMRoBMRoBMQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IiQKBTFfMDAwEgYtMV8wMDAaEzEwMDAwMDAwMDAwMDAwMDAwMDA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0ImMKWzkwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDASATAaATA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 9000000000000000000000000000000000000000000000000000000000000000000000000.000000000000000000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0ImMKATASWzkwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAaATA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 9000000000000000000000000000000000000000000000000000000000000000000000000.000000000000000000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0ImMKATASATAaWzkwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 9000000000000000000000000000000000000000000000000000000000000000000000000.000000000000000000"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Gls5MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwGgExGgExGgExGgExGgEx"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0ItABCls5MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwElwtOTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMBoTMTAwMDAwMDAwMDAwMDAwMDAwMA=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0ImgKYDkwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMBIBMBoBMA==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "decimal out of range: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0ImgKATASYDkwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMBoBMA==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "decimal out of range: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0ImgKATASATAaYDkwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "decimal out of range: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GmA5MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAaATEaATEaATEaATEaATE=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "decimal out of range: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0ItoBCmA5MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDASYS05MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAaEzEwMDAwMDAwMDAwMDAwMDAwMDA=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "decimal out of range: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IlYKTjk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5ORIBMBoBMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 999999999999999999999999999999999999999999999999999999999999.999999999999999999"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IlYKATASTjk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5ORoBMA==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 999999999999999999999999999999999999999999999999999999999999.999999999999999999"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IlYKATASATAaTjk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OQ==",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution sum should be 1, got 999999999999999999999999999999999999999999999999999999999999.999999999999999999"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Gk45OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTkaATEaATEaATEaATEaATE="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IrYBCk45OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTkSTy05OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTkaEzEwMDAwMDAwMDAwMDAwMDAwMDA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GgEx",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "polynomial factors should have 6 elements, got 1"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IgA=",
+   "codespace": "undefined",
+   "code": 1,
+   "log": "inflation distribution community pool should not be nil"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IhgKAXgSEzEwMDAwMDAwMDAwMDAwMDAwMDAaATE=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IqQCCl82MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMBJfNjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAaYC02MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA==",
+   "codespace": "undefined",
+   "code": 111222,
+   "log": "Int overflow: panic"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgEx"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgEx"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgEx"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgEw"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgEw"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgEw"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgItMQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgItMQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgItMQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgF4",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgF4",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgF4",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"x\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgMwMDc="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgMwMDc="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgMwMDc="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgMwMTA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgMwMTA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgMwMTA="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgIwOQ==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"09\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgIwOQ==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"09\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgIwOQ==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"09\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgQweDEw"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgQweDEw"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgQweDEw"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgIrNQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgIrNQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgIrNQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgUxXzAwMA=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgUxXzAwMA=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgUxXzAwMA=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgIgMQ==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \" 1\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgIgMQ==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \" 1\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgIgMQ==",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \" 1\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgMxLjA=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"1.0\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgMxLjA=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"1.0\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgMxLjA=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "math/big: cannot unmarshal \"1.0\" into a *big.Int: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Kk05OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Mk05OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ok05OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OQ=="
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Kk45OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "integer out of range; got: 260, max: 256: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Mk45OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "integer out of range; got: 260, max: 256: tx parse error"
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ok45OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk=",
+   "codespace": "sdk",
+   "code": 2,
+   "log": "integer out of range; got: 260, max: 256: tx parse error"
+  }
+ ],
+ "runs": [
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "gas_limit": 10000000,
+   "gas": 14686,
+   "events": [
+    {
+     "kind": "wasm_block_hooks_contract_update",
+     "attributes": [
+      [
+       "wasm_block_hooks_contract",
+       "nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2ralhy"
+      ]
+     ]
+    },
+    {
+     "kind": "nibiru.sudo.v1.EventUpdateSudoers",
+     "attributes": [
+      [
+       "action",
+       "\"edit_wasm_block_hooks_contract\""
+      ],
+      [
+       "sudoers",
+       "{\"root\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"roles\":[{\"role\":\"chain_params\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\"]},{\"role\":\"tf_oper\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\",\"nibi1kvlulmt9f2ycuc79zqd2m85aj5m3nxavqeje0y\"]}]}"
+      ]
+     ]
+    }
+   ],
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDd2FzbV9ibG9ja19ob29rc19jb250cmFjdA==": "Im5pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeSI="
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5",
+   "gas_limit": 10000000,
+   "gas": 18351,
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDc3Vkb2Vycw==": "eyJyb290IjoibmliaTFrdmx1bG10OWYyeWN1Yzc5enFkMm04NWFqNW0zbnhhdnFlamUweSIsInJvbGVzIjpbeyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19LHsicm9sZSI6InRmX29wZXIiLCJtZW1iZXJzIjpbIm5pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQiLCJuaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5Il19XX0="
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyGituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2",
+   "gas_limit": 10000000,
+   "gas": 21832,
+   "events": [
+    {
+     "kind": "nibiru.sudo.v1.EventUpdateSudoers",
+     "attributes": [
+      [
+       "action",
+       "\"update_role_members\""
+      ],
+      [
+       "sudoers",
+       "{\"root\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"roles\":[{\"role\":\"chain_params\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\"]},{\"role\":\"tf_oper\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\",\"nibi1e5vz5mm4yez2jefcxwvy6wsxww75s9u4tu63pv\",\"nibi1kvlulmt9f2ycuc79zqd2m85aj5m3nxavqeje0y\"]}]}"
+      ]
+     ]
+    }
+   ],
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDc3Vkb2Vycw==": "eyJyb290IjoibmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldCIsInJvbGVzIjpbeyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19LHsicm9sZSI6InRmX29wZXIiLCJtZW1iZXJzIjpbIm5pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQiLCJuaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2IiwibmliaTFrdmx1bG10OWYyeWN1Yzc5enFkMm04NWFqNW0zbnhhdnFlamUweSJdfV19"
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0KK25pYmkxa3ZsdWxtdDlmMnljdWM3OXpxZDJtODVhajVtM254YXZxZWplMHkSK25pYmkxZWt0anNtdzY5bWwzZDJ4d3RodzQ3ZmthNmY1eHN6NzZmd2c3ZXQ=",
+   "gas_limit": 10000000,
+   "gas": 13644,
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDemVyb19nYXNfYWN0b3Jz": "eyJzZW5kZXJzIjpbIm5pYmkxa3ZsdWxtdDlmMnljdWM3OXpxZDJtODVhajVtM254YXZxZWplMHkiXSwiY29udHJhY3RzIjpbXSwiYWx3YXlzX3plcm9fZ2FzX2NvbnRyYWN0cyI6W119"
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EAE=",
+   "gas_limit": 10000000,
+   "gas": 30651,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6dHJ1ZSwiaGFzX2luZmxhdGlvbl9zdGFydGVkIjp0cnVlLCJlcG9jaHNfcGVyX3BlcmlvZCI6IjMwIiwicGVyaW9kc19wZXJfeWVhciI6IjEyIiwibWF4X3BlcmlvZCI6Ijk2In0sInBlcmlvZCI6IjAiLCJza2lwcGVkX2Vwb2NocyI6IjAifQ=="
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgIzMQ==",
+   "gas_limit": 10000000,
+   "gas": 30992,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6ZmFsc2UsImhhc19pbmZsYXRpb25fc3RhcnRlZCI6ZmFsc2UsImVwb2Noc19wZXJfcGVyaW9kIjoiMzEiLCJwZXJpb2RzX3Blcl95ZWFyIjoiMTIiLCJtYXhfcGVyaW9kIjoiOTYifSwicGVyaW9kIjoiMCIsInNraXBwZWRfZXBvY2hzIjoiMCJ9"
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorTklCSTFFS1RKU01XNjlNTDNEMlhXVEhXNDdGS0E2RjVYU1o3NkZXRzdFVA==",
+   "gas_limit": 10000000,
+   "codespace": "undefined",
+   "code": 1,
+   "log": "x-sudo: unauthorized: execute wasm contract failed",
+   "gas": 6911
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VUEituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5",
+   "gas_limit": 10000000,
+   "gas": 18351,
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDc3Vkb2Vycw==": "eyJyb290IjoibmliaTFrdmx1bG10OWYyeWN1Yzc5enFkMm04NWFqNW0zbnhhdnFlamUweSIsInJvbGVzIjpbeyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19LHsicm9sZSI6InRmX29wZXIiLCJtZW1iZXJzIjpbIm5pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQiLCJuaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5Il19XX0="
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VUEgd0Zl9vcGVyGituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2",
+   "gas_limit": 10000000,
+   "gas": 21832,
+   "events": [
+    {
+     "kind": "nibiru.sudo.v1.EventUpdateSudoers",
+     "attributes": [
+      [
+       "action",
+       "\"update_role_members\""
+      ],
+      [
+       "sudoers",
+       "{\"root\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"roles\":[{\"role\":\"chain_params\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\"]},{\"role\":\"tf_oper\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\",\"nibi1e5vz5mm4yez2jefcxwvy6wsxww75s9u4tu63pv\",\"nibi1kvlulmt9f2ycuc79zqd2m85aj5m3nxavqeje0y\"]}]}"
+      ]
+     ]
+    }
+   ],
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDc3Vkb2Vycw==": "eyJyb290IjoibmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldCIsInJvbGVzIjpbeyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19LHsicm9sZSI6InRmX29wZXIiLCJtZW1iZXJzIjpbIm5pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQiLCJuaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2IiwibmliaTFrdmx1bG10OWYyeWN1Yzc5enFkMm04NWFqNW0zbnhhdnFlamUweSJdfV19"
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0KK25pYmkxa3ZsdWxtdDlmMnljdWM3OXpxZDJtODVhajVtM254YXZxZWplMHkSK05JQkkxRUtUSlNNVzY5TUwzRDJYV1RIVzQ3RktBNkY1WFNaNzZGV0c3RVQ=",
+   "gas_limit": 10000000,
+   "gas": 13645,
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDemVyb19nYXNfYWN0b3Jz": "eyJzZW5kZXJzIjpbIm5pYmkxa3ZsdWxtdDlmMnljdWM3OXpxZDJtODVhajVtM254YXZxZWplMHkiXSwiY29udHJhY3RzIjpbXSwiYWx3YXlzX3plcm9fZ2FzX2NvbnRyYWN0cyI6W119"
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VUEAE=",
+   "gas_limit": 10000000,
+   "gas": 30651,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6dHJ1ZSwiaGFzX2luZmxhdGlvbl9zdGFydGVkIjp0cnVlLCJlcG9jaHNfcGVyX3BlcmlvZCI6IjMwIiwicGVyaW9kc19wZXJfeWVhciI6IjEyIiwibWF4X3BlcmlvZCI6Ijk2In0sInBlcmlvZCI6IjAiLCJza2lwcGVkX2Vwb2NocyI6IjAifQ=="
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CitOSUJJMUVLVEpTTVc2OU1MM0QyWFdUSFc0N0ZLQTZGNVhTWjc2RldHN0VUKgIzMQ==",
+   "gas_limit": 10000000,
+   "gas": 30992,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6ZmFsc2UsImhhc19pbmZsYXRpb25fc3RhcnRlZCI6ZmFsc2UsImVwb2Noc19wZXJfcGVyaW9kIjoiMzEiLCJwZXJpb2RzX3Blcl95ZWFyIjoiMTIiLCJtYXhfcGVyaW9kIjoiOTYifSwicGVyaW9kIjoiMCIsInNraXBwZWRfZXBvY2hzIjoiMCJ9"
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTE2MzJta2E3Z2RxNzg1Z2UwY2FqejJzcXN6Mms2Y2xsbW1rajJsZA==",
+   "gas_limit": 10000000,
+   "codespace": "undefined",
+   "code": 1,
+   "log": "x-sudo: unauthorized: execute wasm contract failed",
+   "gas": 6910
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkEituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5",
+   "gas_limit": 10000000,
+   "codespace": "undefined",
+   "code": 1,
+   "log": "x-sudo: unauthorized: execute wasm contract failed",
+   "gas": 6953
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkEgd0Zl9vcGVyGituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2",
+   "gas_limit": 10000000,
+   "codespace": "undefined",
+   "code": 1,
+   "log": "x-sudo: unauthorized: execute wasm contract failed",
+   "gas": 6920
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0KK25pYmkxa3ZsdWxtdDlmMnljdWM3OXpxZDJtODVhajVtM254YXZxZWplMHkSK25pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQ=",
+   "gas_limit": 10000000,
+   "gas": 13645,
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDemVyb19nYXNfYWN0b3Jz": "eyJzZW5kZXJzIjpbIm5pYmkxa3ZsdWxtdDlmMnljdWM3OXpxZDJtODVhajVtM254YXZxZWplMHkiXSwiY29udHJhY3RzIjpbXSwiYWx3YXlzX3plcm9fZ2FzX2NvbnRyYWN0cyI6W119"
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CituaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkEAE=",
+   "gas_limit": 10000000,
+   "gas": 30651,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6dHJ1ZSwiaGFzX2luZmxhdGlvbl9zdGFydGVkIjp0cnVlLCJlcG9jaHNfcGVyX3BlcmlvZCI6IjMwIiwicGVyaW9kc19wZXJfeWVhciI6IjEyIiwibWF4X3BlcmlvZCI6Ijk2In0sInBlcmlvZCI6IjAiLCJza2lwcGVkX2Vwb2NocyI6IjAifQ=="
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkKgIzMQ==",
+   "gas_limit": 10000000,
+   "gas": 30992,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6ZmFsc2UsImhhc19pbmZsYXRpb25fc3RhcnRlZCI6ZmFsc2UsImVwb2Noc19wZXJfcGVyaW9kIjoiMzEiLCJwZXJpb2RzX3Blcl95ZWFyIjoiMTIiLCJtYXhfcGVyaW9kIjoiOTYifSwicGVyaW9kIjoiMCIsInNraXBwZWRfZXBvY2hzIjoiMCJ9"
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRorbmliaTFlNXZ6NW1tNHllejJqZWZjeHd2eTZ3c3h3dzc1czl1NHR1NjNwdg==",
+   "gas_limit": 10000000,
+   "codespace": "undefined",
+   "code": 1,
+   "log": "x-sudo: unauthorized: execute wasm contract failed",
+   "gas": 6910
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2EituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5",
+   "gas_limit": 10000000,
+   "codespace": "undefined",
+   "code": 1,
+   "log": "x-sudo: unauthorized: execute wasm contract failed",
+   "gas": 6953
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2Egd0Zl9vcGVyGituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2",
+   "gas_limit": 10000000,
+   "codespace": "undefined",
+   "code": 1,
+   "log": "x-sudo: unauthorized: execute wasm contract failed",
+   "gas": 6920
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Ci0KK25pYmkxa3ZsdWxtdDlmMnljdWM3OXpxZDJtODVhajVtM254YXZxZWplMHkSK25pYmkxZTV2ejVtbTR5ZXoyamVmY3h3dnk2d3N4d3c3NXM5dTR0dTYzcHY=",
+   "gas_limit": 10000000,
+   "codespace": "undefined",
+   "code": 1,
+   "log": "x-sudo: unauthorized: execute wasm contract failed",
+   "gas": 6917
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2EAE=",
+   "gas_limit": 10000000,
+   "codespace": "sudo",
+   "code": 2,
+   "log": "address nibi1e5vz5mm4yez2jefcxwvy6wsxww75s9u4tu63pv requires root or role \"chain_params\": unauthorized: missing sudo permissions",
+   "gas": 1927
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2KgIzMQ==",
+   "gas_limit": 10000000,
+   "codespace": "sudo",
+   "code": 2,
+   "log": "address nibi1e5vz5mm4yez2jefcxwvy6wsxww75s9u4tu63pv requires root or role \"chain_params\": unauthorized: missing sudo permissions",
+   "gas": 1927
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSP05JQkkxUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUTJSQUxIWRorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "gas_limit": 10000000,
+   "gas": 14687,
+   "events": [
+    {
+     "kind": "wasm_block_hooks_contract_update",
+     "attributes": [
+      [
+       "wasm_block_hooks_contract",
+       "NIBI1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ2RALHY"
+      ]
+     ]
+    },
+    {
+     "kind": "nibiru.sudo.v1.EventUpdateSudoers",
+     "attributes": [
+      [
+       "action",
+       "\"edit_wasm_block_hooks_contract\""
+      ],
+      [
+       "sudoers",
+       "{\"root\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"roles\":[{\"role\":\"chain_params\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\"]},{\"role\":\"tf_oper\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\",\"nibi1kvlulmt9f2ycuc79zqd2m85aj5m3nxavqeje0y\"]}]}"
+      ]
+     ]
+    }
+   ],
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDd2FzbV9ibG9ja19ob29rc19jb250cmFjdA==": "Ik5JQkkxUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUTJSQUxIWSI="
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditSudoers",
+   "value": "Ch5lZGl0X3dhc21fYmxvY2tfaG9va3NfY29udHJhY3QSABorbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldA==",
+   "gas_limit": 10000000,
+   "gas": 12748,
+   "events": [
+    {
+     "kind": "wasm_block_hooks_contract_update",
+     "attributes": [
+      [
+       "wasm_block_hooks_contract",
+       ""
+      ]
+     ]
+    },
+    {
+     "kind": "nibiru.sudo.v1.EventUpdateSudoers",
+     "attributes": [
+      [
+       "action",
+       "\"edit_wasm_block_hooks_contract\""
+      ],
+      [
+       "sudoers",
+       "{\"root\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"roles\":[{\"role\":\"chain_params\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\"]},{\"role\":\"tf_oper\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\",\"nibi1kvlulmt9f2ycuc79zqd2m85aj5m3nxavqeje0y\"]}]}"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EitOSUJJMUtWTFVMTVQ5RjJZQ1VDNzlaUUQyTTg1QUo1TTNOWEFWUUVKRTBZ",
+   "gas_limit": 10000000,
+   "gas": 18351,
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDc3Vkb2Vycw==": "eyJyb290IjoiTklCSTFLVkxVTE1UOUYyWUNVQzc5WlFEMk04NUFKNU0zTlhBVlFFSkUwWSIsInJvbGVzIjpbeyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19LHsicm9sZSI6InRmX29wZXIiLCJtZW1iZXJzIjpbIm5pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQiLCJuaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5Il19XX0="
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVy",
+   "gas_limit": 10000000,
+   "gas": 20254,
+   "events": [
+    {
+     "kind": "nibiru.sudo.v1.EventUpdateSudoers",
+     "attributes": [
+      [
+       "action",
+       "\"update_role_members\""
+      ],
+      [
+       "sudoers",
+       "{\"root\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"roles\":[{\"role\":\"chain_params\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\"]},{\"role\":\"tf_oper\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\",\"nibi1kvlulmt9f2ycuc79zqd2m85aj5m3nxavqeje0y\"]}]}"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Egd0Zl9vcGVyIituaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5",
+   "gas_limit": 10000000,
+   "gas": 16279,
+   "events": [
+    {
+     "kind": "nibiru.sudo.v1.EventUpdateSudoers",
+     "attributes": [
+      [
+       "action",
+       "\"update_role_members\""
+      ],
+      [
+       "sudoers",
+       "{\"root\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"roles\":[{\"role\":\"chain_params\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\"]}]}"
+      ]
+     ]
+    }
+   ],
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDc3Vkb2Vycw==": "eyJyb290IjoibmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldCIsInJvbGVzIjpbeyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19XX0="
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgUpdateRoleMembers",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Eg48bmV3PiAmICJyb2xlIhoqMHgwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhGituaWJpMWU1dno1bW00eWV6MmplZmN4d3Z5NndzeHd3NzVzOXU0dHU2M3B2GituaWJpMXBnOXE1enMycGc5cTV6czJwZzlxNXpzMnBnOXE1enMybTZrbnZ1",
+   "gas_limit": 10000000,
+   "gas": 24766,
+   "events": [
+    {
+     "kind": "nibiru.sudo.v1.EventUpdateSudoers",
+     "attributes": [
+      [
+       "action",
+       "\"update_role_members\""
+      ],
+      [
+       "sudoers",
+       "{\"root\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"roles\":[{\"role\":\"\\u003cnew\\u003e \\u0026 \\\"role\\\"\",\"members\":[\"nibi1e5vz5mm4yez2jefcxwvy6wsxww75s9u4tu63pv\",\"nibi1pg9q5zs2pg9q5zs2pg9q5zs2pg9q5zs2m6knvu\"]},{\"role\":\"chain_params\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\"]},{\"role\":\"tf_oper\",\"members\":[\"nibi1632mka7gdq785ge0cajz2sqsz2k6cllmmkj2ld\",\"nibi1kvlulmt9f2ycuc79zqd2m85aj5m3nxavqeje0y\"]}]}"
+      ]
+     ]
+    }
+   ],
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDc3Vkb2Vycw==": "eyJyb290IjoibmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldCIsInJvbGVzIjpbeyJyb2xlIjoiPG5ldz4gJiBcInJvbGVcIiIsIm1lbWJlcnMiOlsibmliaTFlNXZ6NW1tNHllejJqZWZjeHd2eTZ3c3h3dzc1czl1NHR1NjNwdiIsIm5pYmkxcGc5cTV6czJwZzlxNXpzMnBnOXE1enMycGc5cTV6czJtNmtudnUiXX0seyJyb2xlIjoiY2hhaW5fcGFyYW1zIiwibWVtYmVycyI6WyJuaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxkIl19LHsicm9sZSI6InRmX29wZXIiLCJtZW1iZXJzIjpbIm5pYmkxNjMybWthN2dkcTc4NWdlMGNhanoyc3FzejJrNmNsbG1ta2oybGQiLCJuaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5Il19XX0="
+   }
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "EituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "gas_limit": 10000000,
+   "gas": 12254
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgEditZeroGasActors",
+   "value": "Cp0CCituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5CituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5EioweDBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGESP25pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeRoqMHgwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhGigwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhEituaWJpMTYzMm1rYTdnZHE3ODVnZTBjYWp6MnNxc3oyazZjbGxtbWtqMmxk",
+   "gas_limit": 10000000,
+   "gas": 19703,
+   "changes": {
+    "wasm/AzyiJZb58Lg4xKcIgq6qsHGIvNd8nzF+XsbI8+iTlRdDemVyb19nYXNfYWN0b3Jz": "eyJzZW5kZXJzIjpbIm5pYmkxa3ZsdWxtdDlmMnljdWM3OXpxZDJtODVhajVtM254YXZxZWplMHkiXSwiY29udHJhY3RzIjpbIjB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYSIsIm5pYmkxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcTJyYWxoeSJdLCJhbHdheXNfemVyb19nYXNfY29udHJhY3RzIjpbIjB4MGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYSIsIjBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEwYTBhMGEiXX0="
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "gas_limit": 10000000,
+   "gas": 30711
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0",
+   "gas_limit": 10000000,
+   "gas": 30991
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0IisKEjUwMDAwMDAwMDAwMDAwMDAwMBISNTAwMDAwMDAwMDAwMDAwMDAwGgEwKgMwMDcyAjExOgI5Nw==",
+   "gas_limit": 10000000,
+   "gas": 30980,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjUwMDAwMDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC41MDAwMDAwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjAwMDAwMDAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6ZmFsc2UsImhhc19pbmZsYXRpb25fc3RhcnRlZCI6ZmFsc2UsImVwb2Noc19wZXJfcGVyaW9kIjoiNyIsInBlcmlvZHNfcGVyX3llYXIiOiIxMSIsIm1heF9wZXJpb2QiOiI5NyJ9LCJwZXJpb2QiOiIwIiwic2tpcHBlZF9lcG9jaHMiOiIwIn0="
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GhMxMDAwMDAwMDAwMDAwMDAwMDAwGgItMRoSNTAwMDAwMDAwMDAwMDAwMDAwGgEwGgEwGgEx",
+   "gas_limit": 10000000,
+   "gas": 30459,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIjEuMDAwMDAwMDAwMDAwMDAwMDAwIiwiLTAuMDAwMDAwMDAwMDAwMDAwMDAxIiwiMC41MDAwMDAwMDAwMDAwMDAwMDAiLCIwLjAwMDAwMDAwMDAwMDAwMDAwMCIsIjAuMDAwMDAwMDAwMDAwMDAwMDAwIiwiMC4wMDAwMDAwMDAwMDAwMDAwMDEiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6ZmFsc2UsImhhc19pbmZsYXRpb25fc3RhcnRlZCI6ZmFsc2UsImVwb2Noc19wZXJfcGVyaW9kIjoiMzAiLCJwZXJpb2RzX3Blcl95ZWFyIjoiMTIiLCJtYXhfcGVyaW9kIjoiOTYifSwicGVyaW9kIjoiMCIsInNraXBwZWRfZXBvY2hzIjoiMCJ9"
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0GhMxMDAwMDAwMDAwMDAwMDAwMDAwGgAaEjUwMDAwMDAwMDAwMDAwMDAwMBoBMBoBMBoBMQ==",
+   "gas_limit": 10000000,
+   "gas": 29854,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIjEuMDAwMDAwMDAwMDAwMDAwMDAwIiwiMCIsIjAuNTAwMDAwMDAwMDAwMDAwMDAwIiwiMC4wMDAwMDAwMDAwMDAwMDAwMDAiLCIwLjAwMDAwMDAwMDAwMDAwMDAwMCIsIjAuMDAwMDAwMDAwMDAwMDAwMDAxIl0sImluZmxhdGlvbl9kaXN0cmlidXRpb24iOnsic3Rha2luZ19yZXdhcmRzIjoiMC4yODEyNTAwMDAwMDAwMDAwMDAiLCJjb21tdW5pdHlfcG9vbCI6IjAuMzU0ODI1MDAwMDAwMDAwMDAwIiwic3RyYXRlZ2ljX3Jlc2VydmVzIjoiMC4zNjM5MjUwMDAwMDAwMDAwMDAifSwiaW5mbGF0aW9uX2VuYWJsZWQiOmZhbHNlLCJoYXNfaW5mbGF0aW9uX3N0YXJ0ZWQiOmZhbHNlLCJlcG9jaHNfcGVyX3BlcmlvZCI6IjMwIiwicGVyaW9kc19wZXJfeWVhciI6IjEyIiwibWF4X3BlcmlvZCI6Ijk2In0sInBlcmlvZCI6IjAiLCJza2lwcGVkX2Vwb2NocyI6IjAifQ=="
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0Ij4KEy01MDAwMDAwMDAwMDAwMDAwMDASEzEwMDAwMDAwMDAwMDAwMDAwMDAaEjUwMDAwMDAwMDAwMDAwMDAwMA==",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Generic error: distribution ratio must not be negative: execute wasm contract failed",
+   "gas": 12703
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgA=",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Generic error: epoch and period counts must be positive: execute wasm contract failed",
+   "gas": 12524
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgEw",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Generic error: epoch and period counts must be positive: execute wasm contract failed",
+   "gas": 12524
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KgItMQ==",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Error parsing into type x_mint::ExecuteMsg: invalid Uint64 '-1' - invalid digit found in string: execute wasm contract failed",
+   "gas": 6786
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0KhQxODQ0Njc0NDA3MzcwOTU1MTYxNg==",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Error parsing into type x_mint::ExecuteMsg: invalid Uint64 '18446744073709551616' - number too large to fit in target type: execute wasm contract failed",
+   "gas": 6822
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgA=",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Generic error: epoch and period counts must be positive: execute wasm contract failed",
+   "gas": 12524
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgEw",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Generic error: epoch and period counts must be positive: execute wasm contract failed",
+   "gas": 12524
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MgItMQ==",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Error parsing into type x_mint::ExecuteMsg: invalid Uint64 '-1' - invalid digit found in string: execute wasm contract failed",
+   "gas": 6797
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0MhQxODQ0Njc0NDA3MzcwOTU1MTYxNg==",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Error parsing into type x_mint::ExecuteMsg: invalid Uint64 '18446744073709551616' - number too large to fit in target type: execute wasm contract failed",
+   "gas": 6833
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgA=",
+   "gas_limit": 10000000,
+   "gas": 30962,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6ZmFsc2UsImhhc19pbmZsYXRpb25fc3RhcnRlZCI6ZmFsc2UsImVwb2Noc19wZXJfcGVyaW9kIjoiMzAiLCJwZXJpb2RzX3Blcl95ZWFyIjoiMTIiLCJtYXhfcGVyaW9kIjoiMCJ9LCJwZXJpb2QiOiIwIiwic2tpcHBlZF9lcG9jaHMiOiIwIn0="
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgEw",
+   "gas_limit": 10000000,
+   "gas": 30962,
+   "changes": {
+    "wasm/A12Zxtu/joRLN9amr60+lN5RygnJ9oX5K+/5FXTzFZB9c3RhdGU=": "eyJwYXJhbXMiOnsicG9seW5vbWlhbF9mYWN0b3JzIjpbIi0wLjAwMDE0NzA4NTUyNDAwMDAwMCIsIjAuMDc0MjkxOTgyNzYyMDAwMDAwIiwiLTE4Ljg2NzQxNTYxMTE4MDAwMDAwMCIsIjMxMjguNjQxOTI2OTU0Njk4MDAwMDAwIiwiLTMzNDgzNC43NDA2MzE1OTgyMjMwMDAwMDAiLCIxNzgyNzQ2NC45MDY1NDAwNjYwMDQwMDAwMDAiXSwiaW5mbGF0aW9uX2Rpc3RyaWJ1dGlvbiI6eyJzdGFraW5nX3Jld2FyZHMiOiIwLjI4MTI1MDAwMDAwMDAwMDAwMCIsImNvbW11bml0eV9wb29sIjoiMC4zNTQ4MjUwMDAwMDAwMDAwMDAiLCJzdHJhdGVnaWNfcmVzZXJ2ZXMiOiIwLjM2MzkyNTAwMDAwMDAwMDAwMCJ9LCJpbmZsYXRpb25fZW5hYmxlZCI6ZmFsc2UsImhhc19pbmZsYXRpb25fc3RhcnRlZCI6ZmFsc2UsImVwb2Noc19wZXJfcGVyaW9kIjoiMzAiLCJwZXJpb2RzX3Blcl95ZWFyIjoiMTIiLCJtYXhfcGVyaW9kIjoiMCJ9LCJwZXJpb2QiOiIwIiwic2tpcHBlZF9lcG9jaHMiOiIwIn0="
+   }
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OgItMQ==",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Error parsing into type x_mint::ExecuteMsg: invalid Uint64 '-1' - invalid digit found in string: execute wasm contract failed",
+   "gas": 6793
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgEditInflationParams",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0OhQxODQ0Njc0NDA3MzcwOTU1MTYxNg==",
+   "gas_limit": 10000000,
+   "codespace": "wasm",
+   "code": 5,
+   "log": "Error parsing into type x_mint::ExecuteMsg: invalid Uint64 '18446744073709551616' - number too large to fit in target type: execute wasm contract failed",
+   "gas": 6829
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5",
+   "gas_limit": 15000,
+   "codespace": "sdk",
+   "code": 11,
+   "log": "out of gas",
+   "gas": 18224
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EAE=",
+   "gas_limit": 7000,
+   "codespace": "sdk",
+   "code": 11,
+   "log": "out of gas",
+   "gas": 7661
+  },
+  {
+   "type": "/nibiru.sudo.v1.MsgChangeRoot",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EituaWJpMWt2bHVsbXQ5ZjJ5Y3VjNzl6cWQybTg1YWo1bTNueGF2cWVqZTB5",
+   "gas_limit": 500,
+   "codespace": "sdk",
+   "code": 11,
+   "log": "out of gas",
+   "gas": 1000
+  },
+  {
+   "type": "/nibiru.inflation.v1.MsgToggleInflation",
+   "value": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EAE=",
+   "gas_limit": 500,
+   "codespace": "sdk",
+   "code": 11,
+   "log": "out of gas",
+   "gas": 1000
+  }
+ ]
+}
