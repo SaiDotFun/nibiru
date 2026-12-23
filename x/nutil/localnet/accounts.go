@@ -120,7 +120,7 @@ func (l localSequence) GetAccountNumberSequence(client.Context, sdk.AccAddress) 
 
 // send broadcasts with the local sequence and advances it when CheckTx accepts
 // the transaction. An EVM transaction from the same account, or an earlier
-// failure in the ante handler, makes the local sequence wrong. CheckTx then
+// failure in the ante handler, makes the local sequence wrong. The node then
 // reports the one it expects, counting pending transactions, and send signs
 // again once with that.
 func (s *signer) send(
@@ -137,11 +137,15 @@ func (s *signer) send(
 		s.number, s.sequence, s.known = number, sequence, true
 	}
 	resp, err := broadcast(s.number, s.sequence)
-	if err == nil && resp.Code != 0 {
-		if expected, _, ok := nutil.ParseAccountSequenceMismatch(resp.RawLog); ok {
-			s.sequence = expected
-			resp, err = broadcast(s.number, s.sequence)
-		}
+	var rejection string
+	if err != nil {
+		rejection = err.Error() // gas estimation reports a mismatch as an error
+	} else if resp.Code != 0 {
+		rejection = resp.RawLog
+	}
+	if expected, _, ok := nutil.ParseAccountSequenceMismatch(rejection); ok {
+		s.sequence = expected
+		resp, err = broadcast(s.number, s.sequence)
 	}
 	if err != nil {
 		// The node may have accepted it, so read the sequence again next time.
