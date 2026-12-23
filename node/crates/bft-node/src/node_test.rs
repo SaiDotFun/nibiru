@@ -4,15 +4,15 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nibiru_bft::Signer;
 use nibiru_bft_state::SocketClient;
 use nibiru_bft_types::proto::abci::*;
 use nibiru_bft_types::Bytes;
-use nibiru_bft_wal::FileSigner;
 use nibiru_node_abci::Application;
 use nibiru_node_types::{Error as AppError, Result as AppResult};
 use serde_json::Value;
 
+use crate::test_locks::{released, spawn};
+use crate::validator_test::public_key;
 use crate::{Config, Node, Role};
 
 /// The Go validators of `testdata/localnet`. They stop when this is dropped,
@@ -27,15 +27,14 @@ pub(crate) struct Localnet {
 
 impl Localnet {
     pub(crate) fn start(home: &std::path::Path, args: &[&str]) -> Self {
-        let mut process = Command::new("go")
-            .args(["run", "./node/crates/bft-node/testdata/localnet"])
+        let mut go = Command::new("go");
+        go.args(["run", "./node/crates/bft-node/testdata/localnet"])
             .arg(home)
             .args(args)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("go is installed");
+            .stdout(Stdio::piped());
+        let mut process = spawn(&mut go).expect("go is installed");
         let mut stdout = BufReader::new(process.stdout.take().unwrap());
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
@@ -133,6 +132,7 @@ async fn follows_a_go_localnet() {
     let first = net.height() + 5;
     reach(&net, &node, first).await;
     node.stop().await.unwrap();
+    released();
 
     // The network moves on, so this start has blocks to catch up with.
     net.reach(first + 10).await;
@@ -239,16 +239,10 @@ async fn exchanges_transactions_with_go() {
     let home = tempfile::tempdir().unwrap();
     let net = Localnet::start(home.path(), &["validator"]);
     let config = Config::load(home.path()).unwrap();
+    // Before the node starts, which needs the lock of the key.
+    let me = public_key(&config).address();
     let node = start(&config, Role::Validator).await;
     let pool = node.txs.clone();
-    let me = FileSigner::load(
-        &home.path().join(&config.base.priv_validator_key_file),
-        &home.path().join(&config.base.priv_validator_state_file),
-    )
-    .unwrap()
-    .public_key()
-    .unwrap()
-    .address();
 
     let (mut sent, mut received) = (false, false);
     let mut height = 1;

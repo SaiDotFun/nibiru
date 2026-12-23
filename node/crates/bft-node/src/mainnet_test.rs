@@ -8,6 +8,7 @@ use nibiru_bft_wal::FileSigner;
 use nibiru_node_abci::Application;
 use nibiru_node_types::Result;
 
+use crate::test_locks::released;
 use crate::{Config, Node, Role};
 
 const MAINNET: &str = "cataclysm-1";
@@ -86,6 +87,7 @@ fn make_signer(config: &Config) {
         &config.home.join(&base.priv_validator_state_file),
     )
     .unwrap();
+    released();
 }
 
 /// Every file below `dir` except this node's database.
@@ -140,6 +142,7 @@ async fn a_validator_refuses_a_stored_mainnet_state() {
     let store = Store::open(&config.database()).unwrap();
     store.save_state(&mainnet.state).unwrap();
     drop(store);
+    released();
     refuses(&config, App("")).await;
 }
 

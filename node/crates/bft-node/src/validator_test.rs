@@ -10,6 +10,7 @@ use nibiru_bft_wal::{FileSigner, Message, Record, Wal};
 use tokio::time::timeout;
 
 use crate::node_test::{start, Localnet};
+use crate::test_locks::released;
 use crate::{Config, Node, Role};
 
 const CHAIN_ID: &str = "bft-localnet";
@@ -24,15 +25,17 @@ fn log_to_stderr() {
 }
 
 /// The key that the localnet gave this node.
-fn public_key(config: &Config) -> PublicKey {
+pub(crate) fn public_key(config: &Config) -> PublicKey {
     let base = &config.base;
-    FileSigner::load(
+    let key = FileSigner::load(
         &config.home.join(&base.priv_validator_key_file),
         &config.home.join(&base.priv_validator_state_file),
     )
     .unwrap()
     .public_key()
-    .unwrap()
+    .unwrap();
+    released();
+    key
 }
 
 /// Waits for a commit after `height` that has the signature of `me`.
@@ -155,6 +158,7 @@ async fn votes_among_go_validators_and_again_after_a_restart() {
     let node = start(&config, Role::Validator).await;
     signed_after(&net, &node, &me, 5).await;
     node.stop().await.unwrap();
+    released();
     let stopped = net.height();
     net.reach(stopped + 10).await;
     let node = start(&config, Role::Validator).await;

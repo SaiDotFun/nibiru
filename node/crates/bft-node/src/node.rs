@@ -395,6 +395,7 @@ mod tests {
         let store = Store::open(&config.database()).unwrap();
         store.save_state(&state).unwrap();
         drop(store);
+        crate::test_locks::released();
 
         let app = Arc::new(Untouched);
         let started = Node::start(&config, app, Role::Follower).await;

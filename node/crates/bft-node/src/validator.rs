@@ -592,6 +592,7 @@ mod tests {
     use nibiru_bft_types::{BlockId, Commit, CommitSig, PartSetHeader, Time};
 
     use super::*;
+    use crate::test_locks::{released, spawn};
 
     #[test]
     fn reads_the_settings_that_go_writes() {
@@ -712,15 +713,15 @@ mod tests {
     /// Runs Go's database on `dir` until the returned process is dropped, and
     /// returns what it says first.
     fn go_opens(dir: &Path, backend: &str) -> (Child, String) {
-        let mut go = Command::new("go")
+        let mut command = Command::new("go");
+        command
             .args(["run", "-tags", "pebbledb"])
             .args(["./node/crates/bft-node/testdata/golock", backend])
             .arg(dir)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::piped());
+        let mut go = spawn(&mut command).unwrap();
         let mut line = String::new();
         let out = go.stdout.take().unwrap();
         BufReader::new(out).read_line(&mut line).unwrap();
@@ -737,7 +738,9 @@ mod tests {
             go.wait().unwrap();
             assert!(said.contains("temporarily unavailable"), "{said}");
             drop(ours);
+            released();
             drop(lock().expect("we can start again"));
+            released();
 
             let (mut go, said) = go_opens(dir.path(), backend);
             assert_eq!(said, "open", "{backend}");

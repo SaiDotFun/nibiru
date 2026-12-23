@@ -22,4 +22,6 @@ mod node_test;
 #[cfg(test)]
 mod peers_test;
 #[cfg(test)]
+mod test_locks;
+#[cfg(test)]
 mod validator_test;

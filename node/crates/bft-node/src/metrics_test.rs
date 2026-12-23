@@ -10,6 +10,7 @@ use nibiru_bft_types::{Block, BlockId, Commit, CommitSig, Header};
 use super::*;
 use crate::mainnet_test::genesis;
 use crate::node_test::{reach, start, Localnet};
+use crate::test_locks::spawn;
 use crate::{Config, Role};
 
 /// The answer of a metrics server.
@@ -214,14 +215,13 @@ async fn a_signer_that_connects_late_is_in_the_metrics() {
     }
     assert!(!Answer::of(addr).values.contains_key(signed));
 
-    let mut signer = Command::new("go")
-        .args(["run", "./node/crates/bft-node/testdata/localnet"])
+    let mut go = Command::new("go");
+    go.args(["run", "./node/crates/bft-node/testdata/localnet"])
         .arg(home.path())
         .args(["signer", &listen])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdin(Stdio::piped());
+    let mut signer = spawn(&mut go).unwrap();
     let begin = Instant::now();
     while !Answer::of(addr).values.contains_key(signed) {
         assert!(begin.elapsed() < Duration::from_secs(60), "no vote of ours");
