@@ -31,6 +31,14 @@ pub struct Method {
     pub search: bool,
 }
 
+impl Method {
+    /// A `tx` call without a proof reads a few keys, so slow searches must not
+    /// keep it waiting.
+    pub(crate) fn needs_place(&self, args: &Args) -> bool {
+        self.search && (self.name != "tx" || args.bool("prove").unwrap_or(false))
+    }
+}
+
 pub const METHODS: &[Method] = &[
     Method {
         name: "tx",
@@ -122,21 +130,22 @@ pub struct Api<E> {
 
 impl<E: Engine> Api<E> {
     /// Runs a method and returns its result as JSON. `check` stops the search
-    /// with the error it returns.
+    /// with the error it returns. Requests to the node end at `deadline`.
     pub fn call(
         &self,
         method: &str,
         args: &Args,
+        deadline: Instant,
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<String, Failure> {
         match method {
             "tx" => {
                 let hash = args.bytes("hash").map_err(Failure::Params)?;
                 let prove = args.bool("prove").map_err(Failure::Params)?;
-                self.tx(&hash, prove)
+                self.tx(&hash, prove, deadline, check)
             }
-            "tx_search" => self.tx_search(args, check),
-            "block_search" => self.block_search(args, check),
+            "tx_search" => self.tx_search(args, deadline, check),
+            "block_search" => self.block_search(args, deadline, check),
             "event_search" => {
                 let filter = args.event_filter("filter").map_err(Failure::Params)?;
                 let cursor = args.string("cursor").map_err(Failure::Params)?.unwrap_or_default();
@@ -155,12 +164,24 @@ impl<E: Engine> Api<E> {
         &'a self,
         check: &'a dyn Fn() -> Result<()>,
     ) -> nibiru_search_query::Engine<'a> {
-        let latest = self.progress.latest.load(Ordering::Relaxed);
+        let latest = match self.progress.latest.load(Ordering::Relaxed) {
+            // Unknown, so a search must not stop short of its upper bound.
+            0 => u64::MAX,
+            // The chain has one more block, which the node cannot serve before
+            // the next one is committed.
+            served => served + 1,
+        };
         let first = self.first_height;
         nibiru_search_query::Engine { store: &*self.store, first, latest, check }
     }
 
-    fn tx(&self, wanted: &[u8], prove: bool) -> std::result::Result<String, Failure> {
+    fn tx(
+        &self,
+        wanted: &[u8],
+        prove: bool,
+        deadline: Instant,
+        check: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<String, Failure> {
         if wanted.is_empty() {
             return call_error("transaction hash cannot be empty");
         }
@@ -177,13 +198,23 @@ impl<E: Engine> Api<E> {
             nibiru_search_codec::require(&covered, self.first_height, head)?;
             return call_error(&format!("tx ({}) not found", hash(wanted)));
         };
-        let proof = if prove { self.proof(height, &tx)? } else { None };
+        let proof = if prove {
+            self.proof(height, &tx, deadline, check)?
+        } else {
+            None
+        };
         Ok(encode(&Tx::new(height, &tx, proof)))
     }
 
     /// `None` if the node no longer has the block, as in Go.
-    fn proof(&self, height: u64, tx: &TxRecord) -> Result<Option<TxProof>> {
-        let Some(txs) = self.node.txs(height)? else { return Ok(None) };
+    fn proof(
+        &self,
+        height: u64,
+        tx: &TxRecord,
+        deadline: Instant,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<TxProof>> {
+        let Some(txs) = self.node.txs(height, deadline, check)? else { return Ok(None) };
         let index = tx.index as usize;
         if txs.get(index) != Some(&tx.bytes) {
             let message = format!("block {height}: the node has another transaction {index}");
@@ -195,6 +226,7 @@ impl<E: Engine> Api<E> {
     fn tx_search(
         &self,
         args: &Args,
+        deadline: Instant,
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<String, Failure> {
         let query = args.string("query").map_err(Failure::Params)?;
@@ -227,8 +259,7 @@ impl<E: Engine> Api<E> {
         let mut txs = Vec::with_capacity(found.items.len());
         for (height, tx) in &found.items {
             let proof = if prove {
-                check()?;
-                self.proof(*height, tx)?
+                self.proof(*height, tx, deadline, check)?
             } else {
                 None
             };
@@ -240,6 +271,7 @@ impl<E: Engine> Api<E> {
     fn block_search(
         &self,
         args: &Args,
+        deadline: Instant,
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<String, Failure> {
         #[derive(Serialize)]
@@ -263,9 +295,8 @@ impl<E: Engine> Api<E> {
         let found = engine.block_search(&query, page)?;
         let mut blocks = Vec::with_capacity(found.items.len());
         for height in found.items {
-            check()?;
             // Go also leaves out blocks that the node has pruned.
-            blocks.extend(self.node.block(height)?);
+            blocks.extend(self.node.block(height, deadline, check)?);
         }
         Ok(encode(&BlockSearch { blocks, total_count: found.total.to_string() }))
     }

@@ -212,7 +212,10 @@ impl<E: Engine + 'static> Server<E> {
 
     async fn call(self: Arc<Self>, method: &'static Method, args: Args) -> Result<String, Failure> {
         let server = self.clone();
-        self.limited(method.search, move |check| server.api.call(method.name, &args, check)).await
+        self.limited(method.needs_place(&args), move |deadline, check| {
+            server.api.call(method.name, &args, deadline, check)
+        })
+        .await
     }
 
     /// Runs work on a blocking thread. A search holds its place until it
@@ -220,7 +223,9 @@ impl<E: Engine + 'static> Server<E> {
     pub(crate) async fn limited<T: Send + 'static>(
         &self,
         search: bool,
-        work: impl FnOnce(&dyn Fn() -> Result<(), Error>) -> Result<T, Failure> + Send + 'static,
+        work: impl FnOnce(Instant, &dyn Fn() -> Result<(), Error>) -> Result<T, Failure>
+            + Send
+            + 'static,
     ) -> Result<T, Failure> {
         let limit = self.limits.search_time;
         let place = if search {
@@ -239,7 +244,7 @@ impl<E: Engine + 'static> Server<E> {
         let deadline = Instant::now() + limit;
         let work = tokio::task::spawn_blocking(move || {
             let _place = place;
-            work(&|| {
+            work(deadline, &|| {
                 if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
                     return Err(Error::Query("context deadline exceeded".into()));
                 }

@@ -181,3 +181,7 @@ fn tidy<E: Engine>(store: &Store<E>) {
         std::thread::sleep(Duration::from_secs(10));
     }
 }
+
+#[cfg(test)]
+#[path = "main_test.rs"]
+mod tests;

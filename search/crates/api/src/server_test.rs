@@ -74,7 +74,7 @@ async fn start_with(
     limits: Limits,
     node: &str,
 ) -> u16 {
-    let store = Store::open_redb(dir.join("index"), 1 << 20).unwrap();
+    let store = Store::open_fjall(dir.join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
     let evm = EvmIndex::open(dir.join("evm"), 1).unwrap();
     evm.append(evm_blocks).unwrap();
@@ -273,7 +273,9 @@ async fn quotes_in_a_url_need_no_escapes() {
     }
     stream.read_to_string(&mut replies).await.unwrap();
     assert_eq!(replies.matches("HTTP/1.1 200").count(), 3, "{replies}");
-    assert_eq!(replies.matches(r#""total_count":"2""#).count(), 2, "{replies}");
+    // "again" is at heights 1 and 3, and only its last inclusion counts.
+    assert_eq!(replies.matches(r#""total_count":"2""#).count(), 1, "{replies}");
+    assert_eq!(replies.matches(r#""total_count":"1""#).count(), 1, "{replies}");
     assert!(replies.contains(r#""id":"\u003c\"é\u003e""#), "{replies}");
 }
 
@@ -412,3 +414,6 @@ async fn health_fails_while_the_ethereum_index_is_behind() {
         assert_eq!(get(port, "/health").await.0, status);
     }
 }
+
+#[path = "limits_test.rs"]
+mod limits;
