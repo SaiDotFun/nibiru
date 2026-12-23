@@ -82,7 +82,7 @@ type tipAnswer struct {
 	// newest is the node's height before the request.
 	newest, bound int64
 	// covered is the highest height the service had indexed just before a
-	// request with a bound above newest.
+	// request with a bound above newest, and at the same time as any other.
 	covered int64
 	reply   Response
 }
@@ -107,17 +107,29 @@ func askAtTip(service server, newest int64) ([]tipAnswer, error) {
 		var group errgroup.Group
 		for i, method := range tipMethods {
 			a := &answers[int(bound-newest)*len(tipMethods)+i]
-			*a = tipAnswer{method: method, newest: newest, bound: bound, covered: cosmos}
-			if method == "eth_getLogs" {
-				a.covered = eth
-			}
+			*a = tipAnswer{method: method, newest: newest, bound: bound}
 			group.Go(func() (err error) {
 				a.reply, err = service.upTo(a.method, a.low(), a.bound)
 				return err
 			})
 		}
+		if bound == newest {
+			// Not before the requests, which would come later then.
+			group.Go(func() (err error) {
+				cosmos, eth, err = service.covered()
+				return err
+			})
+		}
 		if err := group.Wait(); err != nil {
 			return nil, err
+		}
+		for i := range answers {
+			if a := &answers[i]; a.bound == bound {
+				a.covered = cosmos
+				if a.method == "eth_getLogs" {
+					a.covered = eth
+				}
+			}
 		}
 	}
 	return answers, nil
