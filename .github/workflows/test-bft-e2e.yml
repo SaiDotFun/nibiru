@@ -15,13 +15,17 @@ name: "Nibiru BFT e2e"
 
 on:
   pull_request:
+    # ready_for_review runs the complete set that a draft leaves out.
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "0 4 * * *" # Nightly at 04:00 UTC
   workflow_dispatch:
 
+# A newer run replaces an older one on a pull request or branch. Runs on main,
+# release branches and tags each get their own group, so all of them finish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -39,7 +43,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
-      bft: ${{ steps.filter.outputs.bft }}
+      bft: ${{ steps.decide.outputs.bft }}
     steps:
       - uses: actions/checkout@v7
 
@@ -53,6 +57,20 @@ jobs:
               - "go.mod"
               - "go.sum"
               - ".github/workflows/test-bft-e2e.yml"
+            # Drafts: go.mod and go.sum alone do not count.
+            bft-draft:
+              - "bft/**"
+              - ".github/workflows/test-bft-e2e.yml"
+
+      - name: Choose the draft or the complete filter
+        id: decide
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BFT: ${{ steps.filter.outputs.bft }}
+          BFT_DRAFT: ${{ steps.filter.outputs.bft-draft }}
+        run: |
+          if [[ "$DRAFT" == true ]]; then BFT="$BFT_DRAFT"; fi
+          echo "bft=$BFT" >> "$GITHUB_OUTPUT"
 
   e2e-ci:
     needs: changes
