@@ -152,6 +152,7 @@ func TestLiveSwitch(t *testing.T) {
 	require.ErrorIs(t, finish(6), flatswitch.ErrPassed)
 	require.ErrorContains(t, finish(8), "the switch needs 7")
 	height, hash = info()
+	require.Equal(t, last.Version, height)
 	require.NotEqual(t, last.Hash, hash, "a refused switch changes nothing")
 	require.NoError(t, finish(7))
 	for range 2 { // a restart before the first flat block changes nothing
