@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
@@ -149,6 +150,10 @@ which accepts a path for the resulting pprof file.
 				}
 			}
 
+			if err := dbconvert.BeforeStart(serverCtx, withTM); err != nil {
+				return err
+			}
+
 			clientCtx, err := client.GetClientQueryContext(cmd)
 			if err != nil {
 				return err
@@ -203,6 +208,8 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().Uint(sdkserver.FlagInvCheckPeriod, 0, "Assert registered invariants every N blocks")
 	cmd.Flags().Uint64(sdkserver.FlagMinRetainBlocks, 0, "Minimum block height offset during ABCI commit to prune Tendermint blocks")
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
+
+	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
 	cmd.Flags().Bool(GRPCEnable, config.DefaultGRPCEnable, "Define if the gRPC server should be enabled")
@@ -300,6 +307,9 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	err = svr.Start()
 	if err != nil {
 		tmos.Exit(err.Error())
+	}
+	if err := dbconvert.MarkStarted(home); err != nil {
+		return err
 	}
 
 	defer func() {
@@ -409,6 +419,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 				_ = tmNode.Stop()
 			}
 		}()
+		if err := dbconvert.MarkStarted(home); err != nil {
+			return err
+		}
 	}
 
 	// Add the tx service to the gRPC router. We only need to register this

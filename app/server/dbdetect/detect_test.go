@@ -1,7 +1,6 @@
 package dbdetect
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +8,7 @@ import (
 	"github.com/cockroachdb/pebble"
 	"github.com/stretchr/testify/require"
 	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/util"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 )
@@ -19,6 +19,8 @@ func writeLevel(t *testing.T, dir string, keys ...string) {
 	for _, key := range keys {
 		require.NoError(t, db.Put([]byte(key), []byte("v"), nil))
 	}
+	// Move the log into tables, so that .ldb files exist when there is data.
+	require.NoError(t, db.CompactRange(util.Range{}))
 	require.NoError(t, db.Close())
 }
 
@@ -39,17 +41,10 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-func manyKeys() (keys []string) {
-	for i := range 60_000 {
-		keys = append(keys, fmt.Sprintf("s/%0100d", i))
-	}
-	return keys
-}
-
 func TestDetectEngine(t *testing.T) {
 	level, bigLevel := filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")
 	writeLevel(t, level)
-	writeLevel(t, bigLevel, manyKeys()...)
+	writeLevel(t, bigLevel, "s/latest")
 	ldb, err := filepath.Glob(filepath.Join(bigLevel, "*.ldb"))
 	require.NoError(t, err)
 	require.NotEmpty(t, ldb)
