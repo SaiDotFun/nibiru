@@ -30,11 +30,14 @@ from localnet4 import CHAIN_ID, block_id, edit, imported, returned
 TRIES = 5  # per kill: a small state restores in milliseconds
 
 
+def log(net):
+    with open(net.log) as f:
+        return re.sub(r"\x1b\[[0-9;]*m", "", f.read())
+
+
 def logged(net, message):
     """Heights of every log line with message, oldest first."""
-    with open(net.log) as f:
-        text = re.sub(r"\x1b\[[0-9;]*m", "", f.read())
-    return [int(h) for h in re.findall(rf"{message}\b.*?\bheight=(\d+)", text)]
+    return [int(h) for h in re.findall(rf"{message}\b.*?\bheight=(\d+)", log(net))]
 
 
 def wait_for(ready, what, limit=90):
@@ -209,6 +212,7 @@ def milestone(nodes, flat_import, out):
     restored = logged(b, "Snapshot restored")
     if not check(len(restored) == 1 and restored[0] > H, f"b restored one snapshot: {restored}"):
         raise Failed(f"b did not join, see {b.log}")
+    check("discarded an unfinished snapshot restore" in log(b), "b discarded the half-restored state")
     S = restored[0]
     check(codes(b) == codes(a), f"b has all {codes(a)} Wasm codes")
     b.wait(S + 1)
