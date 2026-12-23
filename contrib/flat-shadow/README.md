@@ -72,7 +72,11 @@ contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
   with `--hard`.
   - `--live-switch`: the nodes import while they run and switch at a restart.
     `--bulk 150000` makes the import last long enough to watch.
+    Each node restarts right after its own stop, as under a supervisor. Do not wait
+    for all of them: two of four can stop with a block that the others still need.
   - `--late-node`: one node block-syncs to the switch height after the others.
+  - `--two-behind`: first, on copies, two nodes are blocks behind when the other two
+    stop. They must get the missing blocks from those once these run on flat.
   - `--old-heights`: with either one, compares answers for heights below the switch
     with those of a copy on IAVL.
   - `--kills`: also stops nodes with SIGKILL, one of them in each phase of the live
