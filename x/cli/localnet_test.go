@@ -258,6 +258,65 @@ func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
 	}
 }
 
+// --from starts a copy of a prepared home and never replaces an existing one.
+func TestLocalnetScriptFromPreparedHome(t *testing.T) {
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	dir := t.TempDir()
+	writeFile := func(path, contents string, mode os.FileMode) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(contents), mode))
+	}
+	calls := filepath.Join(dir, "calls")
+	writeFile(filepath.Join(dir, "nibiru"), "#!/bin/bash\necho \"$*\" >> \"$CALLS\"\n", 0o700)
+	prepared := filepath.Join(dir, "prepared")
+	preparedGenesis := `{"chain_id":"nibiru-localnet-0"}`
+	writeFile(filepath.Join(prepared, "config", "genesis.json"), preparedGenesis, 0o600)
+	other := filepath.Join(dir, "other")
+	writeFile(filepath.Join(other, "config", "genesis.json"), `{"chain_id":"cataclysm-1"}`, 0o600)
+	used := filepath.Join(dir, "used")
+	writeFile(filepath.Join(used, "keyring-test", "key"), "keep", 0o600)
+
+	run := func(home string, args ...string) (string, error) {
+		cmd := exec.Command("bash", append([]string{"localnet.sh"}, args...)...)
+		cmd.Env = append(cmd.Environ(), "PATH="+dir+":"+os.Getenv("PATH"),
+			"BINARY=nibiru", "NIBIRU_LOCALNET_HOME="+home, "CALLS="+calls)
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+
+	for _, tc := range []struct {
+		home, message string
+		args          []string
+	}{
+		{used, "is not empty", []string{"--from", prepared}},
+		{filepath.Join(dir, "new"), "is not a prepared", []string{"--from", other}},
+		{filepath.Join(dir, "new"), "uses a finished genesis", []string{"--from", prepared, "--wasm", "a.wasm"}},
+	} {
+		output, err := run(tc.home, tc.args...)
+		require.Error(t, err)
+		require.Contains(t, output, tc.message)
+	}
+	require.NoFileExists(t, calls, "a rejected home must not start or reset a node")
+	kept, err := os.ReadFile(filepath.Join(used, "keyring-test", "key"))
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(kept))
+
+	home := filepath.Join(dir, "new")
+	output, err := run(home, "--from", prepared)
+	require.NoError(t, err, output)
+	copied, err := os.ReadFile(filepath.Join(home, "config", "genesis.json"))
+	require.NoError(t, err)
+	require.Equal(t, preparedGenesis, string(copied))
+	recorded, err := os.ReadFile(calls)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(recorded), "\n"), "only the start command should run")
+	require.Contains(t, string(recorded), "start --home "+home)
+}
+
 func TestLocalnetScriptChecksTCPBindBeforeStoppingNodes(t *testing.T) {
 	requireSplitBash(t)
 	const fixture = `
