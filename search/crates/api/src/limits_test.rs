@@ -14,7 +14,7 @@ async fn serve(
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_fjall(dir.path().join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
-    let evm = EvmIndex::open(dir.path().join("evm"), 1).unwrap();
+    let evm = EvmIndex::open(dir.path().join("evm"), "test-1", 1).unwrap();
     evm.append(blocks).unwrap();
     let progress = Arc::new(Progress::default());
     if let Some(latest) = latest {
@@ -527,7 +527,7 @@ fn a_transaction_indexed_during_its_lookup_is_found() {
     progress.saw(4);
     let api = Api {
         store: Arc::new(Store::new(engine).unwrap()),
-        evm: Arc::new(EvmIndex::open(dir.path().join("evm"), 1).unwrap()),
+        evm: Arc::new(EvmIndex::open(dir.path().join("evm"), "test-1", 1).unwrap()),
         node: Node::new(vec!["http://127.0.0.1:1".into()], Duration::from_secs(1)),
         progress,
         first_height: 1,

@@ -48,14 +48,12 @@ pub fn call(
             };
             Ok(logs.iter().map(log_json).collect())
         }),
-        // A receipt method reads one block at most, so one check is enough.
         "eth_getTransactionReceipt" => argument(params, |p| fixed(p, "hash")).and_then(|hash| {
             check()?;
             Ok(index.receipt(&hash)?.map_or(Value::Null, |(r, logs)| receipt_json(&r, &logs)))
         }),
         "eth_getBlockReceipts" => argument(params, block_id).and_then(|id| {
-            check()?;
-            let receipts = index.block_receipts(id)?;
+            let receipts = index.block_receipts(id, check)?;
             let json = |all: Vec<(Receipt, Vec<Log>)>| {
                 all.iter().map(|(r, logs)| receipt_json(r, logs)).collect()
             };

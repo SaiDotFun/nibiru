@@ -28,8 +28,9 @@ pub(crate) async fn reply<E: Engine + 'static>(
     let size = |result: &std::result::Result<String, RpcError>| {
         result.as_ref().map_or(0, String::len)
     };
-    // Wallets poll for receipts, and one costs a few reads, like `tx`.
-    let result = server.limited(method == "eth_getLogs", size, move |deadline, check| {
+    // Wallets poll for a receipt, and one costs a few reads, like `tx`.
+    let search = matches!(method, "eth_getLogs" | "eth_getBlockReceipts");
+    let result = server.limited(search, size, move |deadline, check| {
         let result = call(&evm, Limits::default(), method, &params, check)
             .expect("the method is in the list");
         if result.as_ref().is_err_and(|e| e.message == TIME_LIMIT) && Instant::now() >= deadline {

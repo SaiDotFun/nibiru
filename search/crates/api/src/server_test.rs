@@ -88,7 +88,7 @@ fn server(
 ) -> Arc<Server<Fjall>> {
     let store = Store::open_fjall(dir.join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
-    let evm = EvmIndex::open(dir.join("evm"), 1).unwrap();
+    let evm = EvmIndex::open(dir.join("evm"), "test-1", 1).unwrap();
     evm.append(evm_blocks).unwrap();
     let progress = Arc::new(Progress::default());
     progress.saw(blocks.last().map_or(0, |b| b.height));
@@ -366,8 +366,10 @@ async fn slow_and_surplus_searches_end_with_an_error() {
     let busy = "too many searches are running, try again";
     assert_eq!((status, &body["error"]["data"]), (500, &busy.into()));
     let eth = |method, param| format!(r#"{{"id":1,"method":"{method}","params":[{param}]}}"#);
-    let (_, body) = post(port, &eth("eth_getLogs", "{}")).await;
-    assert_eq!(body["error"]["message"], busy);
+    for (method, param) in [("eth_getLogs", "{}"), ("eth_getBlockReceipts", r#""0x1""#)] {
+        let (_, body) = post(port, &eth(method, param)).await;
+        assert_eq!(body["error"]["message"], busy, "{method}");
+    }
     // Health and receipts still answer while searches are blocked.
     let hash = format!(r#""0x{}""#, "00".repeat(32));
     let (_, body) = post(port, &eth("eth_getTransactionReceipt", &hash)).await;
