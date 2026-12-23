@@ -191,6 +191,8 @@ def switch_live(nets, H):
     victim.stop(signal.SIGKILL)
     victim.start_flat()
     until(victim, lambda: "following the node" in victim.output(), "follows again")
+    # The copy opens before the handshake that logs the height of the node.
+    until(victim, lambda: "Completed ABCI Handshake" in victim.output(), "opens its own store")
     copy = int(re.search(r"following the node.*?from_height\W+(\d+)", victim.output())[1])
     app = victim.app_info()[0]
     check(copy < app, f"kill 2 hit the catch-up: the copy was at {copy}, the node at {app}")
