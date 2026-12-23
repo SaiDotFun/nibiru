@@ -53,6 +53,8 @@ impl Wal {
             .recursive(true)
             .mode(0o700)
             .create(directory(&path))?;
+        // Otherwise a power cut could take a new directory, and the log with it.
+        sync_directory(directory(&path))?;
         let file = open_current(&path)?;
         let size = file.get_ref().metadata()?.len();
         let mut wal = Self {
