@@ -158,7 +158,9 @@ func (m *Mark) next(db *pebble.DB) (err error) {
 }
 
 // matches compares summaries with the store hashes in info. A summary that info
-// does not list must be empty: the store was deleted.
+// does not list must be empty: the store was deleted. This is stricter than
+// multi, which also opens a database whose binary stopped mounting a store
+// without deleting it. A copy that follows IAVL never crosses such a change.
 func matches(info *types.CommitInfo, summaries map[string]lthash.Summary) error {
 	listed := map[string]bool{}
 	for _, store := range info.StoreInfos {
