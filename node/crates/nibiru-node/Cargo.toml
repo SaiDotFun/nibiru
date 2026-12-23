@@ -10,6 +10,7 @@ nibiru-bft-proto = { path = "../bft-proto" }
 nibiru-bft-types = { path = "../bft-types" }
 nibiru-node-abci = { path = "../abci" }
 nibiru-node-ante = { path = "../ante" }
+nibiru-node-evm = { path = "../evm" }
 nibiru-node-fees = { path = "../fees" }
 nibiru-node-store = { path = "../store" }
 nibiru-node-tx = { path = "../tx" }
@@ -24,6 +25,7 @@ base64 = "0.22"
 bech32 = "0.11"
 hex = "0.4"
 sha2 = "0.10"
+revm = { version = "=43.0.3", default-features = false, features = ["serde"] }
 thiserror.workspace = true
 
 [dev-dependencies]

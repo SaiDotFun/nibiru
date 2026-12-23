@@ -1,8 +1,9 @@
 //! Routes messages and queries to the modules, and gives contracts their view
 //! of the rest of the chain.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use nibiru_node_ante::EvmMempool;
 use nibiru_node_fees::{
     self as fees, check_recipient, check_send_enabled, Bank, BankModule, Coin,
     GasKv, MinGasPrice, NativeBank, MSG_MULTI_SEND, MSG_SEND, U256,
@@ -29,6 +30,7 @@ const WASM_PREFIX: &str = "/cosmwasm.wasm.v1.";
 pub(crate) struct Modules {
     pub wasm: WasmHost,
     pub min_gas_prices: Vec<MinGasPrice>,
+    pub evm_mempool: Mutex<EvmMempool>,
 }
 
 impl Modules {
@@ -39,6 +41,7 @@ impl Modules {
         Ok(Self {
             wasm: WasmHost::new(config, Arc::new(NodeChain))?,
             min_gas_prices,
+            evm_mempool: Mutex::default(),
         })
     }
 

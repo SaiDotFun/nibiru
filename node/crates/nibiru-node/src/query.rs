@@ -105,6 +105,9 @@ impl NodeApp {
         if let Some(method) = path.strip_prefix("/cosmwasm.wasm.v1.Query/") {
             return self.contract_query(state, method, data);
         }
+        if let Some(method) = path.strip_prefix("/eth.evm.v1.Query/") {
+            return crate::evm_query::answer(state, method, data);
+        }
         match path {
             "/cosmos.tx.v1beta1.Service/Simulate" => self.simulate_request(data),
             _ => {

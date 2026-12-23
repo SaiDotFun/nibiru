@@ -246,6 +246,9 @@ impl Application for NodeApp {
         let mode = if recheck { Mode::Recheck } else { Mode::Check };
         let Check { env, state, .. } = &mut *lock(&self.check)?;
         let r = self.modules.run_tx(env, state, mode, &request.tx)?;
+        if recheck && r.code != 0 {
+            self.modules.forget_ethereum(&request.tx);
+        }
         Ok(ResponseCheckTx {
             code: r.code,
             data: r.data.into(),
@@ -380,18 +383,21 @@ impl Application for NodeApp {
             .begin_block(&self.modules, &mut state, &block)
             .map_err(failed)?;
         let mut env = Env::new(&state, ctx.clone(), last_committed)?;
+        env.evm.header = Some(header.clone());
         let mut tx_results = Vec::with_capacity(request.txs.len());
         for tx in &request.txs {
             let r =
                 self.modules
                     .run_tx(&mut env, &mut state, Mode::Deliver, tx)?;
+            self.modules.forget_ethereum(tx);
             tx_results.push(exec_result(r));
         }
 
-        let end = self
+        let mut end = self
             .steps
             .end_block(&self.modules, &mut state, &block)
             .map_err(failed)?;
+        end.extend(crate::evm::end(&mut state, &env.evm).map_err(failed)?);
         let mut events = phase_events(begin, "BeginBlock");
         events.extend(phase_events(end, "EndBlock"));
 

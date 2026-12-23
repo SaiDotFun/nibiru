@@ -10,6 +10,10 @@
 mod app;
 mod block;
 mod error;
+mod evm;
+mod evm_call;
+mod evm_proposal;
+mod evm_query;
 mod genesis;
 mod localnet;
 mod modules;
