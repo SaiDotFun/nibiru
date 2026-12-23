@@ -84,7 +84,8 @@ def differences(vector: dict, result: dict) -> list[str]:
         want = f"{result.get('codespace', '')}/{result['code']}"
         return [] if got == want else [f"code {got}, chain {want}"]
     out = []
-    if int(result["gas_wanted"]) != vector["gas_wanted"]:
+    # The chain writes the 64 bits as a signed number.
+    if int(result["gas_wanted"]) % 2**64 != vector["gas_wanted"]:
         out.append(f"gas wanted {vector['gas_wanted']}, chain {result['gas_wanted']}")
     if int(result["gas_used"]) < vector["gas_used"]:
         out.append(f"gas used {vector['gas_used']} is over the chain's {result['gas_used']}")
