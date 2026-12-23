@@ -77,6 +77,13 @@ fn random_blocks_match_a_model_across_reopen_and_pruning() {
         for height in first..first + 14 {
             let batch = random_batch(rng);
             let state = next_state(&model, &batch);
+            // Asking for the hash first, even twice, changes nothing.
+            for _ in 0..rng.below(3) {
+                assert_eq!(
+                    store.next_app_hash(height, &batch).unwrap(),
+                    hash_of(&state)
+                );
+            }
             assert_eq!(store.commit(height, batch).unwrap(), hash_of(&state));
             model.insert(height, state);
             match rng.below(5) {
@@ -506,6 +513,45 @@ fn a_view_is_not_affected_by_later_commits_or_pruning() {
     }
 }
 
+/// Every record in the database, including history and metadata.
+fn dump(store: &FlatStore) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let table = store.latest().unwrap().table;
+    let records = table.range(..).unwrap();
+    records
+        .map(|r| {
+            r.map(|(k, v)| (k.value().to_vec(), v.value().to_vec()))
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn asking_for_the_next_app_hash_changes_nothing() {
+    let store = open_disk(&Disk::default());
+    let set = |key: Vec<u8>| Batch::from([(key, Some(b"v".to_vec()))]);
+    let good = set(store_key("a", b"k"));
+    let unmounted = set(store_key("unknown", b"k"));
+    // `next` is the first height for the empty store, then the one after 5.
+    for next in [5, 6] {
+        let state = |s: &FlatStore| (s.height(), s.app_hash(), dump(s));
+        let before = state(&store);
+        let hash = store.next_app_hash(next, &good).unwrap();
+        assert_eq!(store.next_app_hash(next, &good).unwrap(), hash);
+        assert!(store.next_app_hash(next, &unmounted).is_err());
+        assert!(store.next_app_hash(0, &good).is_err());
+        if next == 6 {
+            assert!(store.next_app_hash(5, &good).is_err());
+            assert!(store.next_app_hash(7, &good).is_err());
+        }
+        assert_eq!(state(&store), before);
+        // Another block may be committed than the one asked about.
+        let other = set(store_key("a", &[next as u8]));
+        let want = store.next_app_hash(next, &other).unwrap();
+        assert_eq!(store.commit(next, other).unwrap(), want);
+        assert_ne!(want, hash);
+    }
+}
+
 #[test]
 fn invalid_commits_change_nothing() {
     let store = open_disk(&Disk::default());
@@ -655,8 +701,18 @@ fn an_upgrade_adds_and_removes_stores_at_its_first_commit() {
         assert_eq!((store.height(), store.app_hash()), (1, hash));
     }
     let store = FlatStore::upgrade_db(db(), &new, 2).unwrap();
+    assert!(store.next_app_hash(2, &Batch::from([set("ibc")])).is_err());
     assert!(store.commit(2, Batch::from([set("ibc")])).is_err());
-    let hash = store.commit(2, Batch::from([set("sudo")])).unwrap();
+    // Deleting a record of the removed store is allowed and makes no difference.
+    let block = Batch::from([set("sudo"), (store_key("ibc", b"k"), None)]);
+    let next = store.next_app_hash(2, &block).unwrap();
+    assert_eq!(
+        next,
+        store.next_app_hash(2, &Batch::from([set("sudo")])).unwrap()
+    );
+    assert_eq!((store.height(), store.app_hash()), (1, hash));
+    let hash = store.commit(2, block).unwrap();
+    assert_eq!(hash, next);
 
     // The result is that of a store that never had the removed one.
     let fresh = FlatStore::from_db(

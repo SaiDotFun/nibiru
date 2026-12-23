@@ -347,17 +347,48 @@ fn pruning_keeps_the_newest_snapshots() {
             .create(&source.at(height).unwrap(), |_| Ok(()))
             .unwrap();
     }
-    // A leftover of a crash is not a snapshot.
+    // A leftover of a crash is not a snapshot, nor is a folder without its
+    // info file.
     fs::create_dir_all(dir.path().join("create.tmp")).unwrap();
+    fs::create_dir_all(dir.path().join("1")).unwrap();
+    let heights = || -> Vec<u64> {
+        snapshots.list().unwrap().iter().map(|s| s.height).collect()
+    };
+    snapshots.prune(0).unwrap();
+    assert_eq!(heights(), [5, 3, 2]);
     snapshots.prune(2).unwrap();
-    let heights: Vec<u64> =
-        snapshots.list().unwrap().iter().map(|s| s.height).collect();
-    assert_eq!(heights, [5, 3]);
+    assert_eq!(heights(), [5, 3]);
     // What `list` sees when it read the heights just before the prune.
     assert_eq!(snapshots.info(2).unwrap(), None);
     // A damaged snapshot is still an error.
     fs::write(dir.path().join("3/snapshot"), [0xff]).unwrap();
     assert!(snapshots.list().is_err());
+}
+
+#[test]
+fn a_restore_succeeds_even_if_the_snapshot_cannot_be_kept() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let source = sample();
+    let made = Snapshots::open(a.path()).unwrap();
+    let snapshot = made.create(&source.latest().unwrap(), |_| Ok(())).unwrap();
+    // A file where the snapshot's folder should go.
+    fs::write(b.path().join(snapshot.height.to_string()), b"").unwrap();
+    let mut restore = Snapshots::open(b.path())
+        .unwrap()
+        .restore(snapshot.clone())
+        .unwrap();
+    for i in 0..snapshot.chunks {
+        let chunk = made.load_chunk(snapshot.height, snapshot.format, i);
+        restore.add_chunk(&chunk.unwrap().unwrap()).unwrap();
+    }
+    let target = empty(&GO_STORES);
+    restore
+        .finish(&target, source.app_hash(), |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        (target.height(), target.app_hash()),
+        (snapshot.height, source.app_hash())
+    );
 }
 
 /// Writes a snapshot for `testdata/snapshot.go read` when asked to.

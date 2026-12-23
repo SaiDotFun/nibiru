@@ -92,8 +92,12 @@ impl Snapshots {
         }
     }
 
-    /// Deletes all but the newest `keep` snapshots.
+    /// Deletes all but the newest `keep` snapshots. 0 keeps all, as Go's
+    /// `snapshot-keep-recent` does.
     pub fn prune(&self, keep: usize) -> Result<()> {
+        if keep == 0 {
+            return Ok(());
+        }
         for height in self.heights()?.into_iter().skip(keep) {
             // Renamed first, so that a crash cannot leave half a snapshot listed.
             let gone = self.staging("prune")?;
@@ -231,7 +235,12 @@ impl Restore {
         };
         let mut items = ItemReader::new(chunks);
         store.restore(self.snapshot.height, app_hash, &mut items, extensions)?;
-        publish(&self.dir, &self.staging, &self.snapshot)
+        // The store is complete, so the node can go on without serving this.
+        if let Err(e) = publish(&self.dir, &self.staging, &self.snapshot) {
+            let height = self.snapshot.height;
+            eprintln!("restored snapshot of height {height} was not kept: {e}");
+        }
+        Ok(())
     }
 }
 

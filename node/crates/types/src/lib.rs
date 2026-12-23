@@ -51,6 +51,9 @@ pub trait StateStore: Send + Sync {
     fn app_hash(&self) -> [u8; 32];
     fn latest(&self) -> Result<Self::View>;
     fn at(&self, height: u64) -> Result<Self::View>;
+    /// The app hash that `commit` would return for the same arguments. Writes
+    /// nothing. Consensus needs it from `FinalizeBlock`, before `Commit`.
+    fn next_app_hash(&self, height: u64, batch: &Batch) -> Result<[u8; 32]>;
     fn commit(&self, height: u64, batch: Batch) -> Result<[u8; 32]>;
 }
 
