@@ -131,6 +131,7 @@ func waitForRecovery(ctx context.Context, node *e2e.Node, service string) (*rpct
 	if err != nil || node.Mode == e2e.ModeLight {
 		return status, err
 	}
+	var seedAddress string
 	if node.Mode == e2e.ModeSeed {
 		// Seeds can disconnect immediately after exchanging addresses.
 		out, err := docker.ExecComposeOutput(ctx, node.Testnet.Dir, "port", service, "26656")
@@ -141,11 +142,7 @@ func waitForRecovery(ctx context.Context, node *e2e.Node, service string) (*rpct
 		if err != nil {
 			return nil, err
 		}
-		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
-		if err != nil {
-			return nil, err
-		}
-		return status, conn.Close()
+		seedAddress = net.JoinHostPort("127.0.0.1", port)
 	}
 	height := status.SyncInfo.LatestBlockHeight
 	client, err := node.Client()
@@ -158,6 +155,9 @@ func waitForRecovery(ctx context.Context, node *e2e.Node, service string) (*rpct
 	for {
 		select {
 		case <-ctx.Done():
+			if seedAddress != "" {
+				return nil, fmt.Errorf("seed P2P %s unavailable (last error %v): %w", seedAddress, err, ctx.Err())
+			}
 			return nil, fmt.Errorf("waiting for progress beyond %d and peers (last peer count %d, last RPC error %v): %w", height, peers, err, ctx.Err())
 		case <-timer.C:
 			info, rpcErr := client.NetInfo(ctx)
@@ -166,6 +166,18 @@ func waitForRecovery(ctx context.Context, node *e2e.Node, service string) (*rpct
 				continue
 			}
 			peers = info.NPeers
+			if seedAddress != "" {
+				if !info.Listening {
+					continue
+				}
+				var conn net.Conn
+				conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", seedAddress)
+				if err == nil {
+					return status, conn.Close()
+				}
+				continue
+			}
+
 			status, err = client.Status(ctx)
 			if err == nil && recovered(status, peers, height) {
 				return status, nil
