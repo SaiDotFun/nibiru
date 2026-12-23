@@ -374,4 +374,4 @@ fn without_spaces(json: &str) -> String {
 
 #[cfg(test)]
 #[path = "native_test.rs"]
-mod tests;
+pub(crate) mod tests;

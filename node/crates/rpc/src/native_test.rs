@@ -69,12 +69,12 @@ impl EvidencePool for Empty {
     fn report_conflicting_votes(&self, _: Vote, _: Vote) {}
 }
 
-const NO_LIMITS: TxLimits = TxLimits {
+pub(crate) const NO_LIMITS: TxLimits = TxLimits {
     max_bytes: i64::MAX,
     max_gas: -1,
 };
 
-fn parts(
+pub(crate) fn parts(
     store: Arc<Store>,
     app: Arc<dyn Application>,
     pool_config: PoolConfig,

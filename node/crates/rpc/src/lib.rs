@@ -14,6 +14,8 @@ pub mod json;
 pub mod jsonrpc;
 mod methods;
 mod native;
+#[cfg(test)]
+mod node_test;
 mod query;
 mod results;
 mod server;
