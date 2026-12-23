@@ -416,16 +416,80 @@ fn answers_on_its_four_servers() {
     node.stop();
 }
 
+/// Why the program ends with 1, without a signal.
+fn refusal(home: &Path) -> String {
+    let mut process = program(home).stderr(Stdio::piped()).spawn().unwrap();
+    let mut why = String::new();
+    let errors = process.stderr.as_mut().unwrap();
+    errors.read_to_string(&mut why).unwrap();
+    assert_eq!(process.wait().unwrap().code(), Some(1), "{why}");
+    why
+}
+
+/// A home whose node follows a peer that does not answer.
+fn follow_nobody(home: &Path) {
+    let id = "ab".repeat(20);
+    let config = format!(
+        "[rpc]\nladdr = 'tcp://127.0.0.1:0'\n\
+         [p2p]\nladdr = 'tcp://127.0.0.1:0'\n\
+         persistent_peers = '{id}@127.0.0.1:1'"
+    );
+    std::fs::write(home.join("config/config.toml"), config).unwrap();
+}
+
+#[test]
+fn a_follower_serves_what_it_has_and_takes_no_transactions() {
+    let home = tempfile::tempdir().unwrap();
+    let (a, b) = (Wallet::new(1), Wallet::new(2).address());
+    write_home(home.path(), CHAIN, &[&a]);
+    let node = Running::start(home.path());
+    node.send(&a.send(0, &b, 5), &b, "5");
+    let height = node.stop();
+
+    follow_nobody(home.path());
+    let node = Running::start(home.path());
+    assert_eq!(node.height, height);
+    assert_eq!(node.balance(&b), "5");
+    assert_eq!(node.rpc("status")["sync_info"]["catching_up"], true);
+    assert_eq!(node.rpc("net_info")["n_peers"], "0");
+    assert_eq!(node.rpc("num_unconfirmed_txs")["total"], "0");
+    let tx = hex::encode(a.send(1, &b, 7));
+    let url = format!("http://{}/broadcast_tx_sync?tx=0x{tx}", node.rpc);
+    let error = get(&url)["error"].to_string();
+    assert!(error.contains("only follows the chain"), "{error}");
+    assert_eq!(node.stop(), height);
+}
+
+#[test]
+fn a_follower_whose_index_refuses_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let a = Wallet::new(1);
+    write_home(home.path(), CHAIN, &[&a]);
+    Running::start(home.path()).stop();
+    let old = home.path().join("old");
+    let data = home.path().join("rust-data");
+    let copied = Command::new("cp").arg("-r").args([&data, &old]).status();
+    assert!(copied.unwrap().success());
+    // An index that is ahead of the blocks.
+    let b = Wallet::new(2).address();
+    let node = Running::start(home.path());
+    node.send(&a.send(0, &b, 5), &b, "5");
+    node.stop();
+    std::fs::remove_dir_all(old.join("index")).unwrap();
+    std::fs::rename(data.join("index"), old.join("index")).unwrap();
+    std::fs::remove_dir_all(&data).unwrap();
+    std::fs::rename(&old, &data).unwrap();
+
+    follow_nobody(home.path());
+    let why = refusal(home.path());
+    assert!(why.contains("Delete the index"), "{why}");
+}
+
 #[test]
 fn refuses_a_chain_that_is_not_a_localnet() {
     let home = tempfile::tempdir().unwrap();
     write_home(home.path(), "nibiru-testnet-2", &[&Wallet::new(1)]);
-    let mut process =
-        program(home.path()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut why = String::new();
-    let errors = process.stderr.as_mut().unwrap();
-    errors.read_to_string(&mut why).unwrap();
-    assert!(!process.wait().unwrap().success());
+    let why = refusal(home.path());
     assert!(why.contains("nibiru-testnet-2"), "{why}");
     assert!(!home.path().join("rust-data").exists());
 }

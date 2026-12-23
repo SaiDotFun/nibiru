@@ -243,7 +243,8 @@ async fn open(home: &Path, config: Config, rpc: SocketAddr) -> Result<Opened> {
 
     let (report, failed) = mpsc::channel(1);
     let committed = source.executor.subscribe();
-    spawn_blocking(move || {
+    let blocks = source.blocks;
+    let served = spawn_blocking(move || -> Result<_> {
         let store = source.store;
         let height = store.height()?;
         let dir = data.join("index");
@@ -265,17 +266,30 @@ async fn open(home: &Path, config: Config, rpc: SocketAddr) -> Result<Opened> {
             switch: source.switch,
             public_key,
         };
-        Ok(Opened {
-            blocks: source.blocks,
-            index,
-            committed,
-            node: Arc::new(NativeNode::new(parts, &file)?),
-            store,
-            height,
-            failed,
-        })
+        let node = Arc::new(NativeNode::new(parts, &file)?);
+        Ok((index, node, store, height))
+    });
+    let (index, node, store, height) = match served.await? {
+        Ok(served) => served,
+        Err(e) => {
+            // It is running already, unlike the other kind.
+            if let Blocks::Follower(follower) = blocks {
+                if let Err(e) = follower.node.stop().await {
+                    eprintln!("block sync: {e}");
+                }
+            }
+            return Err(e);
+        }
+    };
+    Ok(Opened {
+        blocks,
+        index,
+        committed,
+        node,
+        store,
+        height,
+        failed,
     })
-    .await?
 }
 
 async fn listen(

@@ -30,10 +30,15 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 toml = "0.8"
 
 [dev-dependencies]
+anyhow = "1"
 base64 = "0.22"
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+nibiru-node-abci = { path = "../abci" }
 nibiru-node-ante = { path = "../ante" }
+nibiru-node-replay = { path = "../replay" }
+nibiru-node-store = { path = "../store" }
 nibiru-node-tx = { path = "../tx" }
+nibiru-node-types.workspace = true
 nibiru-std.workspace = true
 prost.workspace = true
 prost-types = "0.12.3"
