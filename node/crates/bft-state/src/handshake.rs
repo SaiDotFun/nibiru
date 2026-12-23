@@ -126,8 +126,8 @@ fn replay(
             let signers = store.validators(height - 1)?;
             required(signers, "validators", height - 1)?
         };
-        app_hash =
-            finalize(app, &block, state.initial_height, &signers)?.app_hash;
+        app_hash = finalize(app, store, &block, state.initial_height, &signers)?
+            .app_hash;
         app.commit(abci::RequestCommit {})?;
     }
     if blocks == state.last_block_height {
