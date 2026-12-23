@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/ethclient"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
+	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -300,11 +302,33 @@ func (c CLI) QueryTx(txHash string) (*sdk.TxResponse, error) {
 	return &queryResp, nil
 }
 
+// LockValidator serializes transactions signed by the shared localnet validator
+// across Go test processes. Hold the lock from account lookup through delivery.
+func (c CLI) LockValidator() (*flock.Flock, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	lock := flock.New(filepath.Join(c.ClientCtx.HomeDir, ".localnet-validator.lock"))
+	if _, err := lock.TryLockContext(ctx, 25*time.Millisecond); err != nil {
+		return nil, fmt.Errorf("lock localnet validator: %w", err)
+	}
+	return lock, nil
+}
+
 func (c CLI) ExecTxCmd(
 	cmd *cobra.Command,
 	args []string,
 	opts ...TxOption,
-) (*sdk.TxResponse, error) {
+) (response *sdk.TxResponse, err error) {
+	lock, err := c.LockValidator()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if unlockErr := lock.Unlock(); unlockErr != nil {
+			err = errors.Join(err, unlockErr)
+		}
+	}()
+
 	renderedCmd := c.RenderTxCmd(cmd, args, opts...)
 	txArgs := c.txArgs(args, opts...)
 
@@ -483,20 +507,35 @@ func quoteShellArg(arg string) string {
 }
 
 func (c CLI) WaitForTx(txHash string) (*sdk.TxResponse, error) {
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		txResp, err := c.QueryTx(txHash)
-		if err == nil {
-			return txResp, nil
+	return WaitForTxResult(txHash, func() (*sdk.TxResponse, error) { return c.QueryTx(txHash) })
+}
+
+// WaitForTxResult polls the index directly. A new block does not imply
+// that its transactions are queryable yet. A failed delivery is still a
+// result and the caller must check its code or receipt status.
+func WaitForTxResult[T any](hash string, query func() (*T, error)) (*T, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return waitForTxResult(ctx, hash, query)
+}
+
+func waitForTxResult[T any](ctx context.Context, hash string, query func() (*T, error)) (*T, error) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		result, err := query()
+		if err == nil && result != nil {
+			return result, nil
 		}
-		lastErr = err
-		if attempt < 2 {
-			if waitErr := c.WaitForNextBlock(); waitErr != nil {
-				return nil, fmt.Errorf("failed waiting for tx %s block inclusion: %w", txHash, waitErr)
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			if err != nil {
+				return nil, fmt.Errorf("waiting for tx %s: %w (last query: %w)", hash, ctx.Err(), err)
 			}
+			return nil, fmt.Errorf("waiting for tx %s: %w", hash, ctx.Err())
 		}
 	}
-	return nil, fmt.Errorf("failed to query tx %s after waiting two blocks: %w", txHash, lastErr)
 }
 
 func (c CLI) LatestHeight() (int64, error) {
@@ -529,7 +568,7 @@ func (c CLI) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, er
 		}
 	}
 
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
 	timer := time.NewTimer(timeout)
