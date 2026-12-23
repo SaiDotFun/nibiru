@@ -10,7 +10,6 @@ import (
 	"fmt"
 
 	sdkioerrors "cosmossdk.io/errors"
-	sdkmath "cosmossdk.io/math"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/prefix"
@@ -164,11 +163,9 @@ type hostMsg struct {
 		To     string    `json:"to"`
 		Amount sdk.Coins `json:"amount"`
 	} `json:"send_from_module"`
-	Burn *struct {
-		Denom  string      `json:"denom"`
-		Amount sdkmath.Int `json:"amount"`
-		From   string      `json:"from"`
-	} `json:"burn"`
+	BurnFromModule *struct {
+		Amount sdk.Coins `json:"amount"`
+	} `json:"burn_from_module"`
 	EmitEvent *struct {
 		Kind       string      `json:"kind"`
 		Attributes [][2]string `json:"attributes"`
@@ -209,15 +206,8 @@ func (k Keeper) apply(ctx sdk.Context, sender sdk.AccAddress, raw json.RawMessag
 			return err
 		}
 		return k.bank.SendCoinsFromModuleToAccount(ctx, govtypes.ModuleName, to, msg.SendFromModule.Amount)
-	case msg.Burn != nil:
-		coins := sdk.Coins{{Denom: msg.Burn.Denom, Amount: msg.Burn.Amount}}
-		if msg.Burn.From != gov {
-			return sdkerrors.ErrUnauthorized.Wrap("x-gov may only burn from the gov account")
-		}
-		if err := coins.Validate(); err != nil {
-			return sdkerrors.ErrInvalidCoins.Wrap(err.Error())
-		}
-		return k.bank.BurnCoins(ctx, govtypes.ModuleName, coins)
+	case msg.BurnFromModule != nil:
+		return k.bank.BurnCoins(ctx, govtypes.ModuleName, msg.BurnFromModule.Amount)
 	case msg.EmitEvent != nil:
 		event := sdk.NewEvent(msg.EmitEvent.Kind)
 		for _, attribute := range msg.EmitEvent.Attributes {

@@ -6,7 +6,7 @@ use nibiru_std::cw::{
         mock_dependencies, mock_env, mock_info, MockApi, MockQuerier,
         MockStorage,
     },
-    CosmosMsg, DepsMut, Env, Order, OwnedDeps, Reply, Response, StdError,
+    Coin, CosmosMsg, DepsMut, Env, Order, OwnedDeps, Reply, Response, StdError,
     SubMsgResponse, SubMsgResult, Uint256,
 };
 
@@ -69,6 +69,10 @@ fn options(votes: &[(VoteOption, &str)]) -> Vec<WeightedVoteOption> {
             weight: (*weight).into(),
         })
         .collect()
+}
+
+fn total(coins: &[Coin]) -> u128 {
+    coins.iter().map(|coin| coin.amount.u128()).sum()
 }
 
 type Event = (String, Vec<(String, String)>);
@@ -135,20 +139,19 @@ impl Chain {
                     amount,
                 }) => {
                     assert_eq!((from.as_str(), to.as_str()), (sender, GOV));
-                    self.gov_balance += amount[0].amount.u128();
+                    self.gov_balance += total(&amount);
                 }
                 CosmosMsg::Custom(HostMsg::CheckProposal { proposal_id }) => {
                     load_messages(&self.deps.storage, proposal_id).unwrap();
                 }
                 CosmosMsg::Custom(HostMsg::SendFromModule { to, amount }) => {
-                    let amount = amount[0].amount.u128();
+                    let amount = total(&amount);
                     self.gov_balance -= amount;
                     *self.refunds.entry(to).or_default() += amount;
                 }
-                CosmosMsg::Custom(HostMsg::Burn { amount, from, .. }) => {
-                    assert_eq!(from, GOV);
-                    self.gov_balance -= amount.u128();
-                    self.burned += amount.u128();
+                CosmosMsg::Custom(HostMsg::BurnFromModule { amount }) => {
+                    self.gov_balance -= total(&amount);
+                    self.burned += total(&amount);
                 }
                 CosmosMsg::Custom(HostMsg::ExecuteProposal { proposal_id }) => {
                     assert_eq!(sub.gas_limit, Some(EXECUTION_GAS_LIMIT));
@@ -414,7 +417,8 @@ fn deposits_are_settled_in_bounded_pages() {
     assert!(chain.executed.is_empty());
 
     chain.end_block_after(0);
-    // The proposer's empty deposit gets no payment.
+    // The proposer's empty deposit gets an empty payment, as in Go.
+    assert_eq!(chain.refunds.remove("proposer"), Some(0));
     assert_eq!(chain.refunds.len(), count);
     assert_eq!(chain.executed, [7]);
     chain.assert_nothing_pending();

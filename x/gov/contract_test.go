@@ -2,6 +2,7 @@ package gov
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"math/rand"
 	"os"
@@ -32,6 +33,8 @@ import (
 )
 
 const artifacts = "../../wasm-contracts/artifacts"
+
+var seeds = flag.Int64("seeds", 4, "random sequences to compare")
 
 func readArtifact(t *testing.T, name string) []byte {
 	code, err := os.ReadFile(filepath.Join(artifacts, name))
@@ -161,7 +164,7 @@ func (p *parity) genesis(ctx sdk.Context) string {
 }
 
 // both runs an action on every branch and requires the same result, events
-// and balances. A failed action leaves no changes, as in a transaction.
+// and balances. A failed action or a query leaves no changes, as on a node.
 func (p *parity) both(name string, action func(ctx sdk.Context) (any, error)) error {
 	var first string
 	var firstErr error
@@ -170,7 +173,9 @@ func (p *parity) both(name string, action func(ctx sdk.Context) (any, error)) er
 		response, err := action(cache)
 		seen := fmt.Sprintf("failed: %t\n", err != nil)
 		if err == nil {
-			commit()
+			if !strings.HasPrefix(name, "query ") {
+				commit()
+			}
 			seen += fmt.Sprintf("response: %+v\n", response)
 			var events []string
 			for _, event := range cache.EventManager().Events() {
@@ -332,7 +337,7 @@ func (p *parity) randomStep(r *rand.Rand, lastID *uint64) {
 // TestContractMatchesModule activates the contract in the middle of open
 // deposit and voting periods, then continues on both branches.
 func TestContractMatchesModule(t *testing.T) {
-	for seed := int64(1); seed <= 4; seed++ {
+	for seed := int64(1); seed <= *seeds; seed++ {
 		t.Run(fmt.Sprintf("seed_%d", seed), func(t *testing.T) {
 			p := newParity(t)
 			r := rand.New(rand.NewSource(seed))

@@ -233,13 +233,12 @@ fn add_deposit(
     DEPOSITS.save(storage, key, &add_coins(earlier, &amount)?)?;
 
     let amount_text = format_coins(&amount);
-    if !amount.is_empty() {
-        response = response.add_message(HostMsg::SendFromCaller {
-            from: depositor.into(),
-            to: GOV_ACCOUNT.load(storage)?.into(),
-            amount,
-        });
-    }
+    // An empty deposit is valid. The bank emits its events as for any other.
+    response = response.add_message(HostMsg::SendFromCaller {
+        from: depositor.into(),
+        to: GOV_ACCOUNT.load(storage)?.into(),
+        amount,
+    });
     let id = proposal_id.to_string();
     response = response.add_message(event(
         "proposal_deposit",
@@ -369,23 +368,16 @@ fn settle_deposits(
     page.truncate(DEPOSITS_PER_STEP);
 
     let mut response = Response::new();
-    let gov_account = GOV_ACCOUNT.load(storage)?;
     for (depositor, amount) in page {
         DEPOSITS.remove(storage, (proposal_id, &depositor));
-        if burn {
-            response = response.add_messages(amount.into_iter().map(|coin| {
-                HostMsg::Burn {
-                    denom: coin.denom,
-                    amount: coin.amount,
-                    from: gov_account.to_string(),
-                }
-            }));
-        } else if !amount.is_empty() {
-            response = response.add_message(HostMsg::SendFromModule {
+        response = response.add_message(if burn {
+            HostMsg::BurnFromModule { amount }
+        } else {
+            HostMsg::SendFromModule {
                 to: depositor.into(),
                 amount,
-            });
-        }
+            }
+        });
     }
     if !last_page {
         return Ok(response);

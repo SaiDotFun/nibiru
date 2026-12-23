@@ -1,5 +1,5 @@
 use nibiru_std::cw::{
-    Binary, Coin, CosmosMsg, CustomMsg, Timestamp, Uint128, Uint256, Uint64,
+    Binary, Coin, CosmosMsg, CustomMsg, Timestamp, Uint256, Uint64,
 };
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
@@ -197,11 +197,7 @@ pub enum HostMsg {
     /// Pays from the gov account.
     SendFromModule { to: String, amount: Vec<Coin> },
     /// Burns from the gov account.
-    Burn {
-        denom: String,
-        amount: Uint128,
-        from: String,
-    },
+    BurnFromModule { amount: Vec<Coin> },
     /// Moves the caller's coins.
     SendFromCaller {
         from: String,
