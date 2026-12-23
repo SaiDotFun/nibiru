@@ -6,17 +6,14 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use nibiru_bft_types::proto::{state as state_pb, types as pb, Message};
-use nibiru_bft_types::{State, Time};
+use nibiru_bft_types::State;
 
-use crate::{Client, Options, Trust};
+use nibiru_bft_statesync::StateProvider;
 
-fn now() -> Time {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    Time::from_unix_nanos(now.as_nanos().try_into().unwrap())
-}
+use crate::state::now;
+use crate::{Client, Options, Trust, TrustedStates};
 
 /// Ends when dropped, because its input closes.
 struct GoServer {
@@ -73,8 +70,8 @@ impl Provider for Recorder {
     }
 }
 
-#[test]
-fn follows_a_go_chain_like_go() {
+#[tokio::test]
+async fn follows_a_go_chain_like_go() {
     let go = start_go();
     let connect = || {
         let asked = Arc::new(Mutex::new(vec![]));
@@ -101,8 +98,9 @@ fn follows_a_go_chain_like_go() {
     assert_eq!(*asked.lock().unwrap(), go.info.asked);
     assert!(go.info.asked.len() > 5, "the test needs steps in between");
 
-    let (mut client, _) = connect();
-    let (mut state, commit) = client.state(40, 1, now()).unwrap();
+    let (client, _) = connect();
+    let mut states = TrustedStates::new(client, 1);
+    let (mut state, commit) = states.state_at(40).await.unwrap();
     let bytes = hex::decode(&go.info.state).unwrap();
     let want = state_pb::State::decode(&bytes[..]).unwrap();
     let want = State::try_from(want).unwrap();
