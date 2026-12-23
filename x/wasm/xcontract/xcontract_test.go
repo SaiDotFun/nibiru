@@ -124,11 +124,13 @@ func TestFailureLeavesNoState(t *testing.T) {
 		edit func(*app.NibiruApp, *xcontract.Contract[xcontract.None])
 		err  string
 	}{
-		"record collides with instantiate state": {
+		"duplicate record": {
 			edit: func(chain *app.NibiruApp, c *xcontract.Contract[xcontract.None]) {
-				// Reflect stores its config under "config" at instantiation.
 				c.Records = func(_ sdk.Context, emit xcontract.Emit) error {
-					return emit([]byte("config"), []byte("{}"))
+					if err := emit([]byte("rome/a"), []byte("1")); err != nil {
+						return err
+					}
+					return emit([]byte("rome/a"), []byte("1"))
 				}
 			},
 			err: "duplicate key",
@@ -142,11 +144,11 @@ func TestFailureLeavesNoState(t *testing.T) {
 			},
 			err: "check x-rome-test records",
 		},
-		"field missing from contract": {
+		"instantiate fails after upload": {
 			edit: func(chain *app.NibiruApp, c *xcontract.Contract[xcontract.None]) {
 				c.Fields = []xcontract.Field{{Key: "inflation_account", Value: "nibi1"}}
 			},
-			err: "read x-rome-test inflation account",
+			err: "instantiate x-rome-test",
 		},
 		"invalid role": {
 			edit: func(chain *app.NibiruApp, c *xcontract.Contract[xcontract.None]) { c.Role = "x/Bad" },

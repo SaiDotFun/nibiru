@@ -61,8 +61,8 @@ type Contract[S State] struct {
 	Role string
 	// Label is the contract label and the Instantiate2 salt, such as "x-mint".
 	Label string
-	// Creator uploads and instantiates the contract. It must be the only
-	// creator of contracts at this address.
+	// Creator uploads and instantiates the contract, and must create no
+	// other contract.
 	Creator sdk.AccAddress
 	// Code is the embedded Wasm binary.
 	Code []byte
