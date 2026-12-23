@@ -11,7 +11,10 @@ use crate::GoNode;
 /// Starts a server on its own threads, for the rest of the test process.
 pub(crate) fn start(url: &str, config: Config) -> String {
     let node = Arc::new(GoNode::connect(url).unwrap());
-    let server = Server::new(node.clone(), Some(node), config);
+    serve(Server::new(node.clone(), Some(node), config))
+}
+
+pub(crate) fn serve(server: Arc<Server>) -> String {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -69,7 +72,7 @@ fn unchunk(mut body: &str) -> String {
     whole
 }
 
-fn get(target: &str) -> String {
+pub(crate) fn get(target: &str) -> String {
     format!("GET {target} HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n")
 }
 
@@ -81,14 +84,69 @@ fn post(target: &str, kind: &str, body: &str) -> String {
     )
 }
 
-fn json_body(body: &str) -> String {
+pub(crate) fn json_body(body: &str) -> String {
     post("/", "application/json", body)
 }
 
-fn rpc(method: &str, params: &str) -> String {
+pub(crate) fn rpc(method: &str, params: &str) -> String {
     json_body(&format!(
         r#"{{"jsonrpc":"2.0","id":"x<","method":"{method}","params":{params}}}"#
     ))
+}
+
+/// Without arguments, and with every height if the method reads one.
+pub(crate) fn plain_requests(method: &Method, latest: i64) -> Vec<String> {
+    let mut requests = Vec::new();
+    requests.push(get(&format!("/{}", method.name)));
+    if !matches!(method.name, "broadcast_tx_commit") {
+        requests.push(rpc(method.name, "{}"));
+        requests.push(rpc(method.name, "[]"));
+    }
+    if method.args.first() == Some(&"height") {
+        for height in -1..=latest + 2 {
+            requests.push(get(&format!("/{}?height={height}", method.name)));
+            let params = format!(r#"{{"height":"{height}"}}"#);
+            requests.push(rpc(method.name, &params));
+        }
+        for bad in [
+            "x",
+            "\"x\"",
+            "1.5",
+            "\"1.5\"",
+            "0x5",
+            "\"\"",
+            "null",
+            "true",
+            "\"99999999999999999999\"",
+            "[1]",
+            "\"null\"",
+        ] {
+            requests.push(get(&format!("/{}?height={bad}", method.name)));
+        }
+        for bad in ["5", "\"x\"", "\"1.5\"", "null", "true", "\"01\""] {
+            let params = format!(r#"{{"height":{bad}}}"#);
+            requests.push(rpc(method.name, &params));
+        }
+    }
+    requests
+}
+
+/// Sends every request to both nodes and shows where the answers differ.
+pub(crate) fn compare(go: &str, rust: &str, requests: &[String]) {
+    let mut different = Vec::new();
+    for request in requests {
+        let go = exchange(go, request);
+        let rust = exchange(rust, request);
+        if go != rust {
+            let request = &request[..request.len().min(300)];
+            different.push(format!("{request}\nGo:   {go:?}\nRust: {rust:?}"));
+        }
+    }
+    let count = different.len();
+    for difference in &different {
+        println!("== {}", difference.replace('\n', " | "));
+    }
+    assert_eq!(count, 0, "of {} requests", requests.len());
 }
 
 #[test]
@@ -111,37 +169,7 @@ fn answers_as_the_go_node() {
     let mut requests = Vec::new();
     // Every method without arguments, and every one that reads a height.
     for method in METHODS {
-        requests.push(get(&format!("/{}", method.name)));
-        if !matches!(method.name, "broadcast_tx_commit") {
-            requests.push(rpc(method.name, "{}"));
-            requests.push(rpc(method.name, "[]"));
-        }
-        if method.args.first() == Some(&"height") {
-            for height in -1..=latest + 2 {
-                requests.push(get(&format!("/{}?height={height}", method.name)));
-                let params = format!(r#"{{"height":"{height}"}}"#);
-                requests.push(rpc(method.name, &params));
-            }
-            for bad in [
-                "x",
-                "\"x\"",
-                "1.5",
-                "\"1.5\"",
-                "0x5",
-                "\"\"",
-                "null",
-                "true",
-                "\"99999999999999999999\"",
-                "[1]",
-                "\"null\"",
-            ] {
-                requests.push(get(&format!("/{}?height={bad}", method.name)));
-            }
-            for bad in ["5", "\"x\"", "\"1.5\"", "null", "true", "\"01\""] {
-                let params = format!(r#"{{"height":{bad}}}"#);
-                requests.push(rpc(method.name, &params));
-            }
-        }
+        requests.extend(plain_requests(method, latest));
     }
     // Hashes, pages, chunks and queries.
     for target in [
@@ -259,20 +287,7 @@ fn answers_as_the_go_node() {
     ));
     requests.push(json_body(&" ".repeat(1_000_001)));
 
-    let mut different = Vec::new();
-    for request in &requests {
-        let go = exchange(&go_address, request);
-        let rust = exchange(&rust_address, request);
-        if go != rust {
-            let request = &request[..request.len().min(300)];
-            different.push(format!("{request}\nGo:   {go:?}\nRust: {rust:?}"));
-        }
-    }
-    let count = different.len();
-    for difference in &different {
-        println!("== {}", difference.replace('\n', " | "));
-    }
-    assert_eq!(count, 0, "of {} requests", requests.len());
+    compare(&go_address, &rust_address, &requests);
 
     // A transaction that waits for its block.
     let sent =
