@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from localnet import (OTHER, P2P_PORT, REPO, Evm, Failed, Localnet, attempt, check, edit,
+from localnet import (FAILED, OTHER, P2P_PORT, REPO, Evm, Failed, Localnet, attempt, check, edit,
                       equal, finish, missing, run)
 
 COUNT = 4
@@ -174,6 +174,23 @@ def milestone(nets, flat_import):
     sent = {"unibi": 0, "count": 0, "staked": COUNT * 100000000}
     first = nets[0]
 
+    evm = Evm(f"http://{first.host}:8545", key)
+
+    def evm_agree(label):
+        """Every node must return the same EVM state, not only the same hash."""
+        height = max(net.height() for net in nets)
+        wait_all(nets, height + 1)
+        states = [attempt(evm.read, height, f"http://{net.host}:8545") for net in nets]
+        for net, state in zip(nets, states):
+            evm.same(state, states[0], f"{label}: {net.signer} at {height}")
+            attempt(net.own_evm)
+        return states[0]
+
+    attempt(evm.prepare)
+    evm_before = evm_agree("IAVL")
+    if FAILED:
+        raise Failed("EVM calls fail on IAVL, so the rest would prove nothing")
+
     def instantiate():
         first.tx("wasm", "store", f"{REPO}/evm/precompile/test/hello_world_counter.wasm")
         code = first.query("wasm", "list-code")["code_infos"][-1]["code_id"]
@@ -206,17 +223,6 @@ def milestone(nets, flat_import):
         return (net.balance(height), reply and reply["data"]["count"], staked,
                 json.dumps(net.query("bank", "balances", EVM_ACCOUNT, *at)["balances"]))
 
-    evm = Evm(f"http://{first.host}:8545", key)
-
-    def evm_agree(label):
-        """Every node must return the same EVM state, not only the same hash."""
-        height = max(net.height() for net in nets)
-        wait_all(nets, height + 1)
-        states = [attempt(evm.read, height, f"http://{net.host}:8545") for net in nets]
-        for net, state in zip(nets, states):
-            evm.same(state, states[0], f"{label}: {net.signer} at {height}")
-        return states[0]
-
     def agree(label):
         height = max(net.height() for net in nets)
         wait_all(nets, height + 1)
@@ -228,9 +234,7 @@ def milestone(nets, flat_import):
 
     traffic(0)
     traffic(1)
-    attempt(evm.prepare)
     before = agree("IAVL")
-    evm_before = evm_agree("IAVL")
     for net in nets:
         net.stop()
 

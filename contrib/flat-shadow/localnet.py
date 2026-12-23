@@ -190,6 +190,19 @@ class Localnet:
         with urllib.request.urlopen(f"http://{self.host}:26657/{path}", timeout=5) as r:
             return json.load(r)["result"]
 
+    def own_evm(self):
+        """Check that EVM RPC here reads this node: the process listens on its own
+        gRPC port and has dialed no other. Call it after an EVM read."""
+        own, pid = grpc_port(self.host), f"pid={self.node.pid},"
+        listens = pid in run("ss", "-Hltnp", f"sport = :{own}")
+        dialed = set()
+        for line in run("ss", "-Htnp", "state", "established").splitlines():
+            peer = re.search(r"\s127\.0\.0\.1:(\d+)\s+users:", line)
+            if pid in line and peer and (peer[1] == "9090" or 19090 <= int(peer[1]) < 19346):
+                dialed.add(int(peer[1]))
+        check(listens and dialed == {own},
+              f"{self.host} answers EVM calls itself: gRPC port {own}, dialed {sorted(dialed)}")
+
     def height(self):
         return int(self.rpc("status")["sync_info"]["latest_block_height"])
 
@@ -509,14 +522,18 @@ def milestone(net, flat_import, kills, crashes):
         """What can be read; None marks a value that could not be."""
         return [attempt(read) for read in (net.balance, count, wnibi)]
 
+    evm = Evm(eth[1], key)
+    attempt(evm.prepare)
+    iavl_tx = attempt(deposit)
+    attempt(wnibi)
+    attempt(net.own_evm)
+    if FAILED:
+        raise Failed("EVM calls fail on IAVL, so the rest would prove nothing")
     attempt(send)
     attempt(net.tx, "bank", "send", addr, OTHER, "9" * 30 + "unibi", fails=True)
     contract = attempt(instantiate) or "none"
     attempt(increment)
     attempt(delegate)
-    iavl_tx = attempt(deposit)
-    evm = Evm(eth[1], key)
-    attempt(evm.prepare)
     net.wait(net.height() + 2)
     before = state()
     evm_before = attempt(evm.read)
@@ -550,6 +567,7 @@ def milestone(net, flat_import, kills, crashes):
     equal(attempt(net.balance, H), before[0], "bank query at H")
     equal(attempt(wnibi, H), before[2], "eth_call at H")
     evm.same(attempt(evm.read), evm_before, "EVM state after the switch")
+    attempt(net.own_evm)
     evm.same(attempt(evm.read, H), evm_before, "EVM state at H")
     if evm_before:
         attempt(evm.refuses, "storage at H-1", "eth_getStorageAt", evm.token,
