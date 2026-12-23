@@ -102,6 +102,7 @@ fn field_tables(set: &FileDescriptorSet) -> Result<String> {
         writeln!(tables, "];")?;
         writeln!(names, "{name:?} => &M{i},")?;
     }
+    writeln!(names, "\"google.protobuf.BytesValue\" => BYTES_VALUE,")?;
     Ok(format!(
         "{tables}\nfn fields(name: &str) -> Option<Fields> {{\n\
          Some(match name {{\n{names}_ => return None,\n}})\n}}\n"

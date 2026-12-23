@@ -10,6 +10,7 @@ use nibiru_bft_p2p::{
     ChannelDescriptor, Error, NetAddress, NodeId, Peer, PeerEvent, Switch,
     SwitchBuilder,
 };
+use nibiru_bft_proto::decode;
 use nibiru_bft_proto::p2p::{message::Sum, Message, PexAddrs, PexRequest};
 use prost::Message as _;
 use rand::seq::SliceRandom;
@@ -181,7 +182,7 @@ impl Pex {
 
     fn receive(&mut self, switch: &Switch, peer: &Arc<Peer>, bytes: Bytes) {
         let id = peer.id();
-        match Message::decode(bytes).map(|m| m.sum) {
+        match decode::<Message>(bytes).map(|m| m.sum) {
             Ok(Some(Sum::PexRequest(_)))
                 if self.config.seed_mode && !peer.is_outbound() =>
             {
