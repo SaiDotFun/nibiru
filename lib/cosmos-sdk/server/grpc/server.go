@@ -2,13 +2,16 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/http"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -21,7 +24,7 @@ import (
 )
 
 // StartGRPCServer starts a gRPC server on the given address.
-func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config.GRPCConfig, recorders ...*rpcmetrics.Recorder) (*grpc.Server, error) {
+func StartGRPCServer(logger log.Logger, clientCtx client.Context, app types.Application, cfg config.GRPCConfig, recorders ...*rpcmetrics.Recorder) (*grpc.Server, error) {
 	maxSendMsgSize := cfg.MaxSendMsgSize
 	if maxSendMsgSize == 0 {
 		maxSendMsgSize = config.DefaultGRPCMaxSendMsgSize
@@ -74,8 +77,18 @@ func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config
 	}
 
 	// The listener is already bound, so clients can connect from here on.
-	go func() { _ = grpcSrv.Serve(listener) }()
+	go serve(logger, "gRPC", grpcSrv.Serve, listener)
 	return grpcSrv, nil
+}
+
+// serve runs until the server stops. It logs the reason, unless the server was
+// stopped on purpose.
+func serve(logger log.Logger, name string, run func(net.Listener) error, listener net.Listener) {
+	err := run(listener)
+	if err == nil || errors.Is(err, grpc.ErrServerStopped) || errors.Is(err, http.ErrServerClosed) {
+		return
+	}
+	logger.Error(name+" server stopped", "error", err.Error())
 }
 
 // The SDK query wrapper supplies its own interceptors to generated methods.
