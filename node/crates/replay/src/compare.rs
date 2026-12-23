@@ -24,6 +24,13 @@ pub const GAS_WITHOUT_METER_THEN_CONTRACT: &str =
 /// leave the record as it was, and the app hash is compared without the write.
 pub const IBC_LOCALHOST_CLIENT: &str = "ibc localhost client";
 
+/// What Go's native x/epochs does at the start of a block in which an epoch
+/// ends: its records and its `EventEpochEnd` and `EventEpochStart`. The node
+/// calls the contract only. With this name in [`crate::Options::intended`], both
+/// are left out as for [`IBC_LOCALHOST_CLIENT`]. What x/mint does at the end of a
+/// day still differs, since it writes ordinary bank records.
+pub const EPOCHS: &str = "native epochs";
+
 /// The log of a transaction that ran out of gas. Go names the place in its code,
 /// and Rust leaves it out. Everything else in the log is equal.
 pub const OUT_OF_GAS_LOCATION: &str = "log without the out-of-gas location";

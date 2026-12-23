@@ -13,7 +13,7 @@ use nibiru_node_types::KvRead;
 
 use crate::compare::{
     Comparison, Difference, Phase, GAS_WITHOUT_METER, GAS_WITHOUT_METER_THEN_CONTRACT,
-    IBC_LOCALHOST_CLIENT,
+    EPOCHS, IBC_LOCALHOST_CLIENT,
 };
 use crate::trace::{Phases, Records, Start, Trace};
 
@@ -154,7 +154,7 @@ pub fn replay(
         }
     }
 
-    while let Some(block) = trace.next_block()? {
+    while let Some(mut block) = trace.next_block()? {
         let height = block.request.height as u64;
         let txs = block.request.txs.len();
         for (&number, writes) in &block.writes {
@@ -173,7 +173,18 @@ pub fn replay(
         let mut c = Comparison { height, found: vec![] };
         let mut writes = block.writes;
         if options.intended.contains(&IBC_LOCALHOST_CLIENT) {
-            withhold_ibc_client(&mut writes, &mut c);
+            let client = store_key("ibc", b"clients/09-localhost/clientState");
+            withhold(&mut writes, &mut c, IBC_LOCALHOST_CLIENT, |key| key == client);
+        }
+        if options.intended.contains(&EPOCHS) {
+            let epoch = store_key("epochs", &[1]);
+            withhold(&mut writes, &mut c, EPOCHS, |key| key.starts_with(&epoch));
+            for event in block.response.events.extract_if(.., |e| {
+                ["nibiru.epochs.v1.EventEpochEnd", "nibiru.epochs.v1.EventEpochStart"]
+                    .contains(&&e.r#type[..])
+            }) {
+                c.add(Phase::Begin, EPOCHS, event.r#type, "present".into(), "absent".into());
+            }
         }
         go.apply(&writes);
 
@@ -219,14 +230,13 @@ pub fn replay(
     Ok(report)
 }
 
-/// Takes Go's write of [`IBC_LOCALHOST_CLIENT`] out of the block and records it
-/// as a difference. The state that Go's records are compared in then keeps the
-/// old value, so a node that writes this record still differs.
-fn withhold_ibc_client(writes: &mut Phases, c: &mut Comparison) {
-    let key = store_key("ibc", b"clients/09-localhost/clientState");
+/// Takes Go's writes of these records at the start of a block out of it, and
+/// adds each as a difference. The state that Go's records are compared in then
+/// keeps the old value, so a node that writes such a record still differs.
+fn withhold(writes: &mut Phases, c: &mut Comparison, what: &str, of: impl Fn(&[u8]) -> bool) {
     let Some(begin) = writes.get_mut(&0) else { return };
-    for write in begin.extract_if(.., |w| w.state_key == key && w.value.is_some()) {
-        c.bytes(Phase::Begin, IBC_LOCALHOST_CLIENT, String::new(), write.value.as_deref(), None);
+    for write in begin.extract_if(.., |w| of(&w.state_key) && w.value.is_some()) {
+        c.bytes(Phase::Begin, what, String::new(), write.value.as_deref(), None);
     }
 }
 

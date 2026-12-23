@@ -377,3 +377,33 @@ fn an_out_of_gas_log_may_lack_only_the_location() {
     assert_eq!(what("out of gas; gasWanted: 5, gasUsed: 6: out of gas"), [OUT_OF_GAS_LOCATION]);
     assert_eq!(what("out of gas; gasWanted: 5, gasUsed: 7: out of gas"), ["log"]);
 }
+
+#[test]
+fn only_what_go_does_for_epochs_is_intended() {
+    // Epochs start in the first block, so its genesis records stay.
+    let epoch = store_key("epochs", &[1]);
+    let genesis = batch(&read(&fixture()).0.unwrap().writes);
+    let on = Options { intended: &[EPOCHS], ..Default::default() };
+    let without = move |h: u64, r: &mut ResponseFinalizeBlock, w: &mut Batch| {
+        if h == 1 {
+            r.events.retain(|e| !e.r#type.starts_with("nibiru.epochs.v1."));
+            w.retain(|key, _| !key.starts_with(&epoch));
+            w.extend(genesis.iter().filter(|(k, _)| k.starts_with(&epoch)).map(|(k, v)| (k.clone(), v.clone())));
+        }
+    };
+    let plain = without.clone();
+    let (report, found, _) = run(&on, move |h, r, w| Ok(plain(h, r, w)));
+    assert_eq!(found, []);
+    // Four records and four events.
+    assert_eq!(report.intended[EPOCHS], [1; 8]);
+
+    let (_, found, _) = run(&on, move |h, r, w| {
+        without(h, r, w);
+        if h == 1 {
+            w.insert(store_key("epochs", &[2]), Some(vec![1]));
+        }
+        Ok(())
+    });
+    let found: Vec<_> = found.iter().map(|d| (d.height, &d.what[..])).collect();
+    assert_eq!(found, [(1, "store epochs")]);
+}
