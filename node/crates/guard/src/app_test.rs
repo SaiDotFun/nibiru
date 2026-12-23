@@ -290,6 +290,9 @@ impl Proxy {
                 let child = Command::new(program)
                     .arg("-config")
                     .arg(&proxy.file)
+                    // The same for both, whatever the machine has.
+                    .env("GOMAXPROCS", "4")
+                    .env("TOKIO_WORKER_THREADS", "4")
                     .stderr(Stdio::null())
                     .stdout(Stdio::null())
                     .spawn();
@@ -1468,7 +1471,9 @@ grpc: {default: allow}
 evm: {rpc: {default: allow}, ws: {default: allow, webSocketConnections: 10}}
 ";
     let call = |method: &str| json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}});
-    let batch = Value::Array(vec![call("block"); 10]);
+    let batch: Value = (0..10)
+        .map(|id| json!({"jsonrpc": "2.0", "id": id, "method": "block"}))
+        .collect();
     let kinds: [(&str, Port, &str, String); 6] = [
         ("GET passed on", Port::Lcd, "/x", String::new()),
         ("GET cached", Port::Lcd, "/cached/1", String::new()),
@@ -1528,7 +1533,9 @@ evm: {rpc: {default: allow}, ws: {default: allow, webSocketConnections: 10}}
                                         &[],
                                         body.clone(),
                                     );
-                                    assert_eq!(answer.await.status, 200);
+                                    let answer = answer.await;
+                                    assert_eq!(answer.status, 200);
+                                    assert!(!answer.body.contains("error"));
                                 }
                             }
                             times.push(start.elapsed());
