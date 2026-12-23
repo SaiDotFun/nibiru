@@ -11,6 +11,7 @@ use nibiru_std::proto::nibiru::sudo::Sudoers;
 use prost::Message;
 use revm::primitives::ruint::aliases::U512;
 
+use crate::evm_query::hex_address;
 use crate::messages::{action, decode, object, parse_address, proto_int};
 use crate::mint::{event, MINT};
 use crate::modules::sudo_key;
@@ -101,19 +102,10 @@ fn plain(prefix: &str, error: wasm::Error) -> wasm::Error {
     }
 }
 
-/// Go's `IsHexAddress`.
-fn hex_address(text: &str) -> Option<Vec<u8>> {
-    let digits = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    hex::decode(digits).ok().filter(|bytes| bytes.len() == 20)
-}
-
 /// An account in bech32 or in Ethereum's form.
 fn any_address(text: &str) -> wasm::Result<Vec<u8>> {
     match hex_address(text) {
-        Some(address) => Ok(address),
+        Some(address) => Ok(address.to_vec()),
         None => parse_address(text, "nibi").map_err(invalid),
     }
 }
