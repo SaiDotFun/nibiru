@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/bft/version"
@@ -152,7 +153,7 @@ func (cfg *Config) ValidateBasic() error {
 	if err := cfg.Instrumentation.ValidateBasic(); err != nil {
 		return fmt.Errorf("error in [instrumentation] section: %w", err)
 	}
-	if !cfg.Consensus.CreateEmptyBlocks && cfg.Mempool.Type == MempoolTypeNop {
+	if (cfg.Consensus.OnDemandBlocks || !cfg.Consensus.CreateEmptyBlocks) && cfg.Mempool.Type == MempoolTypeNop {
 		return fmt.Errorf("`nop` mempool does not support create_empty_blocks = false")
 	}
 	return nil
@@ -1023,6 +1024,13 @@ type ConsensusConfig struct {
 	CreateEmptyBlocks         bool          `mapstructure:"create_empty_blocks"`
 	CreateEmptyBlocksInterval time.Duration `mapstructure:"create_empty_blocks_interval"`
 
+	// OnDemandBlocks is for test localnets with one validator. The node proposes
+	// a block when a transaction arrives, with no commit delay and no empty
+	// block after an app hash change. CreateEmptyBlocksInterval still applies to
+	// an idle chain. ValidateChain rejects it outside localnet chain IDs, and
+	// the config.toml template leaves it out.
+	OnDemandBlocks bool `mapstructure:"on_demand_blocks"`
+
 	// Reactor sleep duration parameters
 	PeerGossipSleepDuration     time.Duration `mapstructure:"peer_gossip_sleep_duration"`
 	PeerQueryMaj23SleepDuration time.Duration `mapstructure:"peer_query_maj23_sleep_duration"`
@@ -1074,7 +1082,18 @@ func TestConsensusConfig() *ConsensusConfig {
 
 // WaitForTxs returns true if the consensus should wait for transactions before entering the propose step
 func (cfg *ConsensusConfig) WaitForTxs() bool {
-	return !cfg.CreateEmptyBlocks || cfg.CreateEmptyBlocksInterval > 0
+	return cfg.OnDemandBlocks || !cfg.CreateEmptyBlocks || cfg.CreateEmptyBlocksInterval > 0
+}
+
+// localnetChainIDPrefix starts the ID of every test chain in this repository.
+const localnetChainIDPrefix = "nibiru-localnet-"
+
+// ValidateChain rejects test-only settings on any chain that is not a localnet.
+func (cfg *ConsensusConfig) ValidateChain(chainID string) error {
+	if cfg.OnDemandBlocks && !strings.HasPrefix(chainID, localnetChainIDPrefix) {
+		return fmt.Errorf("on_demand_blocks requires a chain ID starting with %q, got %q", localnetChainIDPrefix, chainID)
+	}
+	return nil
 }
 
 // Propose returns the amount of time to wait for a proposal
@@ -1101,6 +1120,9 @@ func (cfg *ConsensusConfig) Precommit(round int32) time.Duration {
 // Commit returns the amount of time to wait for straggler votes after receiving +2/3 precommits
 // for a single block (ie. a commit).
 func (cfg *ConsensusConfig) Commit(t time.Time) time.Time {
+	if cfg.OnDemandBlocks {
+		return t
+	}
 	return t.Add(cfg.TimeoutCommit)
 }
 

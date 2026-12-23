@@ -30,6 +30,7 @@ type CListMempool struct {
 	// notify listeners (ie. consensus) when txs are available
 	notifiedTxsAvailable atomic.Bool
 	txsAvailable         chan struct{} // fires once for each height, when the mempool is not empty
+	skipStaleTxs         bool          // see WithSkipStaleTxs
 
 	config *config.MempoolConfig
 
@@ -119,6 +120,21 @@ func (mem *CListMempool) removeAllTxs() {
 		mem.txsMap.Delete(key)
 		return true
 	})
+}
+
+// WithSkipStaleTxs stops an empty block from announcing transactions that
+// arrived before the round that built it. The app declined them, for example
+// for a nonce gap, and nothing has changed since. Without a commit delay,
+// announcing them again would produce empty blocks in a tight loop.
+func WithSkipStaleTxs() CListMempoolOption {
+	return func(mem *CListMempool) { mem.skipStaleTxs = true }
+}
+
+// onlyStaleTxs reports whether every remaining transaction arrived before the
+// block at height was started. Transactions are ordered by arrival.
+func (mem *CListMempool) onlyStaleTxs(height int64) bool {
+	last := mem.txs.Back()
+	return last == nil || last.Value.(*mempoolTx).Height() < height-1
 }
 
 // NOTE: not thread safe - should only be called once, on startup
@@ -631,7 +647,7 @@ func (mem *CListMempool) Update(
 	}
 
 	// Notify if there are still txs left in the mempool.
-	if mem.Size() > 0 {
+	if mem.Size() > 0 && !(mem.skipStaleTxs && len(txs) == 0 && mem.onlyStaleTxs(height)) {
 		mem.notifyTxsAvailable()
 	}
 

@@ -182,6 +182,13 @@ type ResultBroadcastTx struct {
 	Hash bytes.HexBytes `json:"hash"`
 }
 
+// ResultSubmitBlock is the test_submit_block result. Txs has one CheckTx result
+// per submitted tx. Height is 0 if CheckTx rejected all of them.
+type ResultSubmitBlock struct {
+	Height int64                `json:"height"`
+	Txs    []*ResultBroadcastTx `json:"txs"`
+}
+
 // CheckTx and ExecTx results
 type ResultBroadcastTxCommit struct {
 	CheckTx  abci.ResponseCheckTx `json:"check_tx"`

@@ -321,6 +321,10 @@ func NewNodeWithContext(ctx context.Context,
 		return nil, err
 	}
 
+	if err := config.Consensus.ValidateChain(state.ChainID); err != nil {
+		return nil, err
+	}
+
 	csMetrics, p2pMetrics, memplMetrics, smMetrics, abciMetrics, bsMetrics, ssMetrics := metricsProvider(genDoc.ChainID)
 
 	// Create the proxyApp and establish connections to the ABCI app (consensus, mempool, query).
@@ -742,6 +746,9 @@ func (n *Node) startRPC() ([]net.Listener, error) {
 
 	if n.config.RPC.Unsafe {
 		env.AddUnsafeRoutes(routes)
+	}
+	if n.config.Consensus.OnDemandBlocks {
+		env.AddOnDemandRoutes(routes, n.consensusState)
 	}
 
 	config := rpcserver.DefaultConfig()

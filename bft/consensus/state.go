@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/cosmos/gogoproto/proto"
@@ -95,6 +96,10 @@ type State struct {
 	// notify us if txs are available
 	txNotifier txNotifier
 
+	// Used only with config.OnDemandBlocks. blockRequests is nil otherwise.
+	proposalMtx   sync.Mutex
+	blockRequests chan struct{}
+
 	// add evidence to the pool
 	// when it's detected
 	evpool evidencePool
@@ -177,6 +182,9 @@ func NewState(
 		evpool:           evpool,
 		evsw:             cmtevents.NewEventSwitch(),
 		metrics:          NopMetrics(),
+	}
+	if config.OnDemandBlocks {
+		cs.blockRequests = make(chan struct{}, 1)
 	}
 	for _, option := range options {
 		option(cs)
@@ -837,6 +845,9 @@ func (cs *State) receiveRoutine(maxSteps int) {
 		case <-cs.txNotifier.TxsAvailable():
 			cs.handleTxsAvailable()
 
+		case <-cs.blockRequests:
+			cs.handleTxsAvailable()
+
 		case mi = <-cs.peerMsgQueue:
 			if err := cs.wal.Write(mi); err != nil {
 				cs.Logger.Error("failed writing to WAL", "err", err)
@@ -1125,6 +1136,11 @@ func (cs *State) needProofBlock(height int64) bool {
 	if height == cs.state.InitialHeight {
 		return true
 	}
+	// Nibiru's app hash changes in every block, so proof blocks would follow
+	// each other forever.
+	if cs.config.OnDemandBlocks {
+		return false
+	}
 
 	lastBlockMeta := cs.blockStore.LoadBlockMeta(height - 1)
 	if lastBlockMeta == nil {
@@ -1310,6 +1326,10 @@ func (cs *State) createProposalBlock(ctx context.Context) (*types.Block, error) 
 
 	proposerAddr := cs.privValidatorPubKey.Address()
 
+	if cs.config.OnDemandBlocks {
+		cs.proposalMtx.Lock()
+		defer cs.proposalMtx.Unlock()
+	}
 	ret, err := cs.blockExec.CreateProposalBlock(ctx, cs.Height, cs.state, lastExtCommit, proposerAddr)
 	if err != nil {
 		panic(err)

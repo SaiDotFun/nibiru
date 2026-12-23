@@ -80,6 +80,10 @@ func AddNodeFlags(cmd *cobra.Command) {
 		"consensus.create_empty_blocks_interval",
 		config.Consensus.CreateEmptyBlocksInterval.String(),
 		"the possible interval between empty blocks")
+	cmd.Flags().Bool(
+		"consensus.on_demand_blocks",
+		config.Consensus.OnDemandBlocks,
+		"test localnets only: propose a block as soon as a transaction arrives")
 
 	// db flags
 	cmd.Flags().String(

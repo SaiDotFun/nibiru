@@ -313,7 +313,7 @@ check_node() {
       ;;
     # The other BFT long flags take a value. Skip it even if it starts
     # with a dash, as pflag does.
-    --*=* | -h | --help | --trace | --rpc.unsafe | --p2p.pex | --p2p.seed_mode | --consensus.create_empty_blocks) ;;
+    --*=* | -h | --help | --trace | --rpc.unsafe | --p2p.pex | --p2p.seed_mode | --consensus.create_empty_blocks | --consensus.on_demand_blocks) ;;
     --*)
       if $is_bft; then i=$((i + 1)); fi
       ;;
