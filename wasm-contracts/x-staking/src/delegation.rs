@@ -7,8 +7,8 @@ use crate::msg::{Effect, Hook};
 use crate::state;
 use crate::time::rfc3339;
 use crate::types::{
-    AccAddr, Delegation, Params, Pool, Redelegation, RedelegationEntry,
-    UnbondingDelegation, UnbondingEntry, ValAddr, Validator,
+    whole_tokens, AccAddr, Delegation, Params, Pool, Redelegation,
+    RedelegationEntry, UnbondingDelegation, UnbondingEntry, ValAddr, Validator,
 };
 use crate::validator;
 
@@ -126,9 +126,7 @@ pub fn unbond(
     // An operator who drops below their promised minimum goes to jail.
     if delegator.0 == operator.0
         && !validator.jailed
-        && validator
-            .tokens_from_shares(delegation.shares)?
-            .truncate_int()?.try_into().map_err(StdError::from)?
+        && whole_tokens(validator.tokens_from_shares(delegation.shares)?)?
             < validator.min_self_delegation
     {
         validator::jail(ctx, &mut validator)?;

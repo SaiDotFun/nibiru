@@ -15,7 +15,9 @@ use crate::msg::{
     TallyValidators, UnjailInfo,
 };
 use crate::state::{self, key};
-use crate::types::{AccAddr, ConsAddr, Record, ValAddr, Validator};
+use crate::types::{
+    whole_tokens, AccAddr, ConsAddr, Record, ValAddr, Validator,
+};
 use crate::{delegation, slash, types, validator, valset};
 
 const MAX_PAGE: u32 = 100;
@@ -293,7 +295,7 @@ fn unjail_info(
     let self_delegation = state::delegation(storage, &account, &operator)?
         .map(|d| -> StdResult<Uint128> {
             let tokens = validator.tokens_from_shares(d.shares)?;
-            Ok(tokens.truncate_int()?.try_into()?)
+            whole_tokens(tokens)
         })
         .transpose()?;
     Ok(Some(UnjailInfo {
