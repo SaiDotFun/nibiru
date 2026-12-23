@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::error::ContractError;
 
 /// One call to the Go module, recorded by `parity/trace_test.go`.
 #[derive(Deserialize)]
@@ -62,6 +63,27 @@ fn dump(storage: &dyn Storage) -> Store {
     storage.range(None, None, Order::Ascending).collect()
 }
 
+fn ask<T: serde::de::DeserializeOwned>(deps: &TestDeps, msg: Value) -> T {
+    let msg = from_json(msg.to_string()).unwrap();
+    from_json(query(deps.as_ref(), mock_env(), msg).unwrap()).unwrap()
+}
+
+/// What an effect adds to the bonded pool.
+fn bonded_change(effect: &Value) -> i128 {
+    let (name, fields) = effect.as_object().unwrap().iter().next().unwrap();
+    let bonded = |key: &str| fields[key] == "bonded_tokens_pool";
+    let amount = || -> i128 {
+        fields["amount"]["amount"].as_str().unwrap().parse().unwrap()
+    };
+    match name.as_str() {
+        "delegate_coins" if bonded("pool") => amount(),
+        "move_pool" if bonded("to") => amount(),
+        "move_pool" => -amount(),
+        "burn" if bonded("pool") => -amount(),
+        _ => 0,
+    }
+}
+
 fn effects(response: &Response<HostMsg>) -> Vec<Value> {
     match response.messages.as_slice() {
         [] => vec![],
@@ -98,6 +120,7 @@ fn replays_the_go_module() {
     let mut store = Store::new();
     let mut succeeded = BTreeMap::<String, usize>::new();
     let mut errors = BTreeMap::<String, usize>::new();
+    let mut bonded_pool = 0i128;
     for (index, line) in trace.lines().enumerate() {
         let step: Step = serde_json::from_str(line).unwrap();
         let is_slashing = step
@@ -157,6 +180,16 @@ fn replays_the_go_module() {
                     };
                 }
                 assert_eq!(dump(&deps.storage), store, "{at}");
+                // The tally reads the pool from the validators, not the bank.
+                bonded_pool +=
+                    step.effects.iter().map(bonded_change).sum::<i128>();
+                let tally: TallyValidators =
+                    ask(&deps, json!({"tally_validators": {}}));
+                assert_eq!(
+                    tally.bonded_tokens.u128() as i128,
+                    bonded_pool,
+                    "{at}"
+                );
                 *succeeded.entry(name).or_default() += 1;
             }
         }
@@ -331,6 +364,54 @@ fn stake_leaves_by_undelegating_and_redelegating() {
     };
     assert_eq!(held(&a), "2000000.000000000000000000");
     assert_eq!(held(&b), "2000000.000000000000000000");
+
+    // The same stake, as other contracts see it.
+    let both = json!([
+        [a, "2000000.000000000000000000"],
+        [b, "2000000.000000000000000000"],
+    ]);
+    let nobody = AccAddr(vec![4; 20]);
+    let tally: Value =
+        ask(&deps, json!({"tally_delegations": {"delegators": [user, nobody]}}));
+    assert_eq!(tally, json!({"delegations": [both, []]}));
+    let page = |start_after: Option<&ValAddr>, limit| -> Vec<ValAddr> {
+        let found: Vec<types::Delegation> = ask(&deps, json!({
+            "delegator_delegations": {
+                "delegator": user, "start_after": start_after, "limit": limit,
+            }
+        }));
+        found.into_iter().map(|d| d.validator).collect()
+    };
+    assert_eq!(page(None, 1), std::slice::from_ref(&a));
+    assert_eq!(page(Some(&a), 5), std::slice::from_ref(&b));
+    assert!(page(Some(&b), 5).is_empty());
+    let tally: TallyValidators = ask(&deps, json!({"tally_validators": {}}));
+    let ranked: Vec<_> = tally.validators.iter().map(|v| &v.operator).collect();
+    assert_eq!(ranked, [&a, &b]);
+
+    let known = types::cons_addr(&[0; 32]);
+    let unknown = ConsAddr(vec![9; 20]);
+    let found: Vec<Option<Validator>> = ask(&deps, json!({
+        "validators_by_cons_addr": {"cons_addrs": [unknown, known]}
+    }));
+    assert!(found[0].is_none());
+    assert_eq!(found[1].as_ref().unwrap().operator, a);
+    let statuses: Vec<ConsensusStatus> = ask(&deps, json!({
+        "consensus_status": {
+            "addresses": [Binary::from(unknown.0), Binary::from(known.0.clone())]
+        }
+    }));
+    assert_eq!(statuses[0], ConsensusStatus::default());
+    assert!(statuses[1].found && !statuses[1].jailed && !statuses[1].unbonded);
+    let info: Option<UnjailInfo> =
+        ask(&deps, json!({"unjail_info": {"operator": a.account()}}));
+    let info = info.unwrap();
+    assert_eq!(info.consensus_address, Binary::from(known.0));
+    assert_eq!(info.self_delegation.unwrap().u128(), 10_000_000);
+    let info: Option<UnjailInfo> =
+        ask(&deps, json!({"unjail_info": {"operator": nobody}}));
+    assert!(info.is_none());
+
     // Nothing is left of either operation.
     for prefix in [0x32, 0x33, 0x34, 0x35, 0x36, 0x41, 0x42] {
         assert_eq!(state::scan(&deps.storage, &[prefix]).count(), 0, "{prefix:x}");
