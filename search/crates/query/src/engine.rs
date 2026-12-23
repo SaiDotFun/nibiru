@@ -8,8 +8,8 @@ use nibiru_search_types::{Error, Position, Result, TxRecord};
 use crate::filter::TxFilter;
 use crate::plan::{plan_block, plan_tx, Heights, Plan, Predicate, Source};
 use crate::scan::ScanStore;
-use crate::stream::{Context, Intersection, Meter, Scope, Target};
-use crate::syntax::parse;
+use crate::stream::{edge, Context, Intersection, Meter, Scope, Target};
+use crate::syntax::{parse, Condition, UNSUPPORTED_OR};
 use crate::value::Test;
 
 const DEFAULT_PER_PAGE: u64 = 30;
@@ -70,7 +70,10 @@ impl<'a> Engine<'a> {
         query: &str,
         page: PageRequest,
     ) -> Result<Page<(u64, TxRecord)>> {
-        let mut plan = plan_tx(parse(query)?)?;
+        let mut plan = plan_tx(conditions(
+            query,
+            "error during parsing conditions from query",
+        )?)?;
         if plan.empty {
             return Pager::new(page).finish(None);
         }
@@ -144,7 +147,8 @@ impl<'a> Engine<'a> {
         query: &str,
         page: PageRequest,
     ) -> Result<Page<u64>> {
-        let plan = plan_block(parse(query)?)?;
+        let plan =
+            plan_block(conditions(query, "failed to parse query conditions")?)?;
         let mut pager = Pager::new(page);
         let heights = if plan.empty {
             None
@@ -302,14 +306,14 @@ impl<'a> Engine<'a> {
     }
 }
 
-/// The first or last position that `height` can have.
-fn edge(height: u64, last: bool) -> Position {
-    let part = last.then_some(u32::MAX);
-    Position {
-        height,
-        tx: part,
-        event: part,
-    }
+/// Parses a query. The node finds OR after parsing and names that step.
+fn conditions(query: &str, step: &str) -> Result<Vec<Condition>> {
+    parse(query).map_err(|e| match e {
+        Error::Query(m) if m == UNSUPPORTED_OR => {
+            Error::Query(format!("{step}: {m}"))
+        }
+        e => e,
+    })
 }
 
 fn start(context: Context<'_>) -> Target {
