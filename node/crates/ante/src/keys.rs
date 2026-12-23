@@ -42,6 +42,7 @@ pub(crate) fn to_any(key: &PubKey) -> Any {
             let public_keys = keys.iter().map(to_any).collect();
             (MULTISIG, MultisigKey { threshold: *threshold, public_keys }.encode_to_vec())
         }
+        PubKey::Other { type_url } => (type_url.as_str(), vec![]),
     };
     Any { type_url: url.into(), value }
 }
@@ -62,12 +63,12 @@ pub(crate) fn from_any(any: &Any) -> Result<PubKey> {
         SECP256R1 => PubKey::Secp256r1(key),
         ED25519 => PubKey::Ed25519(key),
         ETH_SECP256K1 => PubKey::EthSecp256k1(key),
-        url => return Err(corrupt(format!("type {url}"))),
+        url => PubKey::Other { type_url: url.into() },
     })
 }
 
 /// The account address that a key controls. Empty for an Ethereum key that is
-/// not on the curve, as in Go.
+/// not on the curve, as in Go, and for types that no account signs with.
 pub fn address(key: &PubKey) -> Result<Vec<u8>> {
     Ok(match key {
         PubKey::Secp256k1(k) if k.len() == 33 => {
@@ -87,6 +88,7 @@ pub fn address(key: &PubKey) -> Result<Vec<u8>> {
             }
             _ => vec![],
         },
+        PubKey::Other { .. } => vec![],
         PubKey::Multisig { .. } => Sha256::digest(amino_bytes(key)?)[..20].to_vec(),
     })
 }
@@ -109,7 +111,7 @@ pub(crate) fn amino_bytes(key: &PubKey) -> Result<Vec<u8>> {
             let body = AminoMultisig { threshold: *threshold, keys }.encode_to_vec();
             ([0x22, 0xC1, 0xF7, 0xE2], body)
         }
-        PubKey::Secp256r1(_) | PubKey::EthSecp256k1(_) => {
+        PubKey::Secp256r1(_) | PubKey::EthSecp256k1(_) | PubKey::Other { .. } => {
             return Err(sdk::panicked("public key type is not registered for amino"))
         }
     };
@@ -156,7 +158,7 @@ pub(crate) fn verify_single(key: &PubKey, message: &[u8], signature: &[u8]) -> b
                 _ => false,
             }
         }
-        PubKey::Ed25519(_) | PubKey::Multisig { .. } => false,
+        PubKey::Ed25519(_) | PubKey::Multisig { .. } | PubKey::Other { .. } => false,
     }
 }
 

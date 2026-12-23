@@ -249,6 +249,7 @@ fn run(
             chain_id: ctx.block.chain_id.clone(),
             account_number: if height == 0 { 0 } else { base.account_number },
             sequence: base.sequence,
+            public_key: key.clone(),
         };
         let (Some(key), Some(data)) = (key.filter(|_| verify), &signature.data) else { continue };
         if !verify_signature(tx, &signer_data, &key, data) {
@@ -578,7 +579,7 @@ fn consume_signature_gas(
             }
             Ok(())
         }
-        Some(PubKey::EthSecp256k1(_)) | None => {
+        Some(PubKey::EthSecp256k1(_) | PubKey::Other { .. }) | None => {
             Err(sdk::invalid_pubkey("unrecognized public key type"))
         }
     }

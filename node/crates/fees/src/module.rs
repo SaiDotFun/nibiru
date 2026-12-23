@@ -252,7 +252,7 @@ impl Transfer {
                 if m.outputs.is_empty() {
                     return Err(bank_error(3, "no outputs to send transaction"));
                 }
-                let party = |kind: &str, text: String, coins: &[ProtoCoin]| {
+                let party = |kind: &str, text: String, coins: &[ProtoCoin]| -> Result<Party> {
                     let address = message_address(kind, &text)?;
                     Ok(Party { address, text, coins: positive_coins(coins)? })
                 };
@@ -315,11 +315,11 @@ fn multi_send(store: &mut dyn KvWrite, input: &Party, outputs: &[Party]) -> Resu
         .map(|party| party.text.as_str())
         .collect();
     if !changed.is_empty() {
-        let attributes = [
-            ("wei_change_reason", "bank.InputOutputCoins"),
-            ("wei_change_addrs", &changed.join(", ")),
-        ];
-        events.push(event("wei_change", &attributes));
+        let addresses = changed.join(", ");
+        events.push(event(
+            "wei_change",
+            &[("wei_change_reason", "bank.InputOutputCoins"), ("wei_change_addrs", &addresses)],
+        ));
     }
     Ok(events)
 }
