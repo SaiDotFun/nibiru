@@ -33,23 +33,16 @@ P2P_PORT = 36656
 # The node dials its own gRPC server at 127.0.0.1, whatever its address is. On a
 # shared port, node B would answer EVM calls from A's state.
 GRPC_PORTS = {A_HOST: 19130, B_HOST: 19131}
-LOG = ["--log_level", "info", "--log_format", "json"]  # logged() reads it.
 TRIES = 5  # per kill: a small state restores in milliseconds
 
 
-def logged(net, message):
-    """Heights of every log line with message, oldest first. The log is JSON."""
-    heights = []
-    with open(net.log) as f:
-        for line in f:
-            if message in line:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue  # The node is still writing it, or a library printed it.
-                if message in (entry.get("message"), entry.get("msg")):
-                    heights.append(entry.get("height"))
-    return heights
+def snapshots(net):
+    return sorted(int(name) for name in os.listdir(f"{net.home}/data/snapshots") if name.isdigit())
+
+
+def first_block(net):
+    """The lowest height net has. State sync leaves out the blocks before it."""
+    return int(net.rpc("status")["sync_info"]["earliest_block_height"])
 
 
 def wait_for(ready, what, limit=90):
@@ -107,7 +100,7 @@ def join(nodes, home, trusted):
     """Write an empty home that state syncs from node a and trusts one header."""
     a, b = nodes[0], Localnet(nodes[0].nibid, home, B_HOST)
     nodes.append(b)
-    b.flags = ["--json-rpc.enable", *LOG]
+    b.flags = ["--json-rpc.enable", "--log_level", "info"]
     # A validator key of its own: with A's key both nodes would sign.
     run(b.nibid, "init", "b", "--chain-id", CHAIN_ID, "--home", home)
     shutil.copy(f"{a.home}/config/genesis.json", f"{home}/config")
@@ -124,18 +117,18 @@ def join(nodes, home, trusted):
     return b
 
 
-def killed_in(b, halfway):
+def killed_in(b, halfway, total):
     """Start b and send SIGKILL once halfway. False if the restore was faster."""
     b.start_flat()
     end = time.time() + 90
     while not halfway():
         if b.node.poll() is not None or time.time() > end:
             raise Failed(f"b started no restore, see {b.log}")
-        if codes(b) and logged(b, "Snapshot restored"):
+        if codes(b) == total:  # the last thing a restore writes
             break
         time.sleep(0.0002)
     b.stop(signal.SIGKILL)
-    return halfway() and not logged(b, "Snapshot restored")
+    return halfway()
 
 
 def interrupted(nodes, out, trusted):
@@ -151,7 +144,7 @@ def interrupted(nodes, out, trusted):
             if b is None:
                 homes += 1
                 b = join(nodes, f"{out}/b{homes}", trusted)
-            if killed_in(b, halfway):
+            if killed_in(b, halfway, codes(a)):
                 check(True, f"b is killed while it {what}, {codes(b)} of {codes(a)} codes stored")
                 break
             b = None
@@ -225,34 +218,28 @@ def milestone(nodes, flat_import, out):
 
     print(f"== Flat, H = {H}")
     # Keep every snapshot, so that none goes away while B fetches it.
-    a.flags = ["--state-sync.snapshot-interval", "5", "--state-sync.snapshot-keep-recent", "0",
-               *LOG]
+    a.flags = ["--state-sync.snapshot-interval", "5", "--state-sync.snapshot-keep-recent", "0"]
     a.start_flat()
     a.wait(H + 2)
     check(a.app_hash(H + 1) == iavl_hash, "header H+1 carries the IAVL hash of H")
     wait_evm(a)
     changed = change()
 
-    def snapshot():
-        return [h for h in logged(a, "completed state snapshot") if h >= changed]
-    a.wait(wait_for(snapshot, f"snapshot from height {changed} on")[0] + 3)
-    taken = logged(a, "completed state snapshot")
-    check(min(taken) > H, f"snapshots only above H: {taken}")
+    # The light client also needs the two headers after a snapshot.
+    a.wait(changed + 5 + 3)
+    taken = snapshots(a)
+    check(taken and H < taken[0] and changed <= taken[-1], f"snapshots only above H: {taken}")
 
     print("== Join")
     b = interrupted(nodes, out, H + 1)
     b.start_flat()
-    wait_for(lambda: b.node.poll() is not None or logged(b, "Snapshot restored"),
-             "restored snapshot")
-    restored = logged(b, "Snapshot restored")
-    if not check(len(restored) == 1 and restored[0] > H, f"b restored one snapshot: {restored}"):
-        raise Failed(f"b did not join, see {b.log}")
-    check(logged(b, "discarded an unfinished snapshot restore"), "b discarded the half-restored state")
-    S = restored[0]
+    b.wait(H + 2)
+    first = first_block(b)
+    S = first - 1
+    check(S in snapshots(a), f"b's first block is {first}, right after a snapshot of a")
     check(codes(b) == codes(a), f"b has all {codes(a)} Wasm codes")
-    b.wait(S + 1)
-    first = int(b.rpc("status")["sync_info"]["earliest_block_height"])
-    check(first == S + 1, f"b's first block is {first}, right after the snapshot")
+    with open(b.log) as f:
+        check("discarded an unfinished snapshot restore" in f.read(), "b discarded the half-restored state")
     agree(b, S + 1, max(S + 1, a.height()), after(2))
     agree(b, S + 1, change(), after(3))
 
@@ -261,7 +248,7 @@ def milestone(nodes, flat_import, out):
     height = change()
     b.start_flat()
     agree(b, S + 1, height, after(4))
-    check(logged(b, "Snapshot restored") == [S], "b caught up without another state sync")
+    check(first_block(b) == first, "b caught up without another state sync")
     for net in (b, a):
         net.stop()
 
