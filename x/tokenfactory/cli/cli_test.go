@@ -54,6 +54,7 @@ func Test(t *testing.T) {
 
 // TestTokenFactory: Runs the test suite with a deterministic order.
 func (s *TestSuite) TestTokenFactory() {
+	s.ensureTestDenoms()
 	s.Run("CreateDenomTest", s.CreateDenomTest)
 	s.Run("MintBurnTest", s.MintBurnTest)
 	s.Run("ChangeAdminTest", s.ChangeAdminTest)
@@ -70,7 +71,7 @@ func (s *TestSuite) SetupSuite() {
 	s.localnetCLI = localnetCLI
 }
 
-func (s *TestSuite) CreateDenomTest() {
+func (s *TestSuite) ensureTestDenoms() {
 	subdenoms := []string{"nusd", "stnibi", "stnusd", localnetAdminChangeSubdenom}
 	existing := s.queryCreatorDenoms()
 	var missing [][]string
@@ -85,7 +86,9 @@ func (s *TestSuite) CreateDenomTest() {
 	for _, subdenom := range subdenoms {
 		s.Require().Contains(denoms, s.tokenfactoryDenom(subdenom))
 	}
+}
 
+func (s *TestSuite) CreateDenomTest() {
 	s.T().Log("duplicate create-denom should fail once the denom exists")
 	s.Require().Error(s.execLocalTx("create-denom", "nusd"))
 }
