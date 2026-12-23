@@ -3,10 +3,11 @@
 // from the repo root:
 //
 //	go run ./node/crates/ante/testdata/gen > node/crates/ante/testdata/ante.json
+//	go run ./node/crates/ante/testdata/gen -json > node/crates/ante/testdata/contract_json.json
 //
 // With -random 3000 -seed 7 it writes random cases instead. Replay those by
-// setting ANTE_VECTORS to the file. When one differs, add it to main as a named
-// case.
+// setting ANTE_VECTORS to the file, or CONTRACT_JSON with -json. When one
+// differs, add it to main as a named case. mainnet.py uses -mainnet.
 package main
 
 import (
@@ -44,6 +45,7 @@ import (
 	authante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
 	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
@@ -437,6 +439,12 @@ func (g *gen) add(c tc) {
 			hold(tx, c.eth.Nonce)
 		}
 	}
+	g.run(base, tx, v, pool, before, nil)
+}
+
+// run gives the transaction to the ante handler and keeps the outcome in v.
+// It resets reads, if given, to the keys read by the handler.
+func (g *gen) run(base sdk.Context, tx []byte, v vector, pool *evm.Mempool, before map[string]string, reads *[]string) {
 	handler := app.NewAnteHandler(g.chain.AppKeepers, ante.AnteHandlerOptions{
 		HandlerOptions: authante.HandlerOptions{
 			AccountKeeper:          g.chain.AccountKeeper,
@@ -454,12 +462,12 @@ func (g *gen) add(c tc) {
 
 	decoded, err := g.chain.GetTxConfig().TxDecoder()(tx)
 	if err != nil {
-		panic(fmt.Errorf("%s: decoder: %w", c.name, err))
+		panic(fmt.Errorf("%s: decoder: %w", v.Name, err))
 	}
 	// The node runs these before the ante handler.
 	for _, msg := range decoded.GetMsgs() {
 		if err := msg.ValidateBasic(); g.strict && err != nil {
-			panic(fmt.Errorf("%s: message: %w", c.name, err))
+			panic(fmt.Errorf("%s: message: %w", v.Name, err))
 		}
 	}
 	branch, _ := base.WithTxBytes(tx).WithEventManager(sdk.NewEventManager()).
@@ -471,8 +479,12 @@ func (g *gen) add(c tc) {
 				err = sdkioerrors.Wrap(sdkioerrors.ErrPanic, fmt.Sprint(r))
 			}
 		}()
-		return handler(branch, decoded, c.mode == "simulate")
+		return handler(branch, decoded, v.Mode == "simulate")
 	}()
+	var unknown []string
+	if reads != nil {
+		unknown, *reads = *reads, nil // the dump below reads everything
+	}
 	v.Codespace, v.Code, v.Log = sdkioerrors.ABCIInfo(err, false)
 	v.GasWanted, v.GasUsed = newCtx.GasMeter().Limit(), newCtx.GasMeter().GasConsumed()
 	if err == nil {
@@ -490,6 +502,9 @@ func (g *gen) add(c tc) {
 		v.Changes = diff(before, g.dump(branch))
 	}
 	fmt.Fprintf(os.Stderr, "%-44s %s/%d gas %d/%d %.110s\n", v.Name, v.Codespace, v.Code, v.GasUsed, v.GasWanted, v.Log)
+	if reads != nil {
+		*reads = unknown
+	}
 	g.out = append(g.out, v)
 }
 
@@ -507,11 +522,26 @@ func ethKey(name string) *ethsecp256k1.PrivKey {
 func main() {
 	count := flag.Int("random", 0, "write this many random cases instead of the fixed ones")
 	seed := flag.Int64("seed", 1, "seed of the random cases")
+	jsonOnly := flag.Bool("json", false, "write contract messages for contract_json.json instead")
+	real := flag.String("mainnet", "", "replay the transactions of this file on their own records")
 	flag.Parse()
+	if *jsonOnly {
+		if err := json.NewEncoder(os.Stdout).Encode(documents(*count, *seed)); err != nil {
+			panic(err)
+		}
+		return
+	}
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	ctx = ctx.WithBlockTime(time.Unix(1_700_000_000, 0))
 	chain.UpgradeKeeper.EnableMessageValidation(ctx.WithBlockHeight(1))
 	g := &gen{chain: chain, ctx: ctx}
+	if *real != "" {
+		missing := g.replay(*real)
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"initial": g.initial, "vectors": g.out, "missing": missing}); err != nil {
+			panic(err)
+		}
+		return
+	}
 
 	key := func(name string) signer { return signer{priv: secp256k1.GenPrivKeyFromSecret([]byte(name))} }
 	alice, bob, carol, poor, nobody := key("alice"), key("bob"), key("carol"), key("poor"), key("nobody")
@@ -633,6 +663,14 @@ func main() {
 	}})
 	extraInfo := func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.SignerInfos = append(a.SignerInfos, a.SignerInfos[0]) }
 	g.add(tc{name: "more keys than signers", mode: "recheck", signers: one(bob), edit: extraInfo})
+	// The payer of a recheck is read after the size gas and the minimum fee.
+	badPayer := func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Payer = "nibi1" }
+	g.add(tc{name: "recheck bad payer", mode: "recheck", signers: one(bob), edit: badPayer})
+	g.add(tc{name: "recheck bad payer, low fee", mode: "recheck", signers: one(bob), edit: badPayer, prices: sdk.DecCoins{sdk.NewDecCoinFromDec("unibi", sdk.NewDec(1))}})
+	g.add(tc{name: "recheck bad payer, low gas", mode: "recheck", signers: one(bob), edit: badPayer, gas: 3000})
+	g.add(tc{name: "recheck bad payer, granter", mode: "recheck", signers: one(bob), edit: badPayer, granter: alice.addr()})
+	g.add(tc{name: "bad payer", signers: one(bob), edit: badPayer})
+	g.add(tc{name: "bad granter", signers: one(bob), edit: func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Granter = "nibi1" }})
 	g.add(tc{name: "more keys than signers, first is wrong", mode: "recheck", signers: one(bob), msgs: []sdk.Msg{send(alice.addr(), 1)}, edit: extraInfo})
 	g.add(tc{name: "bad fee denom recheck", mode: "recheck", signers: one(alice), fee: sdk.Coins{sdk.Coin{Denom: "x", Amount: sdk.OneInt()}},
 		prices: sdk.NewDecCoins(sdk.NewInt64DecCoin("unibi", 1))})
@@ -755,6 +793,34 @@ func main() {
 	g.add(tc{name: "zero gas call without gas limit", setup: zero, noFee: true, noGas: true, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`)}})
 	g.add(tc{name: "zero gas sender, other contract", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`), call(alice, other, `{}`)}})
 	g.add(tc{name: "zero gas contract, other sender", setup: zero, signers: one(bob), msgs: []sdk.Msg{call(bob, contract, `{}`)}})
+	// Go compares the signer's address, not the text in the message.
+	capitals := &wasm.MsgExecuteContract{Sender: strings.ToUpper(alice.addr().String()), Contract: contract, Msg: []byte(`{}`)}
+	g.add(tc{name: "zero gas sender in capitals", setup: zero, noFee: true, signers: one(alice), msgs: []sdk.Msg{capitals}})
+	g.add(tc{name: "zero gas contract in capitals", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, strings.ToUpper(contract), `{}`)}})
+	g.add(tc{name: "zero gas list in capitals", signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`)}, setup: func(ctx sdk.Context) {
+		chain.SudoKeeper.ZeroGasActors.Set(ctx, sudo.ZeroGasActors{Senders: []string{capitals.Sender}, Contracts: []string{contract}})
+	}})
+	g.add(tc{name: "fee collector balance overflows", signers: one(alice), setup: func(ctx sdk.Context) {
+		most := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+		key := append(bank.CreateAccountBalancesPrefix(authtypes.NewModuleAddress(authtypes.FeeCollectorName)), "unibi"...)
+		ctx.KVStore(storeKey(chain, "bank")).Set(key, []byte(most.String()))
+	}})
+	limits := func(perByte, signatures uint64) func(sdk.Context) {
+		return func(ctx sdk.Context) {
+			stored(multi(2, trio))(ctx)
+			params := chain.AccountKeeper.GetParams(ctx)
+			params.TxSizeCostPerByte, params.TxSigLimit = perByte, signatures
+			if err := chain.AccountKeeper.SetParams(ctx, params); err != nil {
+				panic(err)
+			}
+		}
+	}
+	for _, perByte := range []uint64{10, 1<<63 + 10, 1 << 62, math.MaxUint64} {
+		for _, signatures := range []uint64{7, 1 << 63, math.MaxUint64} {
+			g.add(tc{name: fmt.Sprintf("simulate %d per byte, %d signatures", perByte, signatures), mode: "simulate", signers: one(multi(2, trio)), unsigned: true, noGas: true, noFee: true, setup: limits(perByte, signatures)})
+		}
+		g.add(tc{name: fmt.Sprintf("%d per byte", perByte), signers: one(alice), setup: limits(perByte, 7)})
+	}
 	g.add(tc{name: "zero gas call and a send", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`), send(alice.addr(), 1)}})
 	g.add(tc{name: "second transaction of the block", signers: one(alice), setup: func(ctx sdk.Context) {
 		ctx.KVStore(storeKey(chain, "wasm")).Set(wasm.TXCounterPrefix, append(sdk.Uint64ToBigEndian(height), 0, 0, 0, 7))
