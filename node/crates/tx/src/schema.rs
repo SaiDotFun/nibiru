@@ -58,6 +58,7 @@ pub(crate) enum Custom {
     Access,
     P256,
     Coins,
+    Hex,
     /// Has a Go JSON encoder that this crate does not write.
     Other,
 }

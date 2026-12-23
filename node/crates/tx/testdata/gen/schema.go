@@ -166,6 +166,7 @@ var customNames = map[string]string{
 	"eth.EIP55Addr": "eip55", "types.Pair": "pair",
 	"types.RawContractMessage": "raw", "types.AccessType": "access",
 	"secp256r1.ecdsaPK": "p256", "types.Coins": "coins",
+	"bytes.HexBytes": "hex",
 }
 
 func customName(t reflect.Type) string {
@@ -179,7 +180,7 @@ func customName(t reflect.Type) string {
 		return ""
 	}
 	if reflect.PointerTo(t).Implements(jsonMarshaler) || t.Implements(textMarshaler) {
-		return "other" // amino JSON refuses it, and no message that signs has one
+		return "other" // no message that signs has one, not even inside another
 	}
 	return ""
 }

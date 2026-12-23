@@ -222,7 +222,8 @@ impl Encoder {
         Ok(())
     }
 
-    /// Writes a oneof as an interface that holds a struct with one field.
+    /// Writes a oneof as an interface that holds a struct with one field. Go
+    /// refuses an interface that the codec does not know, even if it is unset.
     fn oneof(
         &self,
         out: &mut Vec<u8>,
@@ -230,15 +231,20 @@ impl Encoder {
         group: &str,
         set: Option<&Field>,
     ) -> Res<()> {
+        let name =
+            |f: &Field| self.names?.get(&format!("{}#{}", m.ty.name, f.num));
+        let mut members = m.ty.fields.iter().filter(|f| f.group == group);
+        if !members.any(|f| name(f).is_some()) {
+            return Err(format!("{}.{group} has no amino name", m.ty.name));
+        }
         json::put_str(out, group);
         out.push(b':');
         let Some(f) = set else {
             out.extend(b"null");
             return Ok(());
         };
-        let key = format!("{}#{}", m.ty.name, f.num);
-        let name = self.names.and_then(|names| names.get(&key));
-        let name = name.ok_or_else(|| format!("{key} has no amino name"))?;
+        let name =
+            name(f).ok_or_else(|| format!("{} has no amino name", f.name))?;
         out.extend(b"{\"type\":");
         json::put_str(out, name);
         out.extend(b",\"value\":{");
@@ -318,6 +324,10 @@ impl Encoder {
                 },
             ),
             Some(Custom::P256) => put_base64(out, v),
+            Some(Custom::Hex) => {
+                let digits = bytes.iter().map(|b| format!("{b:02X}"));
+                json::put_str(out, &digits.collect::<String>());
+            }
             Some(Custom::Other) => {
                 return Err(format!("no JSON encoder for {}", f.name))
             }

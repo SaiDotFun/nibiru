@@ -645,6 +645,15 @@ func (g *gen) handmade() []Vector {
 		sized(4, []byte(from.String())), sized(5, []byte(sdk.ValAddress(from).String())),
 		sized(6, wrap("/cosmos.crypto.ed25519.PubKey", sized(1, make([]byte, 32)))),
 		sized(7, join(sized(1, []byte("unibi")), five))))), auth))
+	// The hash is written as hex. The message signs only inside another one.
+	add("amino exec of an IBC client upgrade", tx(sized(1, wrap("/cosmos.authz.v1beta1.MsgExec",
+		sized(2, wrap("/ibc.core.client.v1.MsgUpgradeClient", join(
+			sized(2, wrap("/ibc.lightclients.localhost.v2.ClientState", nil)),
+			sized(3, wrap("/ibc.lightclients.tendermint.v1.ConsensusState", sized(3, []byte{0xab, 1})))))))), auth))
+	// A validator has a key of an interface that amino does not know, here unset.
+	add("amino exec of an IBC client update with a validator", tx(sized(1, wrap("/cosmos.authz.v1beta1.MsgExec",
+		sized(2, wrap("/ibc.core.client.v1.MsgUpdateClient",
+			sized(2, wrap("/ibc.lightclients.tendermint.v1.Header", sized(2, sized(1, nil)))))))), auth))
 	member := &secp256k1.PubKey{Key: append([]byte{3}, make([]byte, 32)...)}
 	keys := map[string]cryptotypes.PubKey{
 		"validator with ed25519 key":  &ed25519.PubKey{Key: make([]byte, 32)},
@@ -818,6 +827,19 @@ func (g *gen) ethMsg(key *ecdsa.PrivateKey) (msg *evm.MsgEthereumTx, negative bo
 		msg.Hash = msg.AsTransaction().Hash().Hex()
 	}
 	return msg, negative
+}
+
+// execVectors puts every type of message inside a MsgExec, which signs with
+// amino JSON even if the message alone does not.
+func (g *gen) execVectors(perMessage int) (out []Vector) {
+	for _, url := range g.schema.Interfaces[msgInterface] {
+		for i := range perMessage {
+			exec := sized(2, marshal(g.message(url[1:], 0)))
+			bz := g.tx(&codectypes.Any{TypeUrl: "/cosmos.authz.v1beta1.MsgExec", Value: exec})
+			out = append(out, g.run(fmt.Sprintf("exec of %s %d", url[1:], i), bz))
+		}
+	}
+	return out
 }
 
 func (g *gen) vectors(perMessage, mutations int) (out []Vector) {
