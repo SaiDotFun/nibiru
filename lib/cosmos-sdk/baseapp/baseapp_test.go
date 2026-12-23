@@ -142,7 +142,7 @@ func NewBaseAppSuiteWithSnapshots(t *testing.T, cfg SnapshotsConfig, opts ...fun
 			start := time.Now()
 			for {
 				if time.Since(start) > snapshotTimeout {
-					t.Errorf("timed out waiting for snapshot after %v", snapshotTimeout)
+					t.Fatalf("timed out waiting for snapshot after %v", snapshotTimeout)
 				}
 
 				snapshot, err := snapshotStore.Get(uint64(height), snapshottypes.CurrentFormat)
