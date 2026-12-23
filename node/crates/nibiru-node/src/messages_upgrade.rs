@@ -13,7 +13,7 @@ use crate::messages::{action, decode, object, parse_address, Call};
 use crate::messages_gov::INVALID_SIGNER;
 use crate::messages_params::gov_address;
 use crate::modules::upgrade_contract_key;
-use crate::steps::{current_plan, SELECTION_FAILURE};
+use crate::steps::{current_plan, UpgradePlan, SELECTION_FAILURE};
 use crate::tx::go_json;
 
 pub(crate) const UPGRADE: &str = "x/upgrade";
@@ -147,7 +147,7 @@ pub(crate) fn run(
     let json = call.json().as_bytes();
     host.execute(ctx, state, contract, call.signer(), json, &[])?;
     let store = &mut GasKv::new(branch, gas);
-    if let Some((_, height)) = old {
+    if let Some(UpgradePlan { height, .. }) = old {
         for name in ["upgradedClient", "upgradedConsState"] {
             let key = format!("upgradedIBCState/{height}/{name}");
             store.delete(&store_key("upgrade", key.as_bytes()))?;
