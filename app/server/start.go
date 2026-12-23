@@ -648,7 +648,7 @@ func OpenEVMIndexer(
 	select {
 	case err := <-errCh:
 		return nil, nil, err
-	case <-time.After(types.ServerStartTime): // assume server started successfully
+	case <-evmIndexerService.ready:
 	}
 	return evmIndexer, evmIndexerService, nil
 }
