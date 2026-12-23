@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
@@ -20,16 +21,17 @@ import (
 type handoff struct {
 	model    *Model
 	source   *CrashFS // holds the IAVL database, committed up to height
-	height   int64
+	imported int64    // height of the import, which may be below height
+	height   int64    // last IAVL height
 	iavlHash []byte   // app hash of height
 	flat     [][]byte // app hash of every height on a node that was always flat
 }
 
-func newHandoff(t *testing.T, seed, height int64) handoff {
+func newHandoff(t *testing.T, seed, imported, height int64) handoff {
 	t.Helper()
 	model := NewModel(Generate(seed, Config{Blocks: int(height) + 5, Stores: 3}))
 	run, _ := newCrashRun(t, flatBackend, model)
-	h := handoff{model: model, source: newFS(t), height: height, flat: run.hashes}
+	h := handoff{model: model, source: newFS(t), imported: imported, height: height, flat: run.hashes}
 
 	db, err := openPebble(h.source)
 	require.NoError(t, err)
@@ -44,27 +46,52 @@ func newHandoff(t *testing.T, seed, height int64) handoff {
 	return h
 }
 
-// start does what a node does on startup: finish the import, adopt it once,
-// then run blocks up to the given height on the flat store.
-func (h handoff) start(fs *CrashFS, until int64) error {
-	db, err := openPebble(fs)
+// takenOver reports whether the flat database took over at height. Until then
+// the node is still on IAVL.
+func (h handoff) takenOver(db *dbm.PebbleDB) (bool, error) {
+	if multi.NewStore(db.DB(), nil).LastCommitID().Version == 0 {
+		return false, nil
+	}
+	raw, err := db.Get(multi.SourceKey())
+	if err != nil {
+		return false, err
+	}
+	var source types.CommitInfo
+	err = source.Unmarshal(raw)
+	return source.Version == h.height, err
+}
+
+// takeOver imports and adopts the state if that is not done yet. An import
+// below height then follows the chain up to it and is handed over there.
+func (h handoff) takeOver(db *dbm.PebbleDB) error {
+	source, err := openPebble(h.source)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer source.Close()
 	if multi.NewStore(db.DB(), nil).LastCommitID().Version == 0 {
-		source, err := openPebble(h.source)
-		if err != nil {
-			return err
-		}
-		defer source.Close()
-		if _, err := live.Import(context.Background(), source, db, live.Options{Height: h.height}); err != nil {
+		if _, err := live.Import(context.Background(), source, db, live.Options{Height: h.imported}); err != nil {
 			return fmt.Errorf("import: %w", err)
 		}
-		if _, err := multi.Adopt(db.DB(), h.height, time.Unix(h.height, 0)); err != nil {
+		if _, err := multi.Adopt(db.DB(), h.imported, time.Unix(h.imported, 0)); err != nil {
 			return err
 		}
 	}
+	if h.imported == h.height {
+		return nil
+	}
+	if err := h.run(db, h.height); err != nil {
+		return err
+	}
+	info, err := iavlBackend.New(source).GetCommitInfo(h.height)
+	if err != nil {
+		return err
+	}
+	return multi.HandOff(db.DB(), info)
+}
+
+// run commits blocks on the flat store up to the given height.
+func (h handoff) run(db *dbm.PebbleDB, until int64) error {
 	node, err := flatBackend.Open(db, h.model)
 	if err != nil {
 		return fmt.Errorf("load: %w", err)
@@ -82,39 +109,58 @@ func (h handoff) start(fs *CrashFS, until int64) error {
 	return nil
 }
 
-// report returns the height and app hash the node would give to consensus. A
-// flat database that was not adopted leaves the node on IAVL.
-func (h handoff) report(fs *CrashFS, rng *rand.Rand) (id types.CommitID, adopted bool, err error) {
+// start does what a node does on startup: finish the move to the flat store,
+// then run blocks up to the given height.
+func (h handoff) start(fs *CrashFS, until int64) error {
+	db, err := openPebble(fs)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	done, err := h.takenOver(db)
+	if err == nil && !done {
+		err = h.takeOver(db)
+	}
+	if err != nil {
+		return err
+	}
+	return h.run(db, until)
+}
+
+// report returns the height and app hash the node would give to consensus, and
+// whether they come from the flat store.
+func (h handoff) report(fs *CrashFS, rng *rand.Rand) (id types.CommitID, onFlat bool, err error) {
 	db, err := openPebble(fs)
 	if err != nil {
 		return id, false, err
 	}
 	defer db.Close()
-	if multi.NewStore(db.DB(), nil).LastCommitID().Version == 0 {
+	if onFlat, err = h.takenOver(db); err != nil {
+		return id, false, err
+	}
+	backend := flatBackend
+	if !onFlat {
+		backend = iavlBackend
 		source, err := openPebble(h.source)
 		if err != nil {
 			return id, false, err
 		}
 		defer source.Close()
-		node, err := iavlBackend.Open(source, h.model)
-		if err != nil {
-			return id, false, err
-		}
-		return node.MS.LastCommitID(), false, node.CheckTip(rng)
+		db = source
 	}
-	node, err := flatBackend.Open(db, h.model)
+	node, err := backend.Open(db, h.model)
 	if err != nil {
-		return id, true, fmt.Errorf("load: %w", err)
+		return id, onFlat, fmt.Errorf("load: %w", err)
 	}
 	defer node.Close()
 	if err := node.CheckTip(rng); err != nil {
-		return id, true, err
+		return id, onFlat, err
 	}
-	return node.MS.LastCommitID(), true, node.CheckHistory(h.height, rng)
+	return node.MS.LastCommitID(), onFlat, node.CheckHistory(h.height, rng)
 }
 
 // check returns where a restarted node stands: "iavl", "adopted" or "flat". It
-// fails if the node reports anything but the IAVL hash at the import height, or
+// fails if the node reports anything but the IAVL hash at the last IAVL height, or
 // the flat hash at a later height up to the given one.
 func (h handoff) check(fs *CrashFS, until int64, rng *rand.Rand) (stage string, err error) {
 	id, adopted, err := h.report(fs, rng)
@@ -142,9 +188,11 @@ func (h handoff) check(fs *CrashFS, until int64, rng *rand.Rand) (stage string, 
 // the first flat commit. The node must report the last IAVL height with its
 // IAVL hash or the next height with its flat hash, and then finish the move.
 func TestHandoffCrash(t *testing.T) {
-	for seed := int64(0); seed < 3; seed++ {
-		t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) {
-			h := newHandoff(t, seed, 7)
+	for seed := int64(0); seed < 4; seed++ {
+		imported := 7 - 3*(seed%2) // odd seeds follow the chain from height 4
+		t.Run(fmt.Sprintf("seed%d_import%d", seed, imported), func(t *testing.T) {
+			t.Parallel()
+			h := newHandoff(t, seed, imported, 7)
 			stages := map[string]int{}
 			for n, crashed := 1, true; crashed; n++ {
 				for _, torn := range []bool{false, true} {
@@ -175,9 +223,17 @@ func TestHandoffCrash(t *testing.T) {
 }
 
 // TestHandoffRollbackCrash loses power at each sync of a rollback from the flat
-// tip to the import height, where the node must report the IAVL hash again.
+// tip to the last IAVL height, where the node must report the IAVL hash again.
 func TestHandoffRollbackCrash(t *testing.T) {
-	h := newHandoff(t, 0, 7)
+	for _, imported := range []int64{4, 7} {
+		t.Run(fmt.Sprintf("import%d", imported), func(t *testing.T) {
+			t.Parallel()
+			testHandoffRollbackCrash(t, newHandoff(t, 0, imported, 7))
+		})
+	}
+}
+
+func testHandoffRollbackCrash(t *testing.T, h handoff) {
 	tip := h.model.Tip()
 	for n, crashed := 1, true; crashed; n++ {
 		rng := rand.New(rand.NewSource(int64(n)))
