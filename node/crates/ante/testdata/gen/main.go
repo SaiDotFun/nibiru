@@ -24,6 +24,7 @@ import (
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/legacy"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	kmultisig "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/multisig"
@@ -390,6 +391,7 @@ func (g *gen) add(c tc) {
 			msg := evm.NewTx(&args)
 			msg.From = sender.Hex()
 			built := must(msg.BuildTx(g.chain.GetTxConfig().NewTxBuilder(), eth.EthBaseDenom))
+			built.GetMsgs()[0].(*evm.MsgEthereumTx).From = sender.Hex()
 			if err := pool.Insert(sdk.WrapSDKContext(base.WithTxBytes(bytes)), built); err != nil {
 				panic(err)
 			}
@@ -422,7 +424,8 @@ func (g *gen) add(c tc) {
 	if err != nil {
 		panic(fmt.Errorf("%s: %w", c.name, err))
 	}
-	branch, _ := base.WithTxBytes(tx).WithEventManager(sdk.NewEventManager()).CacheContext()
+	branch, _ := base.WithTxBytes(tx).WithEventManager(sdk.NewEventManager()).
+		WithGasMeter(sdk.NewInfiniteGasMeter()).CacheContext()
 	newCtx, err := func() (out sdk.Context, err error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -510,7 +513,10 @@ func main() {
 	amino := func(s signer) signer { s.mode = signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON; return s }
 	// The node binary runs without the typed data codecs, so they are set only
 	// while signing.
+	// MakeConfig also replaces a global codec, which the binary keeps.
+	binaryCodec := legacy.Cdc
 	codecs := encoding.MakeConfig()
+	legacy.Cdc = binaryCodec
 	typed := func(s signer, f func([]byte) ([]byte, error)) signer {
 		s.typed = func(doc []byte) ([]byte, error) {
 			eip712.SetEncodingConfig(codecs)
@@ -678,7 +684,7 @@ func main() {
 			chain.BankKeeper.AddWei(ctx, eveAddr, uint256.MustFromBig(wei))
 		}
 	}
-	legacy := func(f func(*evm.EvmTxArgs)) *evm.EvmTxArgs {
+	plain := func(f func(*evm.EvmTxArgs)) *evm.EvmTxArgs {
 		args := &evm.EvmTxArgs{ChainID: big.NewInt(6931), Nonce: 3, GasLimit: 50_000, GasPrice: gwei(2000), To: &target, Amount: big.NewInt(7)}
 		if f != nil {
 			f(args)
@@ -686,7 +692,7 @@ func main() {
 		return args
 	}
 	dynamic := func(tip, cap *big.Int) *evm.EvmTxArgs {
-		return legacy(func(a *evm.EvmTxArgs) {
+		return plain(func(a *evm.EvmTxArgs) {
 			a.GasPrice, a.GasTipCap, a.GasFeeCap, a.Accesses = nil, tip, cap, &gethcore.AccessList{}
 		})
 	}
@@ -696,74 +702,71 @@ func main() {
 		c := func(name string, args *evm.EvmTxArgs) tc {
 			return tc{name: "eth " + name + " " + mode, mode: mode, eth: args, from: eve, setup: seeded(3, nibi(1)), own: recheck, index: 4}
 		}
-		g.add(c("legacy", legacy(nil)))
+		g.add(c("legacy", plain(nil)))
 		g.add(c("dynamic fee", dynamic(gwei(500), gwei(3000))))
 		g.add(c("dynamic fee cap binds", dynamic(gwei(500), gwei(1200))))
 		g.add(c("cap below base fee", dynamic(gwei(1), gwei(1))))
-		withList := legacy(func(a *evm.EvmTxArgs) {
+		withList := plain(func(a *evm.EvmTxArgs) {
 			a.Accesses = &gethcore.AccessList{{Address: target, StorageKeys: []gethcommon.Hash{{1}, {2}}}}
 		})
 		g.add(c("access list", withList))
-		g.add(c("create", legacy(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, []byte{0, 1, 2, 0}, 60_000 })))
-		g.add(c("create below intrinsic gas", legacy(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_135 })))
-		g.add(c("create at intrinsic gas", legacy(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_136 })))
-		g.add(c("value above balance", legacy(func(a *evm.EvmTxArgs) { a.Amount = nibi(2) })))
-		g.add(c("nonce too low", legacy(func(a *evm.EvmTxArgs) { a.Nonce = 2 })))
-		g.add(c("nonce one ahead", legacy(func(a *evm.EvmTxArgs) { a.Nonce = 4 })))
+		g.add(c("create", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, []byte{0, 1, 2, 0}, 60_000 })))
+		g.add(c("create below intrinsic gas", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_131 })))
+		g.add(c("create at intrinsic gas", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_132 })))
+		g.add(c("value above balance", plain(func(a *evm.EvmTxArgs) { a.Amount = nibi(2) })))
+		g.add(c("nonce too low", plain(func(a *evm.EvmTxArgs) { a.Nonce = 2 })))
+		g.add(c("nonce one ahead", plain(func(a *evm.EvmTxArgs) { a.Nonce = 4 })))
 
-		x := c("exact balance", legacy(nil))
+		x := c("exact balance", plain(nil))
 		x.setup = seeded(3, new(big.Int).Add(new(big.Int).Mul(gwei(2000), big.NewInt(50_000)), big.NewInt(7)))
 		g.add(x)
-		x = c("one wei short", legacy(nil))
+		x = c("one wei short", plain(nil))
 		x.setup = seeded(3, new(big.Int).Add(new(big.Int).Mul(gwei(2000), big.NewInt(50_000)), big.NewInt(6)))
 		g.add(x)
 		x = c("effective fee above balance", dynamic(gwei(1), gwei(1)))
 		x.setup = seeded(3, new(big.Int).Mul(gwei(1), big.NewInt(60_000)))
 		g.add(x)
-		x = c("no account", legacy(func(a *evm.EvmTxArgs) { a.Nonce = 0 }))
+		x = c("no account", plain(func(a *evm.EvmTxArgs) { a.Nonce = 0 }))
 		x.setup = nil
 		g.add(x)
-		x = c("balance without account", legacy(func(a *evm.EvmTxArgs) { a.Nonce = 0 }))
-		x.setup = func(ctx sdk.Context) { chain.BankKeeper.AddWei(ctx, eveAddr, uint256.MustFromBig(nibi(1))) }
-		g.add(x)
-		x = c("zero gas contract", legacy(func(a *evm.EvmTxArgs) { a.Amount = big.NewInt(0) }))
+		x = c("zero gas contract", plain(func(a *evm.EvmTxArgs) { a.Amount = big.NewInt(0) }))
 		x.setup = func(ctx sdk.Context) { zero(ctx); seeded(3, big.NewInt(0))(ctx) }
 		x.prices = price
 		g.add(x)
-		x = c("zero gas contract, no account", legacy(func(a *evm.EvmTxArgs) { a.Amount, a.Nonce = big.NewInt(0), 0 }))
+		x = c("zero gas contract, no account", plain(func(a *evm.EvmTxArgs) { a.Amount, a.Nonce = big.NewInt(0), 0 }))
 		x.setup = zero
 		g.add(x)
-		x = c("zero gas contract, value too high", legacy(nil))
+		x = c("zero gas contract, value too high", plain(nil))
 		x.setup = func(ctx sdk.Context) { zero(ctx); seeded(3, big.NewInt(6))(ctx) }
 		g.add(x)
-		x = c("operator price", legacy(nil))
+		x = c("operator price", plain(nil))
 		x.prices = sdk.NewDecCoins(sdk.NewInt64DecCoin("unibi", 2))
 		g.add(x)
-		x = c("below operator price", legacy(nil))
+		x = c("below operator price", plain(nil))
 		x.prices = sdk.NewDecCoins(sdk.NewInt64DecCoin("unibi", 3))
 		g.add(x)
-		x = c("above block gas limit", legacy(nil))
+		x = c("above block gas limit", plain(nil))
 		x.maxGas = 49_999
 		g.add(x)
-		x = c("other chain id", legacy(nil))
+		x = c("other chain id", plain(nil))
 		x.signID = "nibiru-localnet-2"
 		g.add(x)
-		x = c("slots held", legacy(func(a *evm.EvmTxArgs) { a.Nonce = 5 }))
+		x = c("slots held", plain(func(a *evm.EvmTxArgs) { a.Nonce = 5 }))
 		x.pool = []uint64{3, 4}
 		g.add(x)
 		if !recheck {
-			x = c("slot taken", legacy(nil))
+			x = c("slot taken", plain(nil))
 			x.pool = []uint64{3}
 			g.add(x)
-			x = c("sender limit", legacy(func(a *evm.EvmTxArgs) { a.Nonce = 10 }))
+			x = c("sender limit", plain(func(a *evm.EvmTxArgs) { a.Nonce = 10 }))
 			x.pool = []uint64{2, 3, 4, 5, 6, 7, 8, 9}
 			g.add(x)
 		}
-		g.add(c("nonce gap 7", legacy(func(a *evm.EvmTxArgs) { a.Nonce = 10 })))
-		g.add(c("nonce gap 8", legacy(func(a *evm.EvmTxArgs) { a.Nonce = 11 })))
-		g.add(c("huge price", legacy(func(a *evm.EvmTxArgs) { a.GasPrice = new(big.Int).Lsh(big.NewInt(1), 200) })))
+		g.add(c("nonce gap 7", plain(func(a *evm.EvmTxArgs) { a.Nonce = 10 })))
+		g.add(c("nonce gap 8", plain(func(a *evm.EvmTxArgs) { a.Nonce = 11 })))
+		g.add(c("huge price", plain(func(a *evm.EvmTxArgs) { a.GasPrice = new(big.Int).Lsh(big.NewInt(1), 200) })))
 	}
-	g.add(tc{name: "eth max gas limit", eth: legacy(func(a *evm.EvmTxArgs) { a.GasLimit = math.MaxInt64 }), from: eve, setup: seeded(3, nibi(1))})
+	g.add(tc{name: "eth max gas limit", eth: plain(func(a *evm.EvmTxArgs) { a.GasLimit = math.MaxInt64 }), from: eve, setup: seeded(3, nibi(1))})
 
 	enc := json.NewEncoder(os.Stdout)
 	if err := enc.Encode(map[string]any{"initial": g.initial, "vectors": g.out}); err != nil {

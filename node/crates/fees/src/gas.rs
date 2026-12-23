@@ -63,17 +63,47 @@ impl GasMeter for TxGas {
     }
 }
 
-const HAS: u64 = 1000;
-const DELETE: u64 = 1000;
-const READ: u64 = 1000;
-const READ_BYTE: u64 = 3;
-const WRITE: u64 = 2000;
-const WRITE_BYTE: u64 = 30;
-const ITER_NEXT: u64 = 30;
+struct Prices {
+    has: u64,
+    delete: u64,
+    read: u64,
+    read_byte: u64,
+    write: u64,
+    write_byte: u64,
+    iter_next: u64,
+}
+
+const PERSISTENT: Prices = Prices {
+    has: 1000,
+    delete: 1000,
+    read: 1000,
+    read_byte: 3,
+    write: 2000,
+    write_byte: 30,
+    iter_next: 30,
+};
+
+/// For stores named `transient_*`, which last one block.
+const TRANSIENT: Prices = Prices {
+    has: 100,
+    delete: 100,
+    read: 100,
+    read_byte: 0,
+    write: 200,
+    write_byte: 3,
+    iter_next: 3,
+};
+
+/// The prices and the free prefix length for a state key.
+fn prices(state_key: &[u8]) -> Result<(&'static Prices, usize)> {
+    let (store, key) = nibiru_node_store::split_store_key(state_key)?;
+    let prices = if store.starts_with("transient_") { &TRANSIENT } else { &PERSISTENT };
+    Ok((prices, state_key.len() - key.len()))
+}
 
 /// Charges a meter for each operation as the Go node's `gaskv` store does,
-/// with `KVGasConfig` prices. Keys are state keys, and the store name in front
-/// is free.
+/// with `KVGasConfig` and `TransientGasConfig` prices. Keys are state keys, and
+/// the store name in front is free.
 ///
 /// `KvRead` has no `has`, and code that only holds a `dyn KvRead` needs one. So
 /// in `acc` and `bank`, a range over exactly one key counts as `Has`. The Go
@@ -95,56 +125,58 @@ impl<'a> GasKv<'a> {
     }
 
     pub fn has(&self, key: &[u8]) -> Result<bool> {
-        self.consume(HAS)?;
+        self.consume(prices(key)?.0.has)?;
         Ok(self.store.get(key)?.is_some())
     }
 
-    /// The price of opening an iterator on `row`, and of moving on from it.
-    fn seek(&self, row: Option<&(Vec<u8>, Vec<u8>)>) -> Result<()> {
-        if let Some((key, value)) = row {
-            self.per_byte(READ_BYTE, key, value)?;
-        }
-        self.consume(ITER_NEXT)
+    fn per_byte(&self, price: u64, key_len: usize, value_len: usize) -> Result<()> {
+        self.consume(price * key_len as u64)?;
+        self.consume(price * value_len as u64)
     }
 
-    fn per_byte(&self, price: u64, state_key: &[u8], value: &[u8]) -> Result<()> {
-        let (_, key) = nibiru_node_store::split_store_key(state_key)?;
-        self.consume(price * key.len() as u64)?;
-        self.consume(price * value.len() as u64)
+    /// The price of opening an iterator on `row`, and of moving on from it.
+    fn seek(&self, p: &Prices, prefix: usize, row: Option<&(Vec<u8>, Vec<u8>)>) -> Result<()> {
+        if let Some((key, value)) = row {
+            self.per_byte(p.read_byte, key.len() - prefix, value.len())?;
+        }
+        self.consume(p.iter_next)
     }
 }
 
 impl KvRead for GasKv<'_> {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.consume(READ)?;
+        let (p, prefix) = prices(key)?;
+        self.consume(p.read)?;
         let value = self.store.get(key)?;
-        self.per_byte(READ_BYTE, key, value.as_deref().unwrap_or_default())?;
+        self.per_byte(p.read_byte, key.len() - prefix, value.as_ref().map_or(0, Vec::len))?;
         Ok(value)
     }
 
     /// The first row is paid for when the iterator opens, and every row again
-    /// when the iterator leaves it.
+    /// when the iterator leaves it. A range must start inside the store it
+    /// reads, because the store decides the price.
     fn range<'a>(
         &'a self,
         start: Option<&[u8]>,
         end: Option<&[u8]>,
         reverse: bool,
     ) -> Result<RecordIter<'a>> {
-        let mut rows = self.store.range(start, end, reverse)?;
-        if let (Some(start), Some([head @ .., 0])) = (start, end) {
-            let (store, _) = nibiru_node_store::split_store_key(start)?;
-            if head == start && (store == "acc" || store == "bank") {
-                self.consume(HAS)?;
-                return Ok(rows);
-            }
+        let start = start.ok_or_else(|| Error::Store("metered range without a start".into()))?;
+        let (p, prefix) = prices(start)?;
+        let mut rows = self.store.range(Some(start), end, reverse)?;
+        let single = matches!(end, Some([head @ .., 0]) if head == start);
+        if single && (start.starts_with(b"acc\0") || start.starts_with(b"bank\0")) {
+            self.consume(p.has)?;
+            return Ok(rows);
         }
         let mut row = rows.next().transpose()?;
-        self.seek(row.as_ref())?;
+        self.seek(p, prefix, row.as_ref())?;
         let mut opened = false;
         Ok(Box::new(std::iter::from_fn(move || {
             if std::mem::replace(&mut opened, true) {
                 let left = row.take()?;
-                row = match self.seek(Some(&left)).and_then(|()| rows.next().transpose()) {
+                let moved = self.seek(p, prefix, Some(&left));
+                row = match moved.and_then(|()| rows.next().transpose()) {
                     Ok(row) => row,
                     Err(e) => return Some(Err(e)),
                 };
@@ -156,13 +188,14 @@ impl KvRead for GasKv<'_> {
 
 impl KvWrite for GasKv<'_> {
     fn set(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.consume(WRITE)?;
-        self.per_byte(WRITE_BYTE, key, value)?;
+        let (p, prefix) = prices(key)?;
+        self.consume(p.write)?;
+        self.per_byte(p.write_byte, key.len() - prefix, value.len())?;
         self.store.set(key, value)
     }
 
     fn delete(&mut self, key: &[u8]) -> Result<()> {
-        self.consume(DELETE)?;
+        self.consume(prices(key)?.0.delete)?;
         self.store.delete(key)
     }
 }
@@ -179,6 +212,7 @@ mod tests {
     fn matches_the_go_gaskv_store() {
         #[derive(serde::Deserialize)]
         struct Op {
+            store: String,
             op: String,
             key: String,
             value: String,
@@ -191,7 +225,7 @@ mod tests {
         let ops: Vec<Op> = serde_json::from_str(include_str!("../testdata/gas.json")).unwrap();
         let (mut store, mut gas) = (MemStore::default(), TxGas::unbounded(0));
         for (i, op) in ops.iter().enumerate() {
-            let state_key = |text: &str| store_key("wasm", &hex::decode(text).unwrap());
+            let state_key = |text: &str| store_key(&op.store, &hex::decode(text).unwrap());
             let key = state_key(&op.key);
             let mut kv = GasKv::new(&mut store, &mut gas);
             match op.op.as_str() {
@@ -200,8 +234,12 @@ mod tests {
                 "has" => drop(kv.has(&key).unwrap()),
                 "delete" => kv.delete(&key).unwrap(),
                 "scan" => {
-                    let end = op.end.as_deref().map(state_key);
-                    let rows = kv.range(Some(&key), end.as_deref(), op.reverse).unwrap();
+                    // Go's open end stops at the end of the store.
+                    let end = match &op.end {
+                        Some(end) => state_key(end),
+                        None => [op.store.as_bytes(), &[0, 2]].concat(),
+                    };
+                    let rows = kv.range(Some(&key), Some(&end), op.reverse).unwrap();
                     let take = usize::try_from(op.take).unwrap_or(usize::MAX);
                     assert_eq!(rows.take(take).map(|r| r.unwrap()).count(), op.rows, "op {i}");
                 }

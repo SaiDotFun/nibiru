@@ -178,12 +178,12 @@ fn is_zero_gas(store: &dyn KvRead, to: Option<&EthAddress>) -> Result<bool> {
     }))
 }
 
-/// The gas an Ethereum transaction costs before it runs any code, by the
-/// Shanghai rules.
+/// The gas an Ethereum transaction costs before it runs any code. Go asks for
+/// the rules of a chain before the merge, so init code has no price per word.
 pub fn intrinsic_gas(tx: &EthTx) -> u64 {
     let zeros = tx.data.iter().filter(|b| **b == 0).count() as u64;
     let len = tx.data.len() as u64;
-    let create = if tx.to.is_none() { 32_000 + 2 * len.div_ceil(32) } else { 0 };
+    let create = if tx.to.is_none() { 32_000 } else { 0 };
     let slots: usize = tx.access_list.iter().map(|(_, keys)| keys.len()).sum();
     21_000
         + create

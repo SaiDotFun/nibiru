@@ -18,6 +18,7 @@ import (
 )
 
 type op struct {
+	Store   string  `json:"store"`
 	Op      string  `json:"op"`
 	Key     string  `json:"key"`
 	Value   string  `json:"value"`
@@ -32,7 +33,10 @@ type op struct {
 func main() {
 	rng := rand.New(rand.NewSource(4))
 	meter := types.NewInfiniteGasMeter()
-	store := gaskv.NewStore(dbadapter.Store{DB: dbm.NewMemDB()}, meter, types.KVGasConfig())
+	stores := map[string]*gaskv.Store{
+		"wasm":           gaskv.NewStore(dbadapter.Store{DB: dbm.NewMemDB()}, meter, types.KVGasConfig()),
+		"transient_bank": gaskv.NewStore(dbadapter.Store{DB: dbm.NewMemDB()}, meter, types.TransientGasConfig()),
+	}
 	// Few distinct keys, so operations hit both present and absent ones.
 	key := func() []byte {
 		out := make([]byte, 1+rng.Intn(3))
@@ -43,9 +47,10 @@ func main() {
 	}
 
 	var ops []op
-	for range 600 {
-		k := key()
-		o := op{Key: hex.EncodeToString(k)}
+	for range 900 {
+		name := []string{"wasm", "transient_bank"}[rng.Intn(2)]
+		store, k := stores[name], key()
+		o := op{Store: name, Key: hex.EncodeToString(k)}
 		switch rng.Intn(6) {
 		case 0, 1:
 			value := make([]byte, rng.Intn(20))
