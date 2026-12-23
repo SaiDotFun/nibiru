@@ -666,6 +666,20 @@ func main() {
 	}
 	g.add(tc{name: "multisig with eth member unused", signers: one(multi(1, withEth, 0))})
 	g.add(tc{name: "multisig with eth member signing", signers: one(multi(1, withEth, 1))})
+	// The account keeps the member's key as it was sent: here an empty key
+	// comes before the real one.
+	g.add(tc{name: "multisig stores its member as sent", signers: one(multi(1, []signer{amino(bob)}, 0)), setup: func(ctx sdk.Context) {
+		if err := testapp.FundAccount(chain.BankKeeper, ctx, multi(1, []signer{bob}).addr(), unibi(1_000_000)); err != nil {
+			panic(err)
+		}
+	}, edit: func(info *txtypes.AuthInfo, _ *txtypes.TxRaw) {
+		var key kmultisig.LegacyAminoPubKey
+		if err := key.Unmarshal(info.SignerInfos[0].PublicKey.Value); err != nil {
+			panic(err)
+		}
+		key.PubKeys[0].Value = append([]byte{0x0a, 0}, key.PubKeys[0].Value...)
+		info.SignerInfos[0].PublicKey.Value = must(key.Marshal())
+	}})
 	g.add(tc{name: "multisig with nested eth member unused", signers: one(multi(1, []signer{multi(1, withEth, 0), amino(bob)}, 0))})
 	g.add(tc{name: "simulate unsigned multisig with eth member", mode: "simulate", signers: one(multi(1, withEth)), setup: stored(multi(1, withEth)), unsigned: true, noGas: true, noFee: true})
 	g.add(tc{name: "simulate unsigned secp256r1 key", mode: "simulate", signers: one(rita), setup: stored(rita), unsigned: true, noGas: true, noFee: true})
