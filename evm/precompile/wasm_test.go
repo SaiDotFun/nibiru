@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"sync"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
@@ -34,6 +35,18 @@ const (
 	WasmGasLimitExecute uint64 = 1_000_000
 )
 
+// emptyWasmChain is one chain with an empty Wasm genesis for the package.
+var emptyWasmChain = sync.OnceValue(evmtest.NewTestDepsPreXConsensus)
+
+// emptyWasmDeps is evmtest.SharedTestDeps on a chain where the first stored
+// code has ID 1. Tests using it must not create the x-consensus contract.
+func emptyWasmDeps() evmtest.TestDeps {
+	deps := emptyWasmChain().Branch()
+	deps.GenState = evm.DefaultGenesisState()
+	deps.Sender = evmtest.NewEthPrivAcc()
+	return deps
+}
+
 type WasmSuite struct {
 	suite.Suite
 }
@@ -43,7 +56,7 @@ func TestWasmSuite(t *testing.T) {
 }
 
 func (s *WasmSuite) TestInstantiate() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	evmObj, _ := deps.NewEVM()
 
 	test.SetupWasmContracts(&deps, &s.Suite)
@@ -82,7 +95,7 @@ func (s *WasmSuite) TestInstantiate() {
 
 // TestInstantiateAllowedOnMainnet verifies ordinary EVM precompile instantiation.
 func (s *WasmSuite) TestInstantiateAllowedOnMainnet() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	test.SetupWasmContracts(&deps, &s.Suite)
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 	evmObj, _ := deps.NewEVM()
@@ -113,7 +126,7 @@ func (s *WasmSuite) TestInstantiateAllowedOnMainnet() {
 // is limited to bytecode deployment and migration. Existing contracts remain
 // executable and queryable through the EVM precompile.
 func (s *WasmSuite) TestExecuteAndQueryAllowedByMainnetWasmDeployerGuard() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
 	wasmContract := wasmContracts[1]
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
@@ -174,7 +187,7 @@ func (s *WasmSuite) TestExecuteAndQueryAllowedByMainnetWasmDeployerGuard() {
 }
 
 func (s *WasmSuite) TestExecute() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	evmObj, _ := deps.NewEVM()
 
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
@@ -253,7 +266,7 @@ func (s *WasmSuite) TestExecute() {
 }
 
 func (s *WasmSuite) TestDelegatedExecutePreservesTransactionSender() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	wasmContract := test.SetupWasmContracts(&deps, &s.Suite)[1]
 	routerResp, err := evmtest.DeployContract(&deps, embeds.SmartContract_TestDelegatePrecompile)
 	s.Require().NoError(err)
@@ -286,7 +299,7 @@ func (s *WasmSuite) TestDelegatedExecutePreservesTransactionSender() {
 }
 
 func (s *WasmSuite) TestExecuteMulti() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	evmObj, _ := deps.NewEVM()
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
 	wasmContract := wasmContracts[1] // hello_world_counter.wasm
@@ -306,7 +319,7 @@ func (s *WasmSuite) TestExecuteMulti() {
 }
 
 func (s *WasmSuite) TestQueryRaw() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
 	wasmContract := wasmContracts[1] // hello_world_counter.wasm
 
@@ -346,7 +359,7 @@ func (s *WasmSuite) TestQueryRaw() {
 }
 
 func (s *WasmSuite) TestQuerySmart() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
 	wasmContract := wasmContracts[1] // hello_world_counter.wasm
 
@@ -517,7 +530,7 @@ func (s *WasmSuite) TestSadArgsExecute() {
 	abi := embeds.SmartContract_Wasm.ABI
 	for _, tc := range testcases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+			deps := emptyWasmDeps()
 
 			contractInput, err := abi.Pack(
 				string(tc.methodName),
@@ -548,7 +561,7 @@ type WasmExecuteMsg struct {
 }
 
 func (s *WasmSuite) TestExecuteMultiValidation() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 
 	s.Require().NoError(testapp.FundAccount(
 		deps.App.BankKeeper,
@@ -688,7 +701,7 @@ func (s *WasmSuite) TestExecuteMultiValidation() {
 // TestExecuteMultiPartialExecution ensures that no state changes occur if any message
 // in the batch fails validation
 func (s *WasmSuite) TestExecuteMultiPartialExecution() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 	evmObj, _ := deps.NewEVM()
 
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
@@ -749,7 +762,7 @@ func (s *WasmSuite) TestExecuteMultiPartialExecution() {
 // - Test contract funds: 9 NIBI
 // - Alice: 1 NIBI
 func (s *WasmSuite) TestWasmPrecompileDirtyStateAttack4() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
 	wasmContract := wasmContracts[2] // bank_transfer.wasm
@@ -823,7 +836,7 @@ func (s *WasmSuite) TestWasmPrecompileDirtyStateAttack4() {
 // - Staked NIBI from wasm contract: 5 NIBI
 // - Wasm contract: 0 NIBI
 func (s *WasmSuite) TestWasmPrecompileDirtyStateAttack5() {
-	deps := evmtest.NewTestDepsPreXConsensus() // code IDs from an empty Wasm genesis
+	deps := emptyWasmDeps()
 
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
 	wasmContract := wasmContracts[3] // staking.wasm
@@ -909,7 +922,7 @@ func (s *WasmSuite) TestWasmPrecompileDirtyStateAttack5() {
 }
 
 func (s *WasmSuite) TestABIDecodeBudgetAfterActivation() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ctx := deps.Ctx()
 	deps.App.UpgradeKeeper.EnableMessageValidation(ctx)
 	// The selector is valid, but the query arguments are missing.
