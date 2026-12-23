@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
 // The vectors in search/export/testdata hold Go and Rust to the same bytes.
@@ -83,7 +83,7 @@ func (w *writer) events(events []abci.Event) {
 
 // EncodeBlock returns the bytes that decode_block reads. The response must have
 // one result for each transaction.
-func EncodeBlock(block *types.Block, response *abci.ResponseFinalizeBlock) []byte {
+func EncodeBlock(block *cmttypes.Block, response *abci.ResponseFinalizeBlock) []byte {
 	head := newWriter()
 	head.hash(block.Hash())
 	head.hash(block.LastBlockID.Hash)
@@ -101,7 +101,7 @@ func EncodeBlock(block *types.Block, response *abci.ResponseFinalizeBlock) []byt
 	return out.out
 }
 
-func encodeTx(index int, tx types.Tx, result *abci.ExecTxResult) []byte {
+func encodeTx(index int, tx cmttypes.Tx, result *abci.ExecTxResult) []byte {
 	w := newWriter()
 	w.hash(tx.Hash())
 	w.uint(uint64(index))

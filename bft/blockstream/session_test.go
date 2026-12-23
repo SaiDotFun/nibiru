@@ -19,7 +19,7 @@ var update = flag.Bool("update", false, "rewrite testdata/session.bin")
 // with, in search/crates/feed/src/stream_test.rs.
 func TestSession(t *testing.T) {
 	c := newChain(t, 3)
-	s, err := start(c.path, c.states, c.blocks, search.EncodeBlock, log.NewNopLogger(), never)
+	s, err := start(c.path, c.states, c.blocks, search.EncodeBlock, log.NewNopLogger(), never, helloTimeout)
 	require.NoError(t, err)
 	defer s.Stop()
 	reader := c.dial()
