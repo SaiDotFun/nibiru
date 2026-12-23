@@ -111,6 +111,9 @@ impl Settings {
         if self.chunk_fetchers == 0 || self.max_snapshot_chunks == 0 {
             return err("chunk_fetchers and max_snapshot_chunks must not be 0");
         }
+        if self.trust_hash.is_empty() {
+            return err("trust_hash is missing");
+        }
         match hex::decode(&self.trust_hash) {
             Ok(hash) if hash.len() == 32 => Ok(Trust {
                 height: self.trust_height,
@@ -123,6 +126,7 @@ impl Settings {
     /// Asks the servers for the trusted header.
     async fn trusted_states(&self, genesis: &State) -> Result<TrustedStates> {
         let trust = self.trust()?;
+        let height = trust.height;
         let options = Options::new(self.trust_period);
         let servers = list(&self.rpc_servers)
             .map(|url| Box::new(RpcProvider::new(url)) as Box<dyn Provider>)
@@ -131,7 +135,13 @@ impl Settings {
         let client = spawn_blocking(move || {
             Client::new(&chain_id, options, trust, servers)
         })
-        .await??;
+        .await?
+        .map_err(|err| {
+            format!(
+                "statesync.rpc_servers did not confirm statesync.trust_hash \
+                 at trust_height {height}: {err}"
+            )
+        })?;
         Ok(TrustedStates::new(client, genesis.initial_height))
     }
 }
