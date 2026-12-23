@@ -1,6 +1,7 @@
 use nibiru_node_types::MemStore;
 
 use super::*;
+use crate::modules::sudo_key;
 
 /// Registers a contract for `role` and returns its store.
 fn contract(state: &mut MemStore, role: &str) -> Vec<u8> {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"strings"
 	"testing"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
@@ -17,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/evm/embeds"
+	"github.com/NibiruChain/nibiru/v2/evm/precompile"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
@@ -205,6 +208,9 @@ func TestEthereumTx(t *testing.T) {
 	run("reverted, no ante events", 0, &reverter, 0, 100_000, []byte{1}, 2)
 	run("stack underflow", 5, nil, 0, 100_000, asm(1, vm.ADD), 2)
 	run("destroyed with value", 5, nil, 5, 100_000, asm(vm.ADDRESS, vm.SELFDESTRUCT), 2)
+	odd, err := embeds.SmartContract_FunToken.ABI.Pack("whoAmI", strings.Join(oddBytes, ""))
+	require.NoError(t, err)
+	run("odd bytes in the error", 5, &precompile.PrecompileAddr_FunToken, 0, 1_000_000, odd, 2)
 	run("last logs", 5, &logger, 0, 100_000, []byte{1}, 2)
 	e.end("../testdata/ethereum_tx.json", false)
 }
