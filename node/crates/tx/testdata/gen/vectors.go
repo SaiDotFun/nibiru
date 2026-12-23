@@ -71,6 +71,8 @@ type gen struct {
 	schema *Schema
 	text   bool // keep sign bytes instead of their hash
 	chain  int64
+
+	damaged map[string]int // how often reads did each kind of damage
 }
 
 // attempt runs fn and turns an error or panic into its ABCI code.
@@ -640,7 +642,9 @@ func (g *gen) handmade() []Vector {
 	}
 	add("amino validator without commission limits", tx(sized(1, wrap("/cosmos.staking.v1beta1.MsgCreateValidator", join(
 		sized(2, join(sized(1, []byte("1")), sized(2, nil))), sized(3, []byte("1")),
-		sized(4, []byte(from.String())), sized(5, []byte(sdk.ValAddress(from).String()))))), auth))
+		sized(4, []byte(from.String())), sized(5, []byte(sdk.ValAddress(from).String())),
+		sized(6, wrap("/cosmos.crypto.ed25519.PubKey", sized(1, make([]byte, 32)))),
+		sized(7, join(sized(1, []byte("unibi")), five))))), auth))
 	member := &secp256k1.PubKey{Key: append([]byte{3}, make([]byte, 32)...)}
 	keys := map[string]cryptotypes.PubKey{
 		"validator with ed25519 key":  &ed25519.PubKey{Key: make([]byte, 32)},
