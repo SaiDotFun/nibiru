@@ -13,7 +13,6 @@ use std::time::Duration;
 use clap::Parser;
 use nibiru_search_api::{Api, Limits, Node, Progress, Server};
 use nibiru_search_backfill::Config;
-use nibiru_search_evm::EvmIndex;
 use nibiru_search_feed::{Options, RpcSource};
 use nibiru_search_store::{Engine, Fjall, Store};
 use nibiru_search_types::BlockSource;
@@ -86,15 +85,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let store = Arc::new(Store::new(engine)?);
 
-    let evm_db = args.evm_db.clone().unwrap_or_else(|| {
+    let evm_db: PathBuf = args.evm_db.clone().unwrap_or_else(|| {
         let mut path = args.db.clone().into_os_string();
         path.push(".evm");
         path.into()
     });
-    let named = |e: nibiru_search_types::Error| format!("{}: {e}", evm_db.display());
-    let evm = EvmIndex::open(&evm_db, &args.chain_id, args.first_height).map_err(named)?;
-    evm::verify(&evm, &store).map_err(named)?;
-    let evm = Arc::new(evm);
+    let evm = Arc::new(evm::open(&evm_db, &store, &args.chain_id, args.first_height)?);
 
     let search_time = Duration::from_secs(args.search_seconds);
     let mut urls = vec![args.node.clone(), archive_url.clone()];

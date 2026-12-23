@@ -5,6 +5,7 @@ use std::fmt::Display;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use fjall::config::PinningPolicy;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable, Snapshot};
 use nibiru_search_codec::{gaps, require, Coverage, Link};
 use nibiru_search_types::{BlockRecord, Error, Result};
@@ -125,15 +126,21 @@ impl EvmIndex {
     pub fn open(path: impl AsRef<Path>, chain_id: &str, start: u64) -> Result<Self> {
         let db = Database::builder(path).open().map_err(storage)?;
         let options = || KeyspaceCreateOptions::default().max_memtable_size(WRITE_BUFFER);
-        let table = |name| db.keyspace(name, options).map_err(storage);
+        // Files that arrive in height order would keep the filter and index of
+        // their first level in memory until a restart.
+        let by_height = || {
+            options()
+                .filter_block_pinning_policy(PinningPolicy::all(false))
+                .index_block_pinning_policy(PinningPolicy::all(false))
+        };
         let tables = Tables {
-            meta: table("meta")?,
-            blocks: table("blocks")?,
-            heights: table("heights")?,
-            receipts: table("receipts")?,
-            tx_hashes: table("tx_hashes")?,
-            logs: table("logs")?,
-            terms: table("terms")?,
+            meta: db.keyspace("meta", options).map_err(storage)?,
+            blocks: db.keyspace("blocks", by_height).map_err(storage)?,
+            heights: db.keyspace("heights", options).map_err(storage)?,
+            receipts: db.keyspace("receipts", by_height).map_err(storage)?,
+            tx_hashes: db.keyspace("tx_hashes", options).map_err(storage)?,
+            logs: db.keyspace("logs", by_height).map_err(storage)?,
+            terms: db.keyspace("terms", options).map_err(storage)?,
         };
         match tables.meta.get(CHAIN_ID).map_err(storage)? {
             Some(id) if &id[..] == chain_id.as_bytes() => {}

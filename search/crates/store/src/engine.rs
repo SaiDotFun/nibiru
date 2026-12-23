@@ -88,19 +88,27 @@ pub(crate) fn storage(e: impl std::fmt::Display) -> Error {
 }
 
 fn fjall_options(table: Table) -> fjall::KeyspaceCreateOptions {
-    use fjall::config::{BlockSizePolicy, FilterPolicy};
+    use fjall::config::{BlockSizePolicy, FilterPolicy, PinningPolicy};
     // Every table has its own write buffer, and full ones wait in memory until
     // they are on disk. With the default of 64 MiB a first fill peaked at 417 MiB,
     // with 16 MiB at 270 MiB, and it was no slower.
     let options = fjall::KeyspaceCreateOptions::default().max_memtable_size(16 << 20);
+    // Files that arrive in height order move down the levels without being
+    // rewritten, and would keep the filter and index of their first level in
+    // memory until a restart: about 2.4 bytes for each block and transaction.
+    let unpinned = |options: fjall::KeyspaceCreateOptions| {
+        options
+            .filter_block_pinning_policy(PinningPolicy::all(false))
+            .index_block_pinning_policy(PinningPolicy::all(false))
+    };
     match table {
         // Neighboring records share most of their text. With lz4 on 64 KiB,
         // real records take a third of the space they do on 4 KiB.
         Table::Block | Table::Tx => {
-            options.data_block_size_policy(BlockSizePolicy::all(64 * 1024))
+            unpinned(options).data_block_size_policy(BlockSizePolicy::all(64 * 1024))
         }
         // Only range reads, which cannot use a filter.
-        Table::Posting => options.filter_policy(FilterPolicy::disabled()),
+        Table::Posting => unpinned(options).filter_policy(FilterPolicy::disabled()),
         _ => options,
     }
 }
