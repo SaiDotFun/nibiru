@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -280,6 +281,19 @@ func (txi *TxIndex) searchConditions(ctx context.Context, conditions []query.Con
 		}
 	}
 
+	// A height-only query has no event condition to check against receipts.
+	checkEvents := len(conditions) > 0
+	exact := make([]query.Condition, 0, len(conditions))
+	for i, c := range conditions {
+		if !intInSlice(i, rangeIndexes) {
+			exact = append(exact, c)
+		}
+	}
+	matchesReceipt := func(match eventMatch, result *abci.TxResult) bool {
+		return match.matchesReceipt(result) &&
+			(!checkEvents || receiptMatches(result, exact, ranges, byTransaction))
+	}
+
 	// Height bounds narrow event matches. A height-only query uses the height index.
 	if len(conditions) == 0 && heightRange.Key != "" {
 		if exactHeight {
@@ -331,7 +345,7 @@ RESULTS_LOOP:
 		default:
 		}
 		if hashResult != nil {
-			if match.hash == hashString && match.matchesReceipt(hashResult) {
+			if match.hash == hashString && matchesReceipt(match, hashResult) {
 				return []*abci.TxResult{hashResult}, nil
 			}
 			continue
@@ -346,7 +360,7 @@ RESULTS_LOOP:
 			entry.result = res
 			loaded[match.hash] = entry
 		}
-		if !entry.returned && match.matchesReceipt(entry.result) {
+		if !entry.returned && matchesReceipt(match, entry.result) {
 			results = append(results, entry.result)
 			entry.returned = true
 			loaded[match.hash] = entry
@@ -388,6 +402,66 @@ type eventMatch struct {
 
 func (m eventMatch) matchesReceipt(result *abci.TxResult) bool {
 	return result != nil && m.height == result.Height && m.index == result.Index
+}
+
+// receiptMatches checks conditions and ranges against the attributes stored in
+// result. An index key joins the attribute and its value with a slash, so the
+// key of memo.label = desk/9 is also the key of memo.label/desk = 9, and an
+// index scan can only narrow the candidates. Unless byTransaction is set, one
+// event must meet every condition.
+func receiptMatches(
+	result *abci.TxResult,
+	conditions []query.Condition,
+	ranges map[string]indexer.HistoricalRange,
+	byTransaction bool,
+) bool {
+	events := result.Result.Events
+	if !byTransaction {
+		return slices.ContainsFunc(events, func(event abci.Event) bool {
+			return eventsMatch([]abci.Event{event}, conditions, ranges)
+		})
+	}
+	return eventsMatch(events, conditions, ranges)
+}
+
+// eventsMatch reports whether each condition and range is met by some event.
+func eventsMatch(
+	events []abci.Event,
+	conditions []query.Condition,
+	ranges map[string]indexer.HistoricalRange,
+) bool {
+	hasAttribute := func(compositeKey string, matches func(value string) bool) bool {
+		return slices.ContainsFunc(events, func(event abci.Event) bool {
+			return eventHasAttribute(event, compositeKey, matches)
+		})
+	}
+	for _, c := range conditions {
+		if !hasAttribute(c.CompositeKey, func(value string) bool {
+			switch c.Op {
+			case query.OpEqual:
+				return value == fmt.Sprint(c.Operand)
+			case query.OpContains:
+				return strings.Contains(value, c.Operand.(string))
+			default:
+				return c.Op == query.OpExists
+			}
+		}) {
+			return false
+		}
+	}
+	for attribute, qr := range ranges {
+		if !hasAttribute(attribute, qr.MatchWithTrimmedNumbers) {
+			return false
+		}
+	}
+	return true
+}
+
+func eventHasAttribute(event abci.Event, compositeKey string, matches func(value string) bool) bool {
+	return event.Type != "" && slices.ContainsFunc(event.Attributes, func(attr abci.EventAttribute) bool {
+		return attr.Index && attr.Key != "" &&
+			event.Type+"."+attr.Key == compositeKey && matches(attr.Value)
+	})
 }
 
 func addEventMatch(matches map[eventMatch]struct{}, key, hash []byte, heightInfo HeightInfo, byTransaction bool) {
@@ -558,12 +632,6 @@ func (txi *TxIndex) matchRange(
 	}
 
 	matches := make(map[eventMatch]struct{})
-
-	// A slash can be part of either the composite key or the indexed value.
-	// Preserve legacy range behavior until the index can distinguish them.
-	if strings.Contains(attribute, tagKeySeparator) {
-		return matches
-	}
 
 	it, err := dbm.IteratePrefix(txi.store, startKey(attribute))
 	if err != nil {
