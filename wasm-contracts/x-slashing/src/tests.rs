@@ -511,6 +511,31 @@ fn matches_long_go_histories() {
     }
 }
 
+/// The Go adapter in x/slashing checks the same file against its own types.
+#[test]
+fn agrees_with_the_go_adapter_on_the_message_format() {
+    #[derive(Deserialize)]
+    struct Host {
+        sudo: Vec<serde_json::Value>,
+        execute: Vec<serde_json::Value>,
+        signing_infos: serde_json::Value,
+        all_evidence: serde_json::Value,
+    }
+    fn round_trip<T>(value: &serde_json::Value)
+    where
+        T: serde::de::DeserializeOwned + serde::Serialize,
+    {
+        let parsed: T = from_json(value.to_string().as_bytes()).unwrap();
+        assert_eq!(&serde_json::to_value(parsed).unwrap(), value);
+    }
+    let host: Host =
+        serde_json::from_str(include_str!("../testdata/host.json")).unwrap();
+    host.sudo.iter().for_each(round_trip::<SudoMsg>);
+    host.execute.iter().for_each(round_trip::<ExecuteMsg>);
+    round_trip::<Vec<SigningInfoResponse>>(&host.signing_infos);
+    round_trip::<Vec<EvidenceResponse>>(&host.all_evidence);
+}
+
 // --- Cases the recorded history does not reach ---
 
 fn params(window: i64, min: Decimal) -> Params {
