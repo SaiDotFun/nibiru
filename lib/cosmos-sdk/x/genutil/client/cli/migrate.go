@@ -3,13 +3,13 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
 	pkgerrors "github.com/pkg/errors"
 	"github.com/spf13/cobra"
-	"maps"
-	"slices"
 
 	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 
