@@ -41,7 +41,9 @@ const Flag = "flat-shadow"
 const (
 	flatName       = "flat"
 	checkpointName = "flat-source"
+	compareName    = "flat-compare"
 	discardedName  = "flat-discarded"
+	damagedName    = "flat-damaged" // the operator renames a damaged store to it
 	journalDir     = "flat-journal.db"
 	ownedFile      = "flat-shadow.owned"
 )
@@ -54,30 +56,35 @@ type pebbleBacked interface{ DB() *pebble.DB }
 
 // Shadow is a running copy.
 type Shadow struct {
-	dataDir  string
-	source   *pebble.DB
-	logger   log.Logger
-	keys     []types.StoreKey
-	pruning  func(*multi.Store)
-	journal  *journal.Journal
-	guard    *guard // nil outside a running copy
-	sink     *sink
-	closeErr error // read it after done has closed
-	cancel   context.CancelFunc
-	check    bool
-	done     chan struct{}
-	store    atomic.Pointer[multi.Store] // set while following
-	quit     chan struct{}               // closed by Stop
-	stopOnce sync.Once
+	dataDir         string
+	source          *pebble.DB
+	appDB           dbm.DB // source, for reads
+	logger          log.Logger
+	keys            []types.StoreKey
+	pruning         func(*multi.Store)
+	journal         *journal.Journal
+	guard           *guard // nil outside a running copy
+	sink            *sink
+	closeErr        error // read it after done has closed
+	cancel          context.CancelFunc
+	switchAt        int64 // 0 without a planned switch
+	compareAtSwitch bool
+	progress        progress      // for the status
+	told            chan struct{} // closed when no status is written any more
+	done            chan struct{}
+	store           atomic.Pointer[multi.Store] // set while following
+	imported        atomic.Int64                // progress reports of the running import
+	quit            chan struct{}               // closed by Stop
+	stopOnce        sync.Once
 }
 
 // Start records every block from now on and builds the copy in the background.
 // Call it after the application has loaded and before it runs a block. Stop it
 // after the last block and before appDB closes. An error means that the flag
 // cannot be used here. If only the copy fails, the log says why and the node goes
-// on without one. With check, the copy is also verified while it follows, which
-// shortens a later switch.
-func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger) (*Shadow, error) {
+// on without one. With switchAt, the height of a planned switch, the copy is also
+// verified while it follows, so that the switch itself is short.
+func Start(app any, appDB dbm.DB, dataDir string, switchAt int64, logger log.Logger) (*Shadow, error) {
 	a, ok := app.(App)
 	if !ok {
 		return nil, fmt.Errorf("--%s: %T has no commit store to copy", Flag, app)
@@ -88,10 +95,11 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 	}
 	cms := a.GetBaseApp().CommitMultiStore()
 	s := &Shadow{
-		dataDir: dataDir, source: source.DB(), check: check, logger: logger.With("module", "flatshadow"),
+		dataDir: dataDir, source: source.DB(), appDB: appDB, switchAt: switchAt, logger: logger.With("module", "flatshadow"),
 		pruning: func(store *multi.Store) { store.SetPruning(cms.GetPruning()) },
 		done:    make(chan struct{}),
 		quit:    make(chan struct{}),
+		told:    make(chan struct{}),
 	}
 	named, ok := cms.(interface {
 		StoreKeysByName() map[string]types.StoreKey
@@ -110,6 +118,10 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 
 	// From here on a failure costs the copy, not the node.
 	s.guard = newGuard()
+	if switchAt != 0 {
+		s.progress.compared = "the flat copy has not been compared with IAVL yet"
+		s.progress.tables = "the flat copy has not been checked against its own hashes yet"
+	}
 	prepared := make(chan error, 1)
 	go func() {
 		defer func() {
@@ -130,7 +142,7 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 		// A chain upgrade that changes the stores fails here once.
 		err = capture.Attach(a.GetBaseApp(), s.sink)
 		if err != nil {
-			err = errors.Join(err, s.journal.Close(), s.free())
+			err = errors.Join(err, s.closeJournal(), s.free())
 		}
 	} else if outOfSpace(err) {
 		err = errors.Join(err, s.free())
@@ -142,14 +154,36 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 		s.logger.Error("no flat copy in this run; the node is not affected", "error", err.Error())
 		close(s.done)
 		go s.remind()
-		return s, nil
+	} else {
+		go s.supervise(ctx)
 	}
-	go s.supervise(ctx)
+	if switchAt != 0 {
+		go s.tellStatus()
+	} else {
+		close(s.told)
+	}
 	return s, nil
+}
+
+// closeJournal does not wait for a journal that hangs.
+func (s *Shadow) closeJournal() error {
+	closed := make(chan error, 1)
+	go func() { closed <- s.journal.Close() }()
+	select {
+	case err := <-closed:
+		return err
+	case <-s.guard.failed:
+		return s.guard.err
+	case <-time.After(stopLimit):
+		return errors.New("the journal did not close")
+	}
 }
 
 // prepare opens the journal and decides whether an earlier copy can go on.
 func (s *Shadow) prepare(last types.CommitID) (err error) {
+	if err := os.RemoveAll(s.path(compareName)); err != nil { // after a kill
+		return err
+	}
 	if s.journal, err = journal.Open(filepath.Join(s.dataDir, journalDir), s.guard.options()); err != nil {
 		return err
 	}
@@ -203,7 +237,8 @@ func (s *Shadow) supervise(ctx context.Context) {
 	if finished && s.sink.idle(stopLimit) {
 		s.closeErr = s.journal.Close()
 	}
-	if outOfSpace(err) {
+	// Without its mark a wrong copy could be used at the next start.
+	if outOfSpace(err) || errors.Is(err, errNotMarked) {
 		if err := s.free(); err != nil {
 			s.logger.Error("failed to delete the flat copy", "error", err.Error())
 		}
@@ -226,11 +261,12 @@ func (s *Shadow) remind() {
 }
 
 // Note says, for the operator, what the next start has to do for the switch.
+// It runs inside the node's commit, so it must not wait for the copy.
 func (s *Shadow) Note() string {
 	switch {
 	case s.guard.Err() != nil:
 		return "there is no usable flat copy"
-	case s.Height() == 0:
+	case s.store.Load() == nil: // not Height, which can wait for the copy's commit
 		return "the flat copy is still being imported"
 	default:
 		return ""
@@ -252,6 +288,10 @@ func (s *Shadow) Stop() error {
 	s.cancel()
 	select {
 	case <-s.done:
+		select {
+		case <-s.told:
+		case <-time.After(time.Second): // it can wait for a journal that hangs
+		}
 		return s.closeErr
 	case <-time.After(3 * stopLimit):
 		return errors.New("the flat copy did not stop")
@@ -336,7 +376,9 @@ func (s *Shadow) discard() error {
 		return err
 	} else if used, err := exists(filepath.Join(s.dataDir, usedFile)); err != nil {
 		return err
-	} else if !owned || used {
+	} else if recovering, err := s.recovering(); err != nil {
+		return err
+	} else if !owned || used && !recovering {
 		return fmt.Errorf("%s is not a copy that may be deleted", s.path(flatName))
 	}
 	if err := os.RemoveAll(s.path(discardedName)); err != nil {
@@ -440,7 +482,18 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 	defer func() { err = errors.Join(err, store.Close()) }()
 	s.store.Store(store)
 	s.logger.Info("following the node", "from_height", store.LastCommitID().Version)
-	if s.check {
+	if s.switchAt != 0 {
+		// The comparison ends before the database closes.
+		compareCtx, stopCompare := context.WithCancel(ctx)
+		compared := make(chan struct{})
+		defer func() { stopCompare(); <-compared }()
+		go func() {
+			defer close(compared)
+			defer s.guard.caught()
+			if err := s.follow(compareCtx, raw, store); differs(err) {
+				s.guard.fail(fmt.Errorf("the node will refuse to switch: %w", err))
+			}
+		}()
 		// The check ends before the database closes.
 		checkCtx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -454,9 +507,11 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 					return
 				}
 				if err != nil {
+					s.progress.setChecked("the check of the flat copy failed, restart the node to try again: " + err.Error())
 					s.logger.Error("the check of the flat copy failed", "error", err.Error())
 					return
 				}
+				s.progress.setChecked("")
 				s.logger.Info("checked the flat copy", "height", height)
 				// Later checks read only new blocks, until pruning passes them.
 				select {
@@ -476,7 +531,10 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 func (s *Shadow) report(ctx context.Context) {
 	tick := time.NewTicker(reportEvery)
 	defer tick.Stop()
-	for late := false; ; {
+	heights, asking := make(chan int64, 1), false
+	var height, seen, steps int64
+	late, moved, warned := false, time.Now(), time.Now()
+	for {
 		select {
 		case <-ctx.Done():
 			return
@@ -486,11 +544,31 @@ func (s *Shadow) report(ctx context.Context) {
 			s.guard.fail(err)
 			return
 		}
+		// Height waits for a commit of the copy, which can hang with its disk.
+		if !asking {
+			asking = true
+			go func() {
+				defer s.guard.caught()
+				heights <- s.Height()
+			}()
+		}
+		select {
+		case height = <-heights:
+			asking = false
+		case <-time.After(time.Second):
+		}
 		base, node, ok := s.journal.Range()
+		if now := s.imported.Load(); !ok || height >= node || height != seen || now != steps {
+			seen, steps = height, now
+			moved, warned = time.Now(), time.Now()
+		} else if time.Since(warned) >= remindEvery {
+			warned = time.Now()
+			s.logger.Error("the flat copy stands still; the node is not affected. Restart the node if this goes on",
+				"node_height", node, "copy_height", height, "for", time.Since(moved).Round(time.Second).String())
+		}
 		if !ok {
 			continue
 		}
-		height := s.Height()
 		behind := node - max(height, base) // the import starts at or after base
 		if late || behind > 1 {
 			s.logger.Info("flat copy progress", "node_height", node, "copy_height", height,
@@ -522,6 +600,7 @@ func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (typ
 		}
 		atStep("importing")
 		res, err = live.Import(ctx, src, db, live.Options{Progress: func(p live.Progress) {
+			s.imported.Add(1)
 			s.logger.Debug("importing live state", "phase", p.Phase, "done", p.Done, "total", p.Total)
 		}})
 		if err := errors.Join(err, src.Close()); err != nil {

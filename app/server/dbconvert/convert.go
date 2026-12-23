@@ -92,13 +92,19 @@ func (o Options) databases() ([]database, error) {
 			return nil, err
 		}
 	}
-	// On a node that runs on the flat store, application.db is out of date. One
-	// that is not on Pebble needs no conversion and must not stop the others.
-	engine, err := dbdetect.DetectEngine(dbs[0].path)
-	if err != nil || engine == dbdetect.GoLevelDB || engine == dbdetect.RocksDB {
+	// On a node that runs on the flat store, application.db only answers heights
+	// before the switch. One that cannot be converted must not stop the others.
+	engine, unknown := dbdetect.DetectEngine(dbs[0].path)
+	if unknown != nil || engine == dbdetect.RocksDB {
 		if flat, err := flatshadow.OwnsStore(data); err != nil {
 			return nil, err
 		} else if flat {
+			reason := "it uses RocksDB"
+			if unknown != nil {
+				reason = unknown.Error()
+			}
+			o.Logger.Error("not converting the old application database; heights before the switch cannot be served from it",
+				"path", dbs[0].path, "reason", reason)
 			return dbs[1:], nil
 		}
 	}
@@ -332,6 +338,11 @@ func convertAll(o Options, st *state, pending []database) error {
 		}
 	}
 	if err := checkDisk(needs); err != nil {
+		data := filepath.Join(o.Home, "data")
+		if flat, flatErr := flatshadow.OwnsStore(data); flatErr == nil && flat && pending[0].name == filepath.Join("data", "application.db") {
+			err = fmt.Errorf("%w; this node runs on the flat store, so %s can be moved away "+
+				"if queries for heights before the switch are not needed", err, pending[0].path)
+		}
 		return err
 	}
 	if err := st.save(); err != nil {

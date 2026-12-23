@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/pebble/vfs"
+	"github.com/cockroachdb/pebble/vfs/errorfs"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -35,6 +37,17 @@ func (l *errorLog) Error(msg string, kv ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.errors = append(l.errors, fmt.Sprint(append([]any{msg}, kv...)...))
+}
+
+// showOnFailure prints why a copy stopped when the test waits for it in vain.
+func (l *errorLog) showOnFailure(t *testing.T) {
+	t.Cleanup(func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if t.Failed() {
+			t.Logf("errors of the copy: %q", l.errors)
+		}
+	})
 }
 
 func (l *errorLog) requireOne(t *testing.T, reason string) {
@@ -71,7 +84,7 @@ func setTime(t *testing.T, limit *time.Duration, value time.Duration) {
 
 func (n *node) startLogged() (*Shadow, *errorLog) {
 	l := &errorLog{Logger: log.NewNopLogger()}
-	s, err := Start(n.app, n.db, n.dir, false, l)
+	s, err := Start(n.app, n.db, n.dir, 0, l)
 	require.NoError(n.t, err)
 	return s, l
 }
@@ -96,7 +109,6 @@ func (n *node) requireStateSurvives() {
 // and a later start builds a new copy.
 func TestAFailingCopyIsGivenUp(t *testing.T) {
 	setTime(t, &stopLimit, time.Second)
-	setTime(t, &commitLimit, 200*time.Millisecond)
 	setTime(t, &reportEvery, 10*time.Millisecond)
 	release := make(chan struct{})
 	defer close(release)
@@ -138,6 +150,9 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			n.blocks(1)
 			require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
 
+			if tc.name != "the journal is always slow" { // a busy machine must not reach this limit first
+				setTime(t, &commitLimit, 200*time.Millisecond)
+			}
 			tc.fail(s, d)
 			begun := time.Now()
 			n.blocks(1)
@@ -159,9 +174,11 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			if tc.name == "the journal hangs" {
 				return // this process still holds the journal's lock
 			}
+			setTime(t, &commitLimit, time.Minute)
 			d.free.Store(freeToImport)
 			n.restart()
 			s, l = n.startLogged()
+			l.showOnFailure(t)
 			n.blocks(2)
 			n.stopCaughtUp(s)
 			for _, line := range l.errors {
@@ -173,7 +190,6 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 
 // The write of block N can finish after the node has stopped waiting for it.
 func TestALateJournalWrite(t *testing.T) {
-	setTime(t, &commitLimit, 50*time.Millisecond)
 	for _, more := range []int{0, 1} {
 		t.Run(fmt.Sprintf("%d blocks later", more), func(t *testing.T) {
 			n := newNode(t)
@@ -185,6 +201,7 @@ func TestALateJournalWrite(t *testing.T) {
 				time.Sleep(200 * time.Millisecond)
 				return s.journal.Append(e)
 			}
+			setTime(t, &commitLimit, 50*time.Millisecond)
 			late := n.height + 1
 			n.blocks(1)
 			require.ErrorContains(t, s.guard.Err(), "took more than")
@@ -194,8 +211,10 @@ func TestALateJournalWrite(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, late, tip, "the write did finish")
 
+			setTime(t, &commitLimit, time.Minute) // only the write above is meant to be late
 			n.restart()
 			s, l := n.startLogged()
+			l.showOnFailure(t)
 			n.blocks(1)
 			n.stopCaughtUp(s) // compares every record with IAVL
 			if more == 0 {
@@ -206,6 +225,85 @@ func TestALateJournalWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+// One late write is enough to give up a copy that is being rebuilt. The error
+// must say so, because the copy then stays behind until the node restarts.
+func TestALateWriteDuringTheRebuild(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s := n.start()
+	n.blocks(1)
+	n.stopCaughtUp(s)
+	n.restart()
+	n.blocks(1) // without the shadow, so the next start rebuilds the copy
+	n.restart()
+	s, l := n.startLogged()
+	l.showOnFailure(t)
+	setTime(t, &commitLimit, 50*time.Millisecond)
+	s.sink.append = func(e journal.Entry) error {
+		time.Sleep(200 * time.Millisecond)
+		return s.journal.Append(e)
+	}
+	n.blocks(1)
+	require.ErrorContains(t, s.guard.Err(), "took more than")
+	require.NotEmpty(t, s.Note())
+	require.NoError(t, s.Stop())
+
+	setTime(t, &commitLimit, time.Minute)
+	n.restart()
+	s = n.start()
+	n.blocks(1)
+	n.stopCaughtUp(s)
+}
+
+// A copy that hangs without an error is reported, again and again. The note, which
+// the node asks for inside its last commit before the switch, does not wait for it.
+func TestACopyThatHangs(t *testing.T) {
+	setTime(t, &stopLimit, time.Second)
+	reached, release := make(chan struct{}), make(chan struct{})
+	real := vfs.Default
+	t.Cleanup(func() { vfs.Default = real })
+	var armed atomic.Bool
+	var once sync.Once
+	vfs.Default = errorfs.Wrap(real, errorfs.InjectorFunc(func(op errorfs.Op, path string) error {
+		if armed.Load() && op == errorfs.OpFileWrite && strings.Contains(path, "flat.db") {
+			once.Do(func() { close(reached) })
+			<-release // a disk that hangs, without an error
+		}
+		return nil
+	}))
+	setTime(t, &reportEvery, 10*time.Millisecond)
+	setTime(t, &remindEvery, 200*time.Millisecond)
+	n := newNode(t)
+	n.blocks(2)
+	s, l := n.startLogged()
+	n.blocks(1)
+	require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // for the next report
+	said := func() int {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return strings.Count(strings.Join(l.errors, "\n"), "stands still")
+	}
+	before := said() // a busy machine can take long to import
+	time.Sleep(500 * time.Millisecond)
+	require.Equal(t, before, said(), "it waits for the node")
+	armed.Store(true)
+	n.blocks(1)
+	<-reached
+	require.Eventually(t, func() bool { return said() > before+1 }, time.Minute, time.Millisecond,
+		"nothing says that the copy hangs")
+	noted := make(chan string, 1)
+	go func() { noted <- s.Note() }()
+	select {
+	case note := <-noted:
+		require.Empty(t, note)
+	case <-time.After(10 * time.Second):
+		t.Error("the note waits for the copy")
+	}
+	close(release)
+	require.NoError(t, s.Stop())
 }
 
 func TestTheErrorIsRepeated(t *testing.T) {
@@ -323,7 +421,7 @@ func TestStopDuringTheImport(t *testing.T) {
 	took := time.Since(begun)
 	t.Logf("stopped after %s", took)
 	require.Zero(t, s.Height(), "the import had not finished")
-	require.Less(t, took, 2*time.Second)
+	require.Less(t, took, stopLimit)
 	require.Empty(t, l.errors)
 
 	n.restart()

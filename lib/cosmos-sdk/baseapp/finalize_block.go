@@ -2,6 +2,7 @@ package baseapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -117,9 +118,22 @@ func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 	app.pendingABCICommit = true
 	app.checkStateMu.Unlock()
 
-	begin := app.BeginBlock(sdk.RequestBeginBlock{
+	beginReq := sdk.RequestBeginBlock{
 		Hash: req.Hash, Header: header, LastCommitInfo: req.DecidedLastCommit, ByzantineValidators: req.Misbehavior,
-	})
+	}
+	begin := app.beginBlock(beginReq)
+	if err := app.listenBeginBlock(beginReq, begin); err != nil {
+		var restart RestartError
+		if !errors.As(err, &restart) {
+			panic(err)
+		}
+		// Drop the block, so that it cannot be committed.
+		app.checkStateMu.Lock()
+		app.deliverState = nil
+		app.pendingABCICommit = false
+		app.checkStateMu.Unlock()
+		return nil, err
+	}
 	results := make([]*abci.ExecTxResult, len(req.Txs))
 	for i, tx := range req.Txs {
 		result := app.DeliverTx(sdk.RequestDeliverTx{Tx: tx})

@@ -3,6 +3,8 @@ package flatshadow
 import (
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,18 +12,24 @@ import (
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
+	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/router"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 )
 
 // StoreFlag runs the application on the flat store instead of IAVL. It changes
 // the app hash, so every validator has to switch at the same height.
 const StoreFlag = "flat-store"
+
+// OldHeightsFlag answers queries for heights before the switch from the node's
+// old application.db.
+const OldHeightsFlag = "flat-old-heights"
 
 // usedFile exists once a node has opened the flat database as its state.
 const usedFile = "flat-store.used"
@@ -98,13 +106,104 @@ func OwnsStore(dataDir string) (bool, error) {
 	}
 	if used && !found {
 		return false, fmt.Errorf("%s says that this node's state is in %s, which is missing: "+
-			"restore or mount it, and delete the first file only to give that state up", marker, s.path(flatName))
+			"restore or mount it. %s", marker, s.path(flatName), WayBack(dataDir))
 	}
 	if used || !found {
 		return used, nil
 	}
 	recorded, err := s.recorded()
 	return recorded != 0, err
+}
+
+// replacedFile, inside the renamed store, says that its replacement is ready.
+// Without it a leftover would let a later flat store that is only missing be
+// replaced too.
+const replacedFile = "replaced"
+
+// WayBack tells the operator what to do about a damaged flat store that is the
+// node's state. Renaming it is the explicit step: a store that is only missing,
+// for example on a disk that is not mounted, is never replaced.
+func WayBack(dataDir string) string {
+	s := &Shadow{dataDir: dataDir}
+	const join = "join the chain again by state sync, as a new node does, and keep priv_validator_state.json"
+	if old, err := exists(s.path("application")); err == nil && !old {
+		return "If its state is damaged, it cannot be built again here, because this node has no application.db: " + join
+	}
+	first := ""
+	if taken, _ := exists(s.path(damagedName)); taken {
+		first = fmt.Sprintf("first move %s away, which is left from an earlier replacement "+
+			"(if the damaged store was moved into it, take that out), then ", s.path(damagedName))
+	}
+	return fmt.Sprintf("If its state is damaged and this node switched with --%s, the node can build it again from "+
+		"application.db and the blocks since the switch, as long as neither was deleted or pruned: %srename %s to %s "+
+		"and start the node with the same --%s. If the chain was upgraded since the switch, start with the program "+
+		"from before the upgrade. Otherwise %s",
+		SwitchFlag, first, s.path(flatName), s.path(damagedName), SwitchFlag, join)
+}
+
+// recovering reports whether the operator has renamed a damaged flat store and
+// its replacement has not finished. The used file stays, so that the node cannot
+// run on application.db meanwhile, and only claim marks the replacement as owned.
+func (s *Shadow) recovering() (bool, error) {
+	if asked, err := s.replacementAsked(); err != nil || !asked {
+		return false, err
+	}
+	if found, err := exists(s.path(flatName)); err != nil || !found {
+		return err == nil, err
+	}
+	if owned, err := s.owned(); err != nil || !owned {
+		return false, err
+	}
+	recorded, err := s.recorded()
+	return recorded == 0 && err == nil, err
+}
+
+// replacementAsked reports whether the operator has renamed the node's store
+// and no replacement has been finished since. It looks only at the files.
+func (s *Shadow) replacementAsked() (bool, error) {
+	for _, path := range []string{filepath.Join(s.dataDir, usedFile), s.path(damagedName)} {
+		if ok, err := exists(path); err != nil || !ok {
+			return false, err
+		}
+	}
+	done, err := exists(filepath.Join(s.path(damagedName), replacedFile))
+	return !done && err == nil, err
+}
+
+// keepDamaged records that a renamed store has a replacement and leaves its
+// removal to the operator.
+func (s *Shadow) keepDamaged() error {
+	dir := s.path(damagedName)
+	if ok, err := exists(dir); err != nil || !ok {
+		return err
+	}
+	done := filepath.Join(dir, replacedFile)
+	if ok, err := exists(done); err != nil {
+		return err
+	} else if !ok {
+		if err := os.WriteFile(done, nil, 0o600); err != nil {
+			return err
+		}
+		if err := syncDir(dir); err != nil {
+			return err
+		}
+	}
+	var size int64
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() {
+			size += info.Size()
+		}
+		return err
+	})
+	if err != nil { // it is damaged, and the node does not need it
+		s.logger.Error("cannot read the size of the replaced flat store", "path", dir, "err", err)
+	}
+	s.logger.Info("the damaged flat store has been replaced; its directory may be removed", "path", dir, "bytes", size)
+	return nil
 }
 
 func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
@@ -142,6 +241,42 @@ func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
 	return nil
 }
 
+// database is a name for the embedded field that leaves DB to the method below.
+type database = dbm.DB
+
+// withFrozen is the flat database together with the IAVL database that the node
+// ran on before the switch.
+type withFrozen struct {
+	database
+	raw    *pebble.DB
+	frozen dbm.DB
+}
+
+func (db withFrozen) DB() *pebble.DB { return db.raw }
+
+func (db withFrozen) Close() error { return errors.Join(db.database.Close(), db.frozen.Close()) }
+
+// WithOldHeights adds the node's application.db, read-only, to a database from
+// OpenStore. StoreOption then answers heights before the switch from it. Do not
+// use it with a guard: these files are the node's own.
+func WithOldHeights(db dbm.DB, dataDir string) (dbm.DB, error) {
+	backed, ok := db.(pebbleBacked)
+	if !ok {
+		return nil, fmt.Errorf("--%s needs Pebble, not %T", OldHeightsFlag, db)
+	}
+	path := filepath.Join(dataDir, "application.db")
+	if engine, err := dbdetect.DetectEngine(path); err != nil {
+		return nil, fmt.Errorf("--%s: the node's old application.db: %w", OldHeightsFlag, err)
+	} else if engine == dbdetect.GoLevelDB {
+		return nil, fmt.Errorf("--%s: %s uses GoLevelDB; start once with --db-convert", OldHeightsFlag, path)
+	}
+	frozen, err := OpenFrozen(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("--%s: the node's old application.db: %w", OldHeightsFlag, err)
+	}
+	return withFrozen{db, backed.DB(), frozen}, nil
+}
+
 // StoreOption makes a BaseApp use the flat store on a database from OpenStore.
 // Pass it to NewNibiruApp before the options that configure the store.
 func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
@@ -149,14 +284,23 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 	if !ok {
 		return nil, fmt.Errorf("--%s needs Pebble, not %T", StoreFlag, db)
 	}
-	return func(app *baseapp.BaseApp) { app.SetCMS(multi.NewStore(backed.DB(), logger)) }, nil
+	store := multi.NewStore(backed.DB(), logger)
+	if old, ok := db.(withFrozen); ok {
+		routed, err := router.NewStore(store, old.raw, old.frozen, logger)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("--%s: %w", OldHeightsFlag, err), store.Close())
+		}
+		return func(app *baseapp.BaseApp) { app.SetCMS(routed) }, nil
+	}
+	return func(app *baseapp.BaseApp) { app.SetCMS(store) }, nil
 }
 
 // CloseStore returns the function that closes app's flat store, to call before
 // its database closes. It fails if the app does not use one.
 func CloseStore(app any) (func() error, error) {
 	if a, ok := app.(App); ok {
-		if store, ok := a.GetBaseApp().CommitMultiStore().(*multi.Store); ok {
+		// The IAVL store has no Close.
+		if store, ok := a.GetBaseApp().CommitMultiStore().(io.Closer); ok {
 			return store.Close, nil
 		}
 	}

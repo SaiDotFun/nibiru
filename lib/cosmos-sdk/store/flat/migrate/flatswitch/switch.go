@@ -146,6 +146,11 @@ type Copy struct {
 	Journal  *journal.Journal
 	Keys     []types.StoreKey // persistent stores
 	Imported types.CommitID   // the source's commit that the copy started from
+
+	// Check, if set, is asked once the copy is complete at height, the last one
+	// before the switch. Finish returns its error unchanged and does not switch.
+	// It runs again when Finish is repeated.
+	Check func(ctx context.Context, height int64) error
 }
 
 // Finish makes the flat store own the node from height on. IAVL must be at
@@ -179,6 +184,11 @@ func Finish(ctx context.Context, c Copy, source Source, height int64) error {
 			}
 		}
 		return err
+	}
+	if c.Check != nil {
+		if err := c.Check(ctx, last.Version); err != nil {
+			return err
+		}
 	}
 	// The app reports the source's hash until block height commits, because that
 	// block's header carries it. HandOff alone decides nothing: after a crash here
