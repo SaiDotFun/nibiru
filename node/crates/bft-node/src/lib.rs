@@ -6,6 +6,7 @@
 mod config;
 mod metrics;
 mod node;
+mod rounds;
 mod statesync;
 mod validator;
 
