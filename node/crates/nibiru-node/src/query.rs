@@ -100,19 +100,6 @@ impl NodeApp {
         if let Some(answer) = queries::answer(view, path, data)? {
             return Ok(answer);
         }
-        if path.starts_with("/cosmos.bank.") || path.starts_with("/cosmos.auth.")
-        {
-            queries::check_account_request(path, data)?;
-        }
-        if path.starts_with("/cosmos.bank.v1beta1.Query/") {
-            return Ok(BankModule::answer(view, path, data)?);
-        }
-        if path.starts_with("/cosmos.auth.v1beta1.Query/") {
-            return Ok(AuthModule::answer(view, path, data)?);
-        }
-        if let Some(method) = path.strip_prefix("/cosmwasm.wasm.v1.Query/") {
-            return self.contract_query(state, method, data);
-        }
         if let Some(method) = path.strip_prefix("/eth.evm.v1.Query/") {
             return crate::evm_query::answer(
                 &self.modules.wasm,
@@ -122,11 +109,27 @@ impl NodeApp {
             );
         }
         match path {
-            "/cosmos.tx.v1beta1.Service/Simulate" => self.simulate_request(data),
-            _ => {
-                Err(sdk::unknown_request(format!("unknown query path: {path}"))
-                    .into())
+            "/cosmos.bank.v1beta1.Query/Balance"
+            | "/cosmos.bank.v1beta1.Query/AllBalances"
+            | "/cosmos.bank.v1beta1.Query/SpendableBalances"
+            | "/cosmos.bank.v1beta1.Query/TotalSupply"
+            | "/cosmos.bank.v1beta1.Query/SupplyOf" => {
+                queries::check_account_request(path, data)?;
+                Ok(BankModule::answer(view, path, data)?)
             }
+            "/cosmos.auth.v1beta1.Query/Account" => {
+                queries::check_account_request(path, data)?;
+                Ok(AuthModule::answer(view, path, data)?)
+            }
+            "/cosmwasm.wasm.v1.Query/ContractInfo"
+            | "/cosmwasm.wasm.v1.Query/RawContractState"
+            | "/cosmwasm.wasm.v1.Query/SmartContractState" => {
+                let method = path.rsplit('/').next().unwrap_or_default();
+                self.contract_query(state, method, data)
+            }
+            "/cosmos.tx.v1beta1.Service/Simulate" => self.simulate_request(data),
+            // Before the request is read, and without the path, as in Go.
+            _ => Err(sdk::unknown_request("unknown query path").into()),
         }
     }
 
