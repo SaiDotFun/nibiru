@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use nibiru_std::cw::testing::MockStorage;
 use nibiru_std::cw::{Binary, Timestamp, Uint64};
 use nibiru_std::cw_schema::cw_serde;
@@ -356,4 +359,79 @@ fn a_power_index_that_disagrees_with_the_record_is_an_error() {
     validator.tokens += Uint128::new(POWER_REDUCTION);
     state::set_validator(&mut storage, &validator);
     end_block(&mut ctx(&mut storage, 1, 1)).unwrap_err();
+}
+
+/// Counts the records a block reads, including those it iterates, and writes.
+struct Counted {
+    inner: MockStorage,
+    reads: Rc<Cell<usize>>,
+    writes: usize,
+}
+
+impl Storage for Counted {
+    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.get(key)
+    }
+
+    fn range<'a>(
+        &'a self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        order: Order,
+    ) -> Box<dyn Iterator<Item = (Vec<u8>, Vec<u8>)> + 'a> {
+        let reads = self.reads.clone();
+        Box::new(
+            self.inner
+                .range(start, end, order)
+                .inspect(move |_| reads.set(reads.get() + 1)),
+        )
+    }
+
+    fn set(&mut self, key: &[u8], value: &[u8]) {
+        self.writes += 1;
+        self.inner.set(key, value);
+    }
+
+    fn remove(&mut self, key: &[u8]) {
+        self.writes += 1;
+        self.inner.remove(key);
+    }
+}
+
+/// Reads and writes of one block with `due` unbondings and as many
+/// redelegations to finish, each at its own time.
+fn cost_with_backlog(due: u32) -> (usize, usize) {
+    let mut inner = five_validators();
+    end_block(&mut ctx(&mut inner, 1, 1)).unwrap();
+    let (src, dst) = (ValAddr(vec![4; 20]), ValAddr(vec![5; 20]));
+    let mut begin = ctx(&mut inner, 2, 2);
+    for id in 0..due {
+        let delegator = AccAddr(id.to_be_bytes().repeat(5));
+        let done = Timestamp::from_nanos(10 + id as u64);
+        let amount = Uint128::new(5);
+        unbond(&mut begin, delegator.clone(), src.clone(), done, amount);
+        redelegate(
+            &mut begin,
+            delegator,
+            src.clone(),
+            dst.clone(),
+            done,
+            amount,
+        );
+    }
+    let mut storage = Counted {
+        inner,
+        reads: Rc::default(),
+        writes: 0,
+    };
+    end_block(&mut ctx(&mut storage, 3, 1_000_000)).unwrap();
+    (storage.reads.get(), storage.writes)
+}
+
+#[test]
+fn the_cost_of_a_block_does_not_grow_with_the_backlog() {
+    let (reads, writes) = cost_with_backlog(100);
+    assert!(reads > 200 && writes > 200);
+    assert_eq!(cost_with_backlog(1_000), (reads, writes));
 }
