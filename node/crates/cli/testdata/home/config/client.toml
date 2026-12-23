@@ -1,0 +1,6 @@
+broadcast-mode = 'sync'
+chain-id = 'nibiru-localnet-0'
+keyring-backend = 'test'
+node = 'tcp://localhost:26657'
+output = 'text'
+query-mode = 'gql'
