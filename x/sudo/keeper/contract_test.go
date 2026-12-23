@@ -20,6 +20,7 @@ import (
 	tftypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
 const evmZeroGas = "0x000000000000000000000000000000000000dEaD"
@@ -349,4 +350,17 @@ func TestInitContractWithoutInstance(t *testing.T) {
 	require.NoError(t, nibiru.SudoKeeper.InitContract(ctx))
 	_, err := nibiru.SudoKeeper.Sudoers.Get(ctx)
 	require.NoError(t, err, "unregistered chains keep the native store")
+}
+
+// TestActivationCheckCatchesDrift changes the native policy between the
+// snapshot and the activation, so the contract no longer holds the snapshot.
+func TestActivationCheckCatchesDrift(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	k := nibiru.SudoKeeper
+	_, member := seedNative(t, nibiru, ctx)
+	check, err := k.ActivationCheck(ctx)
+	require.NoError(t, err)
+	k.Sudoers.Set(ctx, sudo.Sudoers{Root: member.String()})
+	require.NoError(t, xcontract.ActivateAll(ctx, k.Contract()))
+	require.ErrorContains(t, check(ctx), "differs from native state")
 }
