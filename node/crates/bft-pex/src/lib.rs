@@ -3,5 +3,7 @@
 //! new ones.
 
 mod book;
+mod reactor;
 
 pub use book::{AddError, AddrBook};
+pub use reactor::{Pex, PexConfig, PEX_CHANNEL};
