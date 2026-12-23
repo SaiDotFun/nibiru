@@ -5,6 +5,10 @@
 //! and knows nothing about the methods.
 
 mod backend;
+mod go_node;
+pub mod json;
 pub mod jsonrpc;
+mod results;
 
 pub use backend::*;
+pub use go_node::GoNode;
