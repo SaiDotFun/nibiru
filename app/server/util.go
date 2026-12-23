@@ -31,8 +31,9 @@ func AddCommands(
 }
 
 // NodeCommands builds a fresh set of the commands for operating a node:
-// start, tendermint (alias bft), export, rollback, and convert-db. Each call returns new
-// command objects, so the set can be attached to more than one parent.
+// start, tendermint (alias bft), export, rollback, convert-db, and flat-status.
+// Each call returns new command objects, so the set can be attached to more than
+// one parent.
 func NodeCommands(
 	opts StartOptions,
 	appExport types.AppExporter,
@@ -63,6 +64,7 @@ func NodeCommands(
 		exportCmd(appExport, opts.DefaultNodeHome),
 		rollbackCmd(opts),
 		dbconvert.Command(),
+		flatStatusCmd(),
 	}
 }
 
