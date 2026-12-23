@@ -1,0 +1,287 @@
+//! Routes messages and queries to the modules, and gives contracts their view
+//! of the rest of the chain.
+
+use std::sync::Arc;
+
+use nibiru_node_fees::{
+    self as fees, check_recipient, check_send_enabled, Bank, BankModule, Coin,
+    GasKv, MinGasPrice, NativeBank, MSG_MULTI_SEND, MSG_SEND, U256,
+};
+use nibiru_node_store::{apply, store_key, Overlay};
+use nibiru_node_tx::message_signers;
+use nibiru_node_types::{
+    AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead, KvWrite,
+};
+use nibiru_node_wasm_host::{
+    self as wasm, encode_address, sdk, Chain, ChainQuery, Ctx, State, WasmHost,
+};
+use nibiru_std::cw::{BankQuery, SystemError};
+use nibiru_std::proto::nibiru::sudo::Sudoers;
+use prost::Message;
+use serde_json::{json, value::RawValue, Value};
+
+use crate::Result;
+
+/// The chain on which only root and `wasm_deployer` members may store code.
+const GUARDED_CHAIN: &str = "cataclysm-1";
+const WASM_PREFIX: &str = "/cosmwasm.wasm.v1.";
+
+pub(crate) struct Modules {
+    pub wasm: WasmHost,
+    pub min_gas_prices: Vec<MinGasPrice>,
+}
+
+impl Modules {
+    pub fn new(
+        config: wasm::Config,
+        min_gas_prices: Vec<MinGasPrice>,
+    ) -> Result<Self> {
+        Ok(Self {
+            wasm: WasmHost::new(config, Arc::new(NodeChain))?,
+            min_gas_prices,
+        })
+    }
+
+    /// Checks a message before anyone pays for it.
+    pub fn validate(&self, msg: &AnyMsg) -> Result<()> {
+        match msg.type_url.as_str() {
+            MSG_SEND | MSG_MULTI_SEND => Ok(BankModule::validate(msg)?),
+            // shortcut: Go also validates Wasm messages here, before the fee is
+            // taken. Call the Wasm host's check once it has one.
+            url if url.starts_with(WASM_PREFIX) => Ok(()),
+            _ => Err(unknown_message(msg).into()),
+        }
+    }
+
+    /// Runs a message for `signer`. After an error the caller drops the writes.
+    pub fn execute(
+        &self,
+        ctx: &Ctx,
+        store: &mut dyn KvWrite,
+        gas: &mut dyn GasMeter,
+        signer: &[u8],
+        msg: &AnyMsg,
+    ) -> Result<ExecResult> {
+        if !msg.type_url.starts_with(WASM_PREFIX) {
+            return Ok(run_native(store, gas, signer, msg)?);
+        }
+        let before = gas.used();
+        let mut events = vec![];
+        let mut branch = Overlay::new(&*store);
+        let state = &mut State {
+            store: &mut branch,
+            gas: &mut *gas,
+            events: &mut events,
+        };
+        let data = self.wasm.run_message_as(ctx, state, signer, msg)?;
+        apply(branch.into_batch(), store)?;
+        Ok(ExecResult {
+            data,
+            events,
+            gas_used: gas.used() - before,
+        })
+    }
+}
+
+fn unknown_message(msg: &AnyMsg) -> fees::Error {
+    fees::sdk::unknown_request(format!("can't route message {}", msg.type_url))
+}
+
+fn run_native(
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
+    signer: &[u8],
+    msg: &AnyMsg,
+) -> fees::Result<ExecResult> {
+    match msg.type_url.as_str() {
+        MSG_SEND | MSG_MULTI_SEND => {
+            BankModule::run(store, gas, &fees::bech32_address(signer), msg)
+        }
+        _ => Err(unknown_message(msg)),
+    }
+}
+
+/// What contracts reach outside the `wasm` store.
+struct NodeChain;
+
+impl Chain for NodeChain {
+    fn bank(&self) -> &dyn Bank {
+        &NativeBank
+    }
+
+    fn check_transfer(
+        &self,
+        store: &mut dyn KvWrite,
+        to: &[u8],
+        coins: &[Coin],
+    ) -> wasm::Result<()> {
+        check_send_enabled(&*store, coins)?;
+        Ok(check_recipient(to, &encode_address(to))?)
+    }
+
+    fn check_deployer(
+        &self,
+        ctx: &BlockCtx,
+        store: &mut dyn KvWrite,
+        actor: &[u8],
+    ) -> wasm::Result<()> {
+        if ctx.chain_id != GUARDED_CHAIN {
+            return Ok(());
+        }
+        let actor = encode_address(actor);
+        let sudoers = store.get(&sudo_key(1))?.ok_or_else(|| {
+            sdk::UNAUTHORIZED.wrap("Wasm deployment: no sudoers")
+        })?;
+        let sudoers = Sudoers::decode(&sudoers[..])
+            .map_err(|e| wasm::Error::Store(format!("corrupt sudoers: {e}")))?;
+        let is_member = sudoers
+            .roles
+            .iter()
+            .any(|r| r.role == "wasm_deployer" && r.members.contains(&actor));
+        if sudoers.root == actor || is_member {
+            return Ok(());
+        }
+        Err(sdk::UNAUTHORIZED.wrap(format!(
+            "Wasm deployment: address {actor} requires root or role \"wasm_deployer\""
+        )))
+    }
+
+    fn execute(
+        &self,
+        _: &Ctx,
+        store: &mut dyn KvWrite,
+        gas: &mut dyn GasMeter,
+        sender: &[u8],
+        msg: &AnyMsg,
+    ) -> wasm::Result<ExecResult> {
+        let signers = message_signers(msg).map_err(fees::Error::from)?;
+        if signers.len() != 1 || signers[0] != sender {
+            return Err(
+                sdk::UNAUTHORIZED.wrap("contract doesn't have permission")
+            );
+        }
+        Ok(run_native(store, gas, sender, msg)?)
+    }
+
+    fn query(
+        &self,
+        _: &Ctx,
+        store: &mut dyn KvWrite,
+        gas: &mut dyn GasMeter,
+        query: &ChainQuery,
+    ) -> wasm::Result<Vec<u8>> {
+        let store = GasKv::new(store, gas);
+        let answer = match query {
+            ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
+                let address = query_address(address)?;
+                let amount =
+                    NativeBank.balance(&store, &address, denom)?.to_string();
+                json!({ "amount": { "denom": denom, "amount": amount } })
+            }
+            ChainQuery::Bank(BankQuery::Supply { denom }) => {
+                let amount = NativeBank.supply(&store, denom)?.to_string();
+                json!({ "amount": { "denom": denom, "amount": amount } })
+            }
+            ChainQuery::Bank(BankQuery::AllBalances { address }) => {
+                let coins = all_balances(&store, &query_address(address)?)?;
+                json!({ "amount": coins_json(&coins) })
+            }
+            ChainQuery::Stargate { path, .. } => {
+                return Err(unsupported(format!(
+                    "'{path}' path is not allowed from the contract"
+                )))
+            }
+            other => return Err(unsupported(format!("{other:?}"))),
+        };
+        Ok(answer.to_string().into_bytes())
+    }
+
+    fn on_instantiate(
+        &self,
+        _: &Ctx,
+        store: &mut dyn KvWrite,
+        _: &mut dyn GasMeter,
+        _: &[u8],
+    ) -> wasm::Result<Vec<Event>> {
+        // Go gives each new contract an EVM alias once a registry is set.
+        if store.get(&alias_registry_key())?.is_some() {
+            return Err(sdk::UNKNOWN_REQUEST.wrap(
+                "register Wasm alias: this node has no alias registration yet",
+            ));
+        }
+        Ok(vec![])
+    }
+
+    fn role_message(
+        &self,
+        _: &Ctx,
+        _: &mut dyn KvWrite,
+        _: &mut dyn GasMeter,
+        _: &mut Vec<Event>,
+        role: &str,
+        _: &RawValue,
+    ) -> wasm::Result<()> {
+        Err(sdk::UNKNOWN_REQUEST
+            .wrap(format!("no native operations for role {role}")))
+    }
+}
+
+/// A single record of x/sudo: its namespace, then a zero key.
+pub(crate) fn sudo_key(namespace: u8) -> Vec<u8> {
+    store_key("sudo", &[&[namespace][..], &[0; 8]].concat())
+}
+
+fn query_address(text: &str) -> wasm::Result<Vec<u8>> {
+    wasm::decode_address(text).map_err(|_| sdk::INVALID_ADDRESS.wrap(text))
+}
+
+/// Every balance of an account, read with one iterator as Go does, because the
+/// contract pays for each step.
+pub(crate) fn coins_json(coins: &[Coin]) -> Value {
+    let coin =
+        |c: &Coin| json!({ "denom": c.denom, "amount": c.amount.to_string() });
+    coins.iter().map(coin).collect()
+}
+
+/// Every balance of an account, in the order of the denoms.
+pub(crate) fn all_balances(
+    store: &dyn KvRead,
+    address: &[u8],
+) -> wasm::Result<Vec<Coin>> {
+    let corrupt = || wasm::Error::Store("corrupt balance".into());
+    let start =
+        store_key("bank", &[&[2, address.len() as u8], address].concat());
+    // `start` holds a store name, so it has a byte below 0xFF to raise.
+    let mut end = start.clone();
+    while end.pop_if(|last| *last == 0xFF).is_some() {}
+    if let Some(last) = end.last_mut() {
+        *last += 1;
+    }
+    let mut coins = vec![];
+    for record in store.range(Some(&start), Some(&end), false)? {
+        let (key, amount) = record?;
+        let denom = String::from_utf8(key[start.len()..].to_vec())
+            .map_err(|_| corrupt())?;
+        let amount = std::str::from_utf8(&amount)
+            .ok()
+            .and_then(|text| text.parse::<U256>().ok())
+            .ok_or_else(corrupt)?;
+        coins.push(Coin::new(denom, amount));
+    }
+    Ok(coins)
+}
+
+/// The answer a contract gets for a query that this chain does not have.
+fn unsupported(kind: String) -> wasm::Error {
+    wasm::Error::Abci {
+        codespace: "undefined".into(),
+        code: 1,
+        message: format!("unsupported request: {kind}"),
+        system: Some(Box::new(SystemError::UnsupportedRequest { kind })),
+    }
+}
+
+/// Where x/evm keeps the address of the Wasm alias registry.
+fn alias_registry_key() -> Vec<u8> {
+    store_key("evm", b"\x09wasm-20-registry\0")
+}

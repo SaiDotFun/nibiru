@@ -1,0 +1,32 @@
+//! The assembled Rust node: accounts, bank transfers and Wasm contracts behind
+//! ABCI 2.0, on the durable flat store.
+//!
+//! [`NodeApp`] is the application. Consensus drives it through
+//! [`Application`](nibiru_node_abci::Application), in process or over a socket.
+//! Servers read it through [`NodeApp::state_at`], [`NodeApp::grpc`] and
+//! [`NodeApp::simulate`], which run beside block execution and never wait for
+//! it. [`LocalChain`] makes blocks for one process without a consensus engine.
+
+mod app;
+mod block;
+mod error;
+mod genesis;
+mod localnet;
+mod modules;
+mod proposal;
+mod query;
+mod steps;
+mod tx;
+
+pub use app::{Config, NodeApp, STORES};
+pub use block::header;
+pub use error::{Error, Result};
+pub use localnet::LocalChain;
+pub use query::QueryState;
+pub use tx::TxResult;
+
+#[cfg(test)]
+mod node_test;
+
+#[cfg(test)]
+mod go_block_test;
