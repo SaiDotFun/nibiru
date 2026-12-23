@@ -1431,6 +1431,11 @@ func TestSetValidBlockOnDelayedProposal(t *testing.T) {
 	}
 
 	ensureNewProposal(proposalCh, height, round)
+	// The event comes before the valid block is set, and handleMsg releases its
+	// lock in between.
+	require.Eventually(t, func() bool {
+		return cs1.GetRoundState().ValidBlock != nil
+	}, time.Second, time.Millisecond)
 	rs := cs1.GetRoundState()
 
 	assert.True(t, bytes.Equal(rs.ValidBlock.Hash(), propBlockHash))
