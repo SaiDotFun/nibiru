@@ -270,8 +270,7 @@ impl<E: Engine + 'static> Server<E> {
             {
                 server.slow.write(method.name, || shape(method.name, &args));
             }
-            let result = result?;
-            Ok((result, method.cacheable && server.api.complete()?))
+            result
         })
         .await
     }

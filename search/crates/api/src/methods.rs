@@ -28,8 +28,6 @@ pub struct Method {
     pub args: &'static [&'static str],
     /// Arguments an array of parameters may fill.
     pub positional: usize,
-    /// Whether clients may cache a result.
-    pub cacheable: bool,
     /// Whether calls count against the search limit.
     pub search: bool,
 }
@@ -47,32 +45,28 @@ pub const METHODS: &[Method] = &[
         name: "tx",
         args: &["hash", "prove"],
         positional: 2,
-        cacheable: true,
         search: true,
     },
     Method {
         name: "tx_search",
         args: &["query", "prove", "page", "per_page", "order_by", "filter"],
         positional: 5,
-        cacheable: false,
         search: true,
     },
     Method {
         name: "block_search",
         args: &["query", "page", "per_page", "order_by"],
         positional: 4,
-        cacheable: false,
         search: true,
     },
     Method {
         name: "event_search",
         args: &["filter", "cursor", "limit"],
         positional: 3,
-        cacheable: false,
         search: true,
     },
-    Method { name: "health", args: &[], positional: 0, cacheable: false, search: false },
-    Method { name: "coverage", args: &[], positional: 0, cacheable: false, search: false },
+    Method { name: "health", args: &[], positional: 0, search: false },
+    Method { name: "coverage", args: &[], positional: 0, search: false },
 ];
 
 #[derive(Debug)]
@@ -134,20 +128,21 @@ pub struct Api<E> {
 }
 
 impl<E: Engine> Api<E> {
-    /// Runs a method and returns its result as JSON. `check` stops the search
-    /// with the error it returns. Requests to the node end at `deadline`.
+    /// Runs a method and returns its result as JSON, and whether clients may
+    /// keep it because it cannot change. `check` stops the search with the error
+    /// it returns. Requests to the node end at `deadline`.
     pub fn call(
         &self,
         method: &str,
         args: &Args,
         deadline: Instant,
         check: &dyn Fn() -> Result<()>,
-    ) -> std::result::Result<String, Failure> {
-        match method {
+    ) -> std::result::Result<(String, bool), Failure> {
+        let result = match method {
             "tx" => {
                 let hash = args.bytes("hash").map_err(Failure::Params)?;
                 let prove = args.bool("prove").map_err(Failure::Params)?;
-                self.tx(&hash, prove, deadline, check)
+                return self.tx(&hash, prove, deadline, check);
             }
             "tx_search" => self.tx_search(args, deadline, check),
             "block_search" => self.block_search(args, deadline, check),
@@ -162,7 +157,8 @@ impl<E: Engine> Api<E> {
             }
             "health" => self.health(),
             _ => self.coverage(),
-        }
+        }?;
+        Ok((result, false))
     }
 
     /// Adds the last indexed height to a coverage error, so that a client can
@@ -182,7 +178,7 @@ impl<E: Engine> Api<E> {
 
     /// Whether no height is missing below the newest indexed one. Until then a
     /// transaction may have a later inclusion in a block that is missing.
-    pub fn complete(&self) -> Result<bool> {
+    fn complete(&self) -> Result<bool> {
         Ok(matches!(self.store.coverage()?[..], [(from, _)] if from <= self.first_height))
     }
 
@@ -230,10 +226,12 @@ impl<E: Engine> Api<E> {
         prove: bool,
         deadline: Instant,
         check: &dyn Fn() -> Result<()>,
-    ) -> std::result::Result<String, Failure> {
+    ) -> std::result::Result<(String, bool), Failure> {
         if wanted.is_empty() {
             return call_error("transaction hash cannot be empty");
         }
+        // Before the lookup, or a gap that closes meanwhile would look complete.
+        let complete = self.complete()?;
         // No transaction has a hash of another length.
         let find = || match wanted.try_into() {
             Ok(hash) => self.store.tx_by_hash(hash),
@@ -262,7 +260,10 @@ impl<E: Engine> Api<E> {
         } else {
             None
         };
-        Ok(encode(&Tx::new(height, &tx, proof)))
+        // A failed transaction can be included again, unless it failed after its
+        // sequence was used, which the result does not say. Then the hash stands
+        // for the later inclusion.
+        Ok((encode(&Tx::new(height, &tx, proof)), complete && tx.code == 0))
     }
 
     /// `None` if the node no longer has the block, as in Go.
