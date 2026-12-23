@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -159,6 +160,11 @@ func NewCLI() *CLI {
 			}
 			if err := Wait(cmd.Context(), cli.testnet, 5); err != nil { // wait for network to settle before tests
 				return err
+			}
+			if _, local := cli.infp.(*docker.Provider); local {
+				if err := checkValidatorDatabases(cli.testnet); err != nil {
+					return err
+				}
 			}
 			if err := Test(cli.testnet, cli.infp.GetInfrastructureData()); err != nil {
 				return err
@@ -355,4 +361,27 @@ func (cli *CLI) Run() {
 		logger.Error(err.Error())
 		os.Exit(1)
 	}
+}
+
+// Inspect the bind-mounted block stores before cleanup. The runner creates
+// fresh directories for every run, so markers cannot come from an older run.
+func checkValidatorDatabases(network *e2e.Testnet) error {
+	for _, node := range network.Nodes {
+		if node.Mode != e2e.ModeValidator {
+			continue
+		}
+		marker := "LOG"
+		if node.Database == "pebbledb" {
+			marker = "OPTIONS-*"
+		}
+		files, err := filepath.Glob(filepath.Join(network.Dir, node.Name, "data", "blockstore.db", marker))
+		if err != nil {
+			return err
+		}
+		if len(files) == 0 {
+			return fmt.Errorf("%s: expected %s block store, missing %s", node.Name, node.Database, marker)
+		}
+		logger.Info("Verified validator block store", "node", node.Name, "database", node.Database, "file", files[0])
+	}
+	return nil
 }
