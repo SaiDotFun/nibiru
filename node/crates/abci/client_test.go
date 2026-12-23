@@ -33,7 +33,7 @@ import (
 
 	abcicli "github.com/NibiruChain/nibiru/v2/bft/abci/client"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtnet "github.com/NibiruChain/nibiru/v2/bft/libs/net"
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
@@ -44,7 +44,7 @@ import (
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	rpchttp "github.com/NibiruChain/nibiru/v2/bft/rpc/client/http"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	cmttime "github.com/NibiruChain/nibiru/v2/bft/types/time"
 )
 
@@ -258,8 +258,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func (s nodeSpec) config() *cfg.Config {
-	config := cfg.TestConfig().SetRoot(s.Dir)
+func (s nodeSpec) config() *cmtcfg.Config {
+	config := cmtcfg.TestConfig().SetRoot(s.Dir)
 	config.DBBackend = "goleveldb"
 	config.RPC.ListenAddress = "tcp://" + s.RPC
 	config.RPC.GRPCListenAddress = ""
@@ -297,7 +297,7 @@ func runNode(encoded string) error {
 	n, err := node.NewNode(config,
 		privval.LoadFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()), nodeKey,
 		proxy.NewRemoteClientCreator(spec.App, "socket", true),
-		node.DefaultGenesisDocProviderFunc(config), cfg.DefaultDBProvider,
+		node.DefaultGenesisDocProviderFunc(config), cmtcfg.DefaultDBProvider,
 		node.DefaultMetricsProvider(config.Instrumentation),
 		// The consensus module logs what a restart has to replay.
 		log.NewFilter(log.NewTMLogger(os.Stderr), log.AllowError(),
@@ -334,7 +334,7 @@ func newChain(t *testing.T, n, validators int, commitTimeout time.Duration, exte
 		require.NoError(t, err)
 		return fmt.Sprintf("127.0.0.1:%d", port)
 	}
-	genesis := types.GenesisDoc{ChainID: "rust", GenesisTime: cmttime.Now()}
+	genesis := cmttypes.GenesisDoc{ChainID: "rust", GenesisTime: cmttime.Now()}
 	var nodes []*chainNode
 	var peers []string
 	for i := 0; i < n; i++ {
@@ -342,12 +342,12 @@ func newChain(t *testing.T, n, validators int, commitTimeout time.Duration, exte
 			Dir: t.TempDir(), App: addresses(t)["unix"], RPC: freeAddr(), P2P: freeAddr(),
 			CommitTimeout: commitTimeout,
 		}}
-		cfg.EnsureRoot(c.Dir)
+		cmtcfg.EnsureRoot(c.Dir)
 		config := c.config()
 		pv := privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
 		if i < validators {
 			genesis.Validators = append(genesis.Validators,
-				types.GenesisValidator{PubKey: pv.Key.PubKey, Power: 10})
+				cmttypes.GenesisValidator{PubKey: pv.Key.PubKey, Power: 10})
 		}
 		key, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
 		require.NoError(t, err)
@@ -456,7 +456,7 @@ func (c *chainNode) waitFor(t *testing.T, height int64) {
 
 func (c *chainNode) send(t *testing.T, tx string) {
 	t.Helper()
-	res, err := c.rpc.BroadcastTxSync(context.Background(), types.Tx(tx))
+	res, err := c.rpc.BroadcastTxSync(context.Background(), cmttypes.Tx(tx))
 	require.NoError(t, err)
 	require.Zero(t, res.Code)
 }
