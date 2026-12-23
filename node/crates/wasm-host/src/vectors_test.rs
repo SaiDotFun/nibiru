@@ -8,7 +8,7 @@ use std::sync::Arc;
 use nibiru_node_fees::{
     validate_coins, Bank, Coin, GasKv, NativeBank, TxGas, U256,
 };
-use nibiru_node_store::{apply, store_key, Checkpoint, Overlay};
+use nibiru_node_store::{apply, store_key, Overlay};
 use nibiru_node_types::{
     AnyMsg, Batch, BlockCtx, Event, ExecResult, GasMeter, KvRead, KvWrite,
     MemStore, Module,
@@ -22,12 +22,12 @@ use serde_json::value::RawValue;
 use crate::error::{sdk, wasm, Error, Result};
 use crate::proto::{
     AccessConfig, AccessType, CodeInfo, ContractInfo, MsgExecuteContract,
-    MsgInstantiateContract, MsgPinCodes, MsgStoreCode,
+    MsgInstantiateContract, MsgStoreCode,
 };
 use crate::vm::Entry;
 use crate::{
-    decode_address, encode_address, gojson, wire, Branch, Chain, ChainQuery,
-    Config, Ctx, RoleCaller, State, WasmHost,
+    decode_address, encode_address, gojson, wire, Chain, ChainQuery, Config,
+    Ctx, RoleCaller, State, WasmHost,
 };
 
 #[derive(Deserialize)]
