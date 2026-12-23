@@ -122,8 +122,14 @@ func TestBankCopiesAndPolicy(t *testing.T) {
 		`","default_send_enabled":true,"send_enabled":{"foo":false},"blocked":["a","b"]}`, string(got["policy"]))
 	require.Equal(t, `"0"`, string(got["net_wei"]))
 
-	// Supply no longer matching balances fails.
+	// unibi supply above the balances is unibi behind wei: negative net_wei.
 	store.Set(append(banktypes.SupplyKey, "unibi"...), text(51))
+	totals, err := mapping.MapBank(store, nil, func(_, _ []byte) error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, "-1000000000000", totals.NetWei.String())
+
+	// Any other denom's supply must equal its balances.
+	store.Set(append(banktypes.SupplyKey, "foo"...), text(1))
 	_, err = mapping.MapBank(store, nil, func(_, _ []byte) error { return nil })
 	require.ErrorContains(t, err, "balances sum to")
 }
