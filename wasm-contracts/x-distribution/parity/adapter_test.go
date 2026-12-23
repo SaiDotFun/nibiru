@@ -14,8 +14,11 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/activation"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
@@ -30,6 +33,9 @@ import (
 var wasmDir = flag.String("wasm", "", "directory with x_distribution.wasm and x_staking.wasm, for the adapter test")
 
 const denom = "unibi"
+
+// cdc writes an empty list and a missing one alike, as clients see them.
+var cdc = moduletestutil.MakeTestEncodingConfig(distribution.AppModuleBasic{}).Codec
 
 // TestAdapterMatchesModule branches one app state, activates the contracts on
 // one branch, and compares every keeper operation between the two.
@@ -100,7 +106,7 @@ func TestAdapterMatchesModule(t *testing.T) {
 	installStaking(t, nibiru, contract)
 	code, err := os.ReadFile(filepath.Join(*wasmDir, "x_distribution.wasm"))
 	require.NoError(t, err)
-	c := activation.Contract(&nibiru.WasmKeeper, nibiru.GetKey(types.StoreKey), denom, code)
+	c := activation.Contract(&nibiru.WasmKeeper, nibiru.UnsafeFindStoreKey(types.StoreKey), denom, code)
 	require.NoError(t, c.Activate(contract))
 	require.NoError(t, activation.Grant(contract, &nibiru.WasmKeeper))
 
@@ -202,6 +208,9 @@ func TestAdapterMatchesModule(t *testing.T) {
 	outcome := func(ctx sdk.Context, op op_) string {
 		cache, commit := ctx.WithEventManager(sdk.NewEventManager()).CacheContext()
 		data, err := op.run(cache)
+		if msg, ok := data.(codec.ProtoMarshaler); ok && err == nil {
+			data = json.RawMessage(cdc.MustMarshalJSON(msg))
+		}
 		result := obj{"data": data}
 		if err != nil {
 			space, code, _ := sdkerrors.ABCIInfo(err, false)
@@ -227,7 +236,7 @@ func TestAdapterMatchesModule(t *testing.T) {
 		require.NoError(t, err)
 		return string(bz)
 	}
-	require.Equal(t, genesis(k, native), genesis(k, contract), "state after activation")
+	require.Equal(t, string(genesis(k, native)), string(genesis(k, contract)), "state after activation")
 	for _, op := range ops {
 		native = native.WithBlockHeight(native.BlockHeight() + 1)
 		contract = contract.WithBlockHeight(contract.BlockHeight() + 1)
@@ -237,14 +246,14 @@ func TestAdapterMatchesModule(t *testing.T) {
 
 // genesis exports the module without what the contract does not keep, in an
 // order that does not depend on the store.
-func genesis(k keeper.Keeper, ctx sdk.Context) *types.GenesisState {
+func genesis(k keeper.Keeper, ctx sdk.Context) json.RawMessage {
 	gs := k.ExportGenesis(ctx)
 	gs.PreviousProposer = ""
 	sort.Slice(gs.ValidatorHistoricalRewards, func(i, j int) bool {
 		a, b := gs.ValidatorHistoricalRewards[i], gs.ValidatorHistoricalRewards[j]
 		return a.ValidatorAddress < b.ValidatorAddress || a.ValidatorAddress == b.ValidatorAddress && a.Period < b.Period
 	})
-	return gs
+	return cdc.MustMarshalJSON(gs)
 }
 
 // installStaking registers an x-staking contract holding a copy of the Go
@@ -265,7 +274,7 @@ func installStaking(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) {
 	require.NoError(t, err)
 	addr, _, err := host.Instantiate(ctx, id, creator, nil, msg, "x-staking", nil)
 	require.NoError(t, err)
-	store := ctx.KVStore(nibiru.GetKey(stakingtypes.StoreKey))
+	store := ctx.KVStore(nibiru.UnsafeFindStoreKey(stakingtypes.StoreKey))
 	_, err = mapping.MapStaking(store, func(key, value []byte) error {
 		if key[0] == stakingtypes.ParamsKey[0] {
 			return nil // written by the instantiation
