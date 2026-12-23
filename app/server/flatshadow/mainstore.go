@@ -12,6 +12,7 @@ import (
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
+	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
@@ -262,6 +263,12 @@ func WithOldHeights(db dbm.DB, dataDir string) (dbm.DB, error) {
 	backed, ok := db.(pebbleBacked)
 	if !ok || openPebble == nil {
 		return nil, fmt.Errorf("--%s needs Pebble, not %T", OldHeightsFlag, db)
+	}
+	path := filepath.Join(dataDir, "application.db")
+	if engine, err := dbdetect.DetectEngine(path); err != nil {
+		return nil, fmt.Errorf("--%s: the node's old application.db: %w", OldHeightsFlag, err)
+	} else if engine == dbdetect.GoLevelDB {
+		return nil, fmt.Errorf("--%s: %s uses GoLevelDB; start once with --db-convert", OldHeightsFlag, path)
 	}
 	frozen, err := openPebble("application", dataDir, &pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
 	if err != nil {

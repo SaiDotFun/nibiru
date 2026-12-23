@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -99,5 +100,10 @@ func TestOldHeightsAfterTheSwitch(t *testing.T) {
 	_, err = WithOldHeights(db, n.dir)
 	require.ErrorContains(t, err, "the node's old application.db")
 	require.NoDirExists(t, filepath.Join(n.dir, "application.db"))
+	level, err := dbm.NewDB("application", dbm.GoLevelDBBackend, n.dir)
+	require.NoError(t, err)
+	require.NoError(t, level.Close())
+	_, err = WithOldHeights(db, n.dir)
+	require.ErrorContains(t, err, "--db-convert")
 	require.NoError(t, db.Close())
 }
