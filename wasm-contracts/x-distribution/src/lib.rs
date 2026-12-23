@@ -446,3 +446,8 @@ fn reject_funds(info: &MessageInfo) -> StdResult<()> {
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod trace_test;
