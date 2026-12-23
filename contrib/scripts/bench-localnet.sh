@@ -5,6 +5,13 @@
 set -euo pipefail
 home=${1:?pass a stopped localnet home}
 shift
+# cp -a preserves symlinks, which could make the node write to the source.
+home=$(cd -P -- "$home" && pwd -P)
+link=$(find "$home" -type l -print -quit)
+if [[ -n $link ]]; then
+  echo "Localnet snapshot contains a symlink: $link" >&2
+  exit 1
+fi
 [[ $(jq -r .chain_id "$home/config/genesis.json") == nibiru-localnet-0 ]] || exit 1
 if (($# == 0)); then set -- 1000 250 100 50 25 10 0; fi
 packages=(x/tokenfactory/cli app/wasmext/wasm_cli_test x/gosdk evm/jsonrpc x/nutil/localnet x/sudo/cli)

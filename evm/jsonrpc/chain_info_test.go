@@ -88,14 +88,14 @@ func (s *BackendSuite) TestPendingTransactionLifecycle() {
 }
 
 func (s *BackendSuite) TestFeeHistory() {
-	currentBlock, err := s.cli.EvmRpc.Eth.BlockNumber()
-	s.Require().NoError(err)
-	blockCount := 2 // blocks to search backwards from the current block
+	// The current block is often empty. This one holds an EVM tx to collect.
+	lastBlock := s.SuccessfulTxTransfer().BlockNumber.Int64()
+	blockCount := 2 // blocks to search backwards from lastBlock
 	percentiles := []float64{50, 100}
 
 	res, err := s.cli.EvmRpc.Eth.FeeHistory(
 		(gethmath.HexOrDecimal64)(blockCount),
-		gethrpc.BlockNumber(int64(currentBlock)),
+		gethrpc.BlockNumber(lastBlock),
 		percentiles,
 	)
 	s.Require().NoError(err)

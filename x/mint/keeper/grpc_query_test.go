@@ -10,7 +10,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/mint/keeper"
 
 	"github.com/NibiruChain/nibiru/v2/app"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 )
@@ -23,7 +22,7 @@ type QueryServerSuite struct {
 }
 
 func (s *QueryServerSuite) SetupSuite() {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := setup()
 	s.nibiruApp = nibiruApp
 	s.ctx = ctx
 }
