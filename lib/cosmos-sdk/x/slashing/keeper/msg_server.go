@@ -24,6 +24,9 @@ func NewMsgServerImpl(keeper Keeper) types.MsgServer {
 // UpdateParams implements MsgServer.UpdateParams method.
 // It defines a method to update the x/slashing module parameters.
 func (k msgServer) UpdateParams(goCtx context.Context, req *types.MsgUpdateParams) (*types.MsgUpdateParamsResponse, error) {
+	if r, ok := k.routed(sdk.UnwrapSDKContext(goCtx)); ok {
+		return r.msgs.UpdateParams(goCtx, req)
+	}
 	if k.authority != req.Authority {
 		return nil, sdkerrors.Wrapf(govtypes.ErrInvalidSigner, "invalid authority; expected %s, got %s", k.authority, req.Authority)
 	}
@@ -40,6 +43,9 @@ func (k msgServer) UpdateParams(goCtx context.Context, req *types.MsgUpdateParam
 // having been jailed (and thus unbonded) for downtime
 func (k msgServer) Unjail(goCtx context.Context, msg *types.MsgUnjail) (*types.MsgUnjailResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	if r, ok := k.routed(ctx); ok {
+		return r.msgs.Unjail(goCtx, msg)
+	}
 
 	valAddr, valErr := sdk.ValAddressFromBech32(msg.ValidatorAddr)
 	if valErr != nil {

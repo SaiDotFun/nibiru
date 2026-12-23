@@ -16,6 +16,9 @@ var _ types.QueryServer = Keeper{}
 
 // Params returns parameters of x/slashing module
 func (k Keeper) Params(c context.Context, req *types.QueryParamsRequest) (*types.QueryParamsResponse, error) {
+	if r, ok := k.routed(sdk.UnwrapSDKContext(c)); ok {
+		return r.queries.Params(c, req)
+	}
 	if req == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
@@ -28,6 +31,9 @@ func (k Keeper) Params(c context.Context, req *types.QueryParamsRequest) (*types
 
 // SigningInfo returns signing-info of a specific validator.
 func (k Keeper) SigningInfo(c context.Context, req *types.QuerySigningInfoRequest) (*types.QuerySigningInfoResponse, error) {
+	if r, ok := k.routed(sdk.UnwrapSDKContext(c)); ok {
+		return r.queries.SigningInfo(c, req)
+	}
 	if req == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
@@ -52,6 +58,9 @@ func (k Keeper) SigningInfo(c context.Context, req *types.QuerySigningInfoReques
 
 // SigningInfos returns signing-infos of all validators.
 func (k Keeper) SigningInfos(c context.Context, req *types.QuerySigningInfosRequest) (*types.QuerySigningInfosResponse, error) {
+	if r, ok := k.routed(sdk.UnwrapSDKContext(c)); ok {
+		return r.queries.SigningInfos(c, req)
+	}
 	if req == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
