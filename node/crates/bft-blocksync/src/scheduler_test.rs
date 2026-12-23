@@ -312,9 +312,15 @@ fn returning_peers_cannot_keep_a_height() {
 
 #[test]
 fn syncs_past_faulty_peers() {
-    for seed in 0..200 {
-        sync(seed);
-    }
+    // A panic shows the name of its thread.
+    std::thread::scope(|scope| {
+        for seed in 0..200 {
+            std::thread::Builder::new()
+                .name(format!("seed {seed}"))
+                .spawn_scoped(scope, move || sync(seed))
+                .unwrap();
+        }
+    });
 }
 
 #[test]
