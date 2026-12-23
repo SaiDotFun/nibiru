@@ -259,7 +259,7 @@ struct Candidates<'a, E> {
     store: &'a Store<E>,
     filter: &'a EventFilter,
     /// `None` reads every height.
-    index: Option<Peekable<PositionIter<'static>>>,
+    index: Option<Peekable<PositionIter<'a>>>,
     next: u64,
     last: u64,
 }

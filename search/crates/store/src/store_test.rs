@@ -235,6 +235,34 @@ fn matches_model<E: Engine>(open: impl Fn(&Path) -> Store<E>) {
     check(&open(&path), &blocks);
 }
 
+/// Fills one window and part of the next with many short runs, then joins them.
+fn tidy_keeps_every_answer<E: Engine>(open: impl Fn(&Path) -> Store<E>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir.path().join("index"));
+    let blocks: Vec<_> = (1..=1100).map(block).collect();
+    for chunk in blocks.chunks(90).rev() {
+        assert!(!store.tidy().unwrap(), "tidied a window that is not complete");
+        store.append(chunk).unwrap();
+    }
+    let count = |table| {
+        let snapshot = store.engine().snapshot().unwrap();
+        snapshot.range(table, &[], &[0xff; 40], false).unwrap().count()
+    };
+    let (runs, rows) = (count(Table::Run), count(Table::Posting));
+    assert!(store.tidy().unwrap());
+    assert!(!store.tidy().unwrap());
+    // The runs of the unfinished second window stay.
+    assert_eq!((runs, count(Table::Run)), (14, 2));
+    assert!(count(Table::Posting) * 3 < rows);
+
+    // One window, whatever the number of matches in it.
+    let before = store.scanned();
+    let found = store.positions("wasm", "sender", "x", (1, 1023), false).unwrap();
+    assert!(found.count() > 10);
+    assert_eq!(store.scanned() - before, 1);
+    check(&store, &blocks);
+}
+
 fn redb(path: &Path) -> Store<Redb> {
     Store::open_redb(path, 64 << 20).unwrap()
 }
@@ -251,6 +279,16 @@ fn redb_matches_model() {
 #[test]
 fn fjall_matches_model() {
     matches_model(fjall);
+}
+
+#[test]
+fn redb_tidy() {
+    tidy_keeps_every_answer(redb);
+}
+
+#[test]
+fn fjall_tidy() {
+    tidy_keeps_every_answer(fjall);
 }
 
 #[test]
