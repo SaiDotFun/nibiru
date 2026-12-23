@@ -482,6 +482,19 @@ mod tests {
             assert_eq!(gas, 0);
         }
         assert!(ask(&slashing, r#"{"x_contract":{"role":5}}"#).0.is_err());
+
+        // Go's rules: only the outer key is exact, the last repeated value
+        // counts, unknown fields are skipped, and null is an empty role.
+        for same in [
+            r#"{"x_contract":{"ROLE":"x/staking","more":[1]}}"#,
+            r#"{"x_contract":{"role":"x/gov","role":"x/staking"}}"#,
+            r#"{"x_contract":5,"x_contract":{"role":"x/staking"}}"#,
+        ] {
+            assert_eq!(ask(&slashing, same), found, "{same}");
+        }
+        let empty = ask(&slashing, r#"{"x_contract":null}"#);
+        assert_eq!(empty, (Ok(Some("null".into())), 1000 + 3));
+        assert!(ask(&slashing, r#"{"X_contract":{}}"#).0.is_err());
     }
 
     #[test]

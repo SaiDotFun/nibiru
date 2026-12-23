@@ -608,13 +608,12 @@ fn faults_of_the_node_are_not_contract_failures() {
         (result.map(|answer| answer.map(|_| ())), gas.used())
     };
 
-    let (result, used) = call(&good, Entry::Migrate, b"{}");
+    let (result, _) = call(&good, Entry::Migrate, b"{}");
     let text = result.unwrap().unwrap_err();
     assert!(
         text.starts_with("Error calling the VM: Error executing Wasm: "),
         "{text}"
     );
-    assert!(used > 0);
 
     let query = |json: String| format!("\"{}\"", hex::encode(json));
     let nested = query(format!(

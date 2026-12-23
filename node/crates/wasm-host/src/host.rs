@@ -227,6 +227,8 @@ fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M> {
 pub struct Config {
     /// Holds contract code and compiled modules. Only the node may write it.
     pub dir: PathBuf,
+    /// Must stay well above the size of the largest compiled module. Use 100,
+    /// the Go node's default.
     pub memory_cache_mib: usize,
     /// Governance account, which may change any contract.
     pub authority: String,
