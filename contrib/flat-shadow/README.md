@@ -69,8 +69,13 @@ contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
   separately. All four must return the same app hash from H+1 on. It then kills
   one validator, which must catch up and sign again. Three times it kills all four
   at once while transactions are in flight, so no peer can supply a block that a
-  flat store lost. Last, governance passes a software upgrade that changes no
+  flat store lost. In our runs those kills all fell between commits, so only the
+  crash points of `localnet.py` hit a commit. Then governance passes a software upgrade that changes no
   store: every node halts at that height and goes on with `--next-nibid`.
+  Last, one node rolls back a block, without and with `--hard`.
+  With `--live-switch` the nodes import while they run and switch at a restart, and
+  one node is killed in each phase; `--bulk 150000` makes the import last long
+  enough. With `--late-node` one node block-syncs through the switch height.
 
 Header H+1 still carries the IAVL hash of H. Header H+2 is the first with a
 flat hash. Both scripts need `cast` and a new `--home`. They also need Linux,
