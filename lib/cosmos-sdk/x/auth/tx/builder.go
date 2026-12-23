@@ -354,13 +354,6 @@ func (w *wrapper) AsAny() *codectypes.Any {
 	return codectypes.UnsafePackAny(w.tx)
 }
 
-// WrapTx creates a TxBuilder wrapper around a tx.Tx proto message.
-func WrapTx(protoTx *tx.Tx) client.TxBuilder {
-	return &wrapper{
-		tx: protoTx,
-	}
-}
-
 func (w *wrapper) GetExtensionOptions() []*codectypes.Any {
 	return w.tx.Body.ExtensionOptions
 }
