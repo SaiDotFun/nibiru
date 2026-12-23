@@ -2,11 +2,8 @@
 
 use nibiru_bft_p2p::ChannelDescriptor;
 use nibiru_bft_types::proto::blocksync::{self as pb, message::Sum};
-use nibiru_bft_types::proto::decode;
+use nibiru_bft_types::proto::{decode, skip, varint};
 use nibiru_bft_types::{Block, Bytes, Error, ExtendedCommit, MAX_BLOCK_SIZE};
-use prost::encoding::{
-    decode_key, decode_varint, skip_field, DecodeContext, WireType,
-};
 use prost::{DecodeError, Message as _};
 
 /// Register this with the switch to get the events for [`crate::follow`].
@@ -98,7 +95,7 @@ impl Message {
 /// message without allocating, and refuses one that would decode to far more
 /// memory than its size.
 pub(crate) fn block_height(message: &[u8]) -> Result<Option<i64>, DecodeError> {
-    const BLOCK_RESPONSE: u32 = 3;
+    const BLOCK_RESPONSE: i32 = 3;
     let mut found = false;
     each(message, &[BLOCK_RESPONSE], &mut |_| found = true)?;
     if !found {
@@ -123,33 +120,36 @@ pub(crate) fn block_height(message: &[u8]) -> Result<Option<i64>, DecodeError> {
 }
 
 /// Visits each field at the end of a path of field numbers. Passes the value
-/// of an integer and the length of anything else.
+/// of an integer and the length of anything else. Reads by the rules of
+/// [`decode`], which also judges fields of a wrong type.
 fn each(
     mut buf: &[u8],
-    path: &[u32],
+    path: &[i32],
     visit: &mut dyn FnMut(u64),
 ) -> Result<(), DecodeError> {
     while !buf.is_empty() {
-        let (tag, wire_type) = decode_key(&mut buf)?;
-        match (wire_type, path) {
-            (WireType::LengthDelimited, [first, rest @ ..]) => {
-                let len = decode_varint(&mut buf)?;
+        let field = buf;
+        let key = varint(&mut buf)?;
+        // Field numbers have 32 bits.
+        match ((key >> 3) as i32, key & 7, path) {
+            (number, 2, [first, rest @ ..]) if number == *first => {
+                let len = varint(&mut buf)?;
                 let end =
                     usize::try_from(len).ok().filter(|&end| end <= buf.len());
                 let end =
                     end.ok_or_else(|| DecodeError::new("field is cut off"))?;
-                let (field, after) = buf.split_at(end);
+                let (value, after) = buf.split_at(end);
                 buf = after;
                 match rest {
-                    _ if tag != *first => {}
                     [] => visit(len),
-                    _ => each(field, rest, visit)?,
+                    _ => each(value, rest, visit)?,
                 }
             }
-            (WireType::Varint, [last]) if tag == *last => {
-                visit(decode_varint(&mut buf)?)
+            (number, 0, [last]) if number == *last => visit(varint(&mut buf)?),
+            _ => {
+                buf = field;
+                skip(&mut buf)?;
             }
-            _ => skip_field(wire_type, tag, &mut buf, DecodeContext::default())?,
         }
     }
     Ok(())
@@ -204,6 +204,36 @@ mod tests {
         assert_eq!(block_height(&unhex(BLOCK)).unwrap(), Some(3));
         assert_eq!(block_height(&unhex("0a020801")).unwrap(), None);
         assert!(block_height(&unhex(BLOCK)[..50]).is_err());
+    }
+
+    #[test]
+    fn reads_the_height_by_the_rules_of_the_decoder() {
+        // The key of the block response, with a bit that Go drops.
+        let longer = format!("9a8080808001{}", &BLOCK[2..]);
+        assert_eq!(block_height(&unhex(&longer)).unwrap(), Some(3));
+        let read = |text| decode::<pb::Message>(unhex(text)).unwrap();
+        assert_eq!(read(&longer), read(BLOCK));
+    }
+
+    /// See `bft-proto/testdata/messages` for the format.
+    #[test]
+    fn accepts_the_messages_that_go_accepts() {
+        let lines = include_str!("../../bft-proto/testdata/messages.txt");
+        let (mut accepted, mut refused) = (0, 0);
+        for line in lines.lines() {
+            let mut fields = line.splitn(4, ' ');
+            let mut field = || fields.next().unwrap();
+            let (reactor, outcome) = (field(), field());
+            let (bytes, change) = (hex::decode(field()).unwrap(), field());
+            if reactor != "blocksync" {
+                continue;
+            }
+            let height = block_height(&bytes);
+            let ours = height.is_ok() && Message::decode(bytes.into()).is_ok();
+            assert_eq!(ours, outcome == "accept", "{change}");
+            *(if ours { &mut accepted } else { &mut refused }) += 1;
+        }
+        assert!(accepted > 100 && refused > 100, "{accepted}, {refused}");
     }
 
     #[test]
