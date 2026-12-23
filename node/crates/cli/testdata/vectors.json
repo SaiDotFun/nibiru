@@ -1,0 +1,613 @@
+{
+ "records": [
+  {
+   "kind": "local",
+   "bytes": "630dad153d0a036f6c641226eb5ae987210206ff0580466680f7c872804b2b79efc3dec8fb332eb65a4728ee1d37205218b71a25e1b0f79b2045a17ac9cf6fead6e06b9978252b646ed1cbe89e7a403f687fb6470cf836ead82209736563703235366b31",
+   "address": "3864a5becdad85c9017cbb2cb310001245c82673",
+   "private": "45a17ac9cf6fead6e06b9978252b646ed1cbe89e7a403f687fb6470cf836ead8"
+  },
+  {
+   "kind": "local",
+   "bytes": "670dad153d0a036f6c641226f3b3cd03210206ff0580466680f7c872804b2b79efc3dec8fb332eb65a4728ee1d37205218b71a25fcd2efcc2045a17ac9cf6fead6e06b9978252b646ed1cbe89e7a403f687fb6470cf836ead8220d6574685f736563703235366b31",
+   "address": "e78159449bfc0effdfb048c0afd6344e579d579c",
+   "private": "45a17ac9cf6fead6e06b9978252b646ed1cbe89e7a403f687fb6470cf836ead8"
+  },
+  {
+   "kind": "ledger",
+   "bytes": "46a08cb0fb0a036f6c641226eb5ae987210206ff0580466680f7c872804b2b79efc3dec8fb332eb65a4728ee1d37205218b71a08082c1076180128022209736563703235366b31",
+   "address": "3864a5becdad85c9017cbb2cb310001245c82673"
+  },
+  {
+   "kind": "offline",
+   "bytes": "3c1f4d3ed60a036f6c641226eb5ae987210206ff0580466680f7c872804b2b79efc3dec8fb332eb65a4728ee1d37205218b71a09736563703235366b31",
+   "address": "3864a5becdad85c9017cbb2cb310001245c82673"
+  },
+  {
+   "kind": "multi",
+   "bytes": "6134878fb80a036f6c64125622c1f7e208011226eb5ae987210206ff0580466680f7c872804b2b79efc3dec8fb332eb65a4728ee1d37205218b71226eb5ae98721027bb13deb266a325a4b6cea014fa2884720a203fec826816fff28d48e3cdc4d45",
+   "address": "e7eab5fe5395bbaf6bd3172915d844451230e6c8"
+  }
+ ],
+ "yaml": [
+  {
+   "json": "\"\"",
+   "yaml": "\"\"\n"
+  },
+  {
+   "json": "{\"a10\":\"\",\"a9\":[\"\",\"\"],\"key\":\"\"}",
+   "yaml": "a9:\n- \"\"\n- \"\"\na10: \"\"\nkey: \"\"\n"
+  },
+  {
+   "json": "\" \"",
+   "yaml": "' '\n"
+  },
+  {
+   "json": "{\"a10\":\" \",\"a9\":[\" \",\" \"],\"key\":\" \"}",
+   "yaml": "a9:\n- ' '\n- ' '\na10: ' '\nkey: ' '\n"
+  },
+  {
+   "json": "\"a\"",
+   "yaml": "a\n"
+  },
+  {
+   "json": "{\"a10\":\"a\",\"a9\":[\"a\",\"a\"],\"key\":\"a\"}",
+   "yaml": "a9:\n- a\n- a\na10: a\nkey: a\n"
+  },
+  {
+   "json": "\"true\"",
+   "yaml": "\"true\"\n"
+  },
+  {
+   "json": "{\"a10\":\"true\",\"a9\":[\"true\",\"true\"],\"key\":\"true\"}",
+   "yaml": "a9:\n- \"true\"\n- \"true\"\na10: \"true\"\nkey: \"true\"\n"
+  },
+  {
+   "json": "\"yes\"",
+   "yaml": "\"yes\"\n"
+  },
+  {
+   "json": "{\"a10\":\"yes\",\"a9\":[\"yes\",\"yes\"],\"key\":\"yes\"}",
+   "yaml": "a9:\n- \"yes\"\n- \"yes\"\na10: \"yes\"\nkey: \"yes\"\n"
+  },
+  {
+   "json": "\"No\"",
+   "yaml": "\"No\"\n"
+  },
+  {
+   "json": "{\"a10\":\"No\",\"a9\":[\"No\",\"No\"],\"key\":\"No\"}",
+   "yaml": "a9:\n- \"No\"\n- \"No\"\na10: \"No\"\nkey: \"No\"\n"
+  },
+  {
+   "json": "\"on\"",
+   "yaml": "\"on\"\n"
+  },
+  {
+   "json": "{\"a10\":\"on\",\"a9\":[\"on\",\"on\"],\"key\":\"on\"}",
+   "yaml": "a9:\n- \"on\"\n- \"on\"\na10: \"on\"\nkey: \"on\"\n"
+  },
+  {
+   "json": "\"null\"",
+   "yaml": "\"null\"\n"
+  },
+  {
+   "json": "{\"a10\":\"null\",\"a9\":[\"null\",\"null\"],\"key\":\"null\"}",
+   "yaml": "a9:\n- \"null\"\n- \"null\"\na10: \"null\"\nkey: \"null\"\n"
+  },
+  {
+   "json": "\"~\"",
+   "yaml": "\"~\"\n"
+  },
+  {
+   "json": "{\"a10\":\"~\",\"a9\":[\"~\",\"~\"],\"key\":\"~\"}",
+   "yaml": "a9:\n- \"~\"\n- \"~\"\na10: \"~\"\nkey: \"~\"\n"
+  },
+  {
+   "json": "\"1\"",
+   "yaml": "\"1\"\n"
+  },
+  {
+   "json": "{\"a10\":\"1\",\"a9\":[\"1\",\"1\"],\"key\":\"1\"}",
+   "yaml": "a9:\n- \"1\"\n- \"1\"\na10: \"1\"\nkey: \"1\"\n"
+  },
+  {
+   "json": "\"-1\"",
+   "yaml": "\"-1\"\n"
+  },
+  {
+   "json": "{\"a10\":\"-1\",\"a9\":[\"-1\",\"-1\"],\"key\":\"-1\"}",
+   "yaml": "a9:\n- \"-1\"\n- \"-1\"\na10: \"-1\"\nkey: \"-1\"\n"
+  },
+  {
+   "json": "\"1.5\"",
+   "yaml": "\"1.5\"\n"
+  },
+  {
+   "json": "{\"a10\":\"1.5\",\"a9\":[\"1.5\",\"1.5\"],\"key\":\"1.5\"}",
+   "yaml": "a9:\n- \"1.5\"\n- \"1.5\"\na10: \"1.5\"\nkey: \"1.5\"\n"
+  },
+  {
+   "json": "\"1e3\"",
+   "yaml": "\"1e3\"\n"
+  },
+  {
+   "json": "{\"a10\":\"1e3\",\"a9\":[\"1e3\",\"1e3\"],\"key\":\"1e3\"}",
+   "yaml": "a9:\n- \"1e3\"\n- \"1e3\"\na10: \"1e3\"\nkey: \"1e3\"\n"
+  },
+  {
+   "json": "\"0x1f\"",
+   "yaml": "\"0x1f\"\n"
+  },
+  {
+   "json": "{\"a10\":\"0x1f\",\"a9\":[\"0x1f\",\"0x1f\"],\"key\":\"0x1f\"}",
+   "yaml": "a9:\n- \"0x1f\"\n- \"0x1f\"\na10: \"0x1f\"\nkey: \"0x1f\"\n"
+  },
+  {
+   "json": "\"0o7\"",
+   "yaml": "\"0o7\"\n"
+  },
+  {
+   "json": "{\"a10\":\"0o7\",\"a9\":[\"0o7\",\"0o7\"],\"key\":\"0o7\"}",
+   "yaml": "a9:\n- \"0o7\"\n- \"0o7\"\na10: \"0o7\"\nkey: \"0o7\"\n"
+  },
+  {
+   "json": "\"1_000\"",
+   "yaml": "\"1_000\"\n"
+  },
+  {
+   "json": "{\"a10\":\"1_000\",\"a9\":[\"1_000\",\"1_000\"],\"key\":\"1_000\"}",
+   "yaml": "a9:\n- \"1_000\"\n- \"1_000\"\na10: \"1_000\"\nkey: \"1_000\"\n"
+  },
+  {
+   "json": "\".5\"",
+   "yaml": "\".5\"\n"
+  },
+  {
+   "json": "{\"a10\":\".5\",\"a9\":[\".5\",\".5\"],\"key\":\".5\"}",
+   "yaml": "a9:\n- \".5\"\n- \".5\"\na10: \".5\"\nkey: \".5\"\n"
+  },
+  {
+   "json": "\".inf\"",
+   "yaml": "\".inf\"\n"
+  },
+  {
+   "json": "{\"a10\":\".inf\",\"a9\":[\".inf\",\".inf\"],\"key\":\".inf\"}",
+   "yaml": "a9:\n- \".inf\"\n- \".inf\"\na10: \".inf\"\nkey: \".inf\"\n"
+  },
+  {
+   "json": "\"2026-01-02\"",
+   "yaml": "\"2026-01-02\"\n"
+  },
+  {
+   "json": "{\"a10\":\"2026-01-02\",\"a9\":[\"2026-01-02\",\"2026-01-02\"],\"key\":\"2026-01-02\"}",
+   "yaml": "a9:\n- \"2026-01-02\"\n- \"2026-01-02\"\na10: \"2026-01-02\"\nkey: \"2026-01-02\"\n"
+  },
+  {
+   "json": "\"2026-01-02T03:04:05Z\"",
+   "yaml": "\"2026-01-02T03:04:05Z\"\n"
+  },
+  {
+   "json": "{\"a10\":\"2026-01-02T03:04:05Z\",\"a9\":[\"2026-01-02T03:04:05Z\",\"2026-01-02T03:04:05Z\"],\"key\":\"2026-01-02T03:04:05Z\"}",
+   "yaml": "a9:\n- \"2026-01-02T03:04:05Z\"\n- \"2026-01-02T03:04:05Z\"\na10: \"2026-01-02T03:04:05Z\"\nkey: \"2026-01-02T03:04:05Z\"\n"
+  },
+  {
+   "json": "\"12:30\"",
+   "yaml": "\"12:30\"\n"
+  },
+  {
+   "json": "{\"a10\":\"12:30\",\"a9\":[\"12:30\",\"12:30\"],\"key\":\"12:30\"}",
+   "yaml": "a9:\n- \"12:30\"\n- \"12:30\"\na10: \"12:30\"\nkey: \"12:30\"\n"
+  },
+  {
+   "json": "\"a: b\"",
+   "yaml": "'a: b'\n"
+  },
+  {
+   "json": "{\"a10\":\"a: b\",\"a9\":[\"a: b\",\"a: b\"],\"key\":\"a: b\"}",
+   "yaml": "a9:\n- 'a: b'\n- 'a: b'\na10: 'a: b'\nkey: 'a: b'\n"
+  },
+  {
+   "json": "\"a:b\"",
+   "yaml": "a:b\n"
+  },
+  {
+   "json": "{\"a10\":\"a:b\",\"a9\":[\"a:b\",\"a:b\"],\"key\":\"a:b\"}",
+   "yaml": "a9:\n- a:b\n- a:b\na10: a:b\nkey: a:b\n"
+  },
+  {
+   "json": "\"a #b\"",
+   "yaml": "'a #b'\n"
+  },
+  {
+   "json": "{\"a10\":\"a #b\",\"a9\":[\"a #b\",\"a #b\"],\"key\":\"a #b\"}",
+   "yaml": "a9:\n- 'a #b'\n- 'a #b'\na10: 'a #b'\nkey: 'a #b'\n"
+  },
+  {
+   "json": "\"a#b\"",
+   "yaml": "a#b\n"
+  },
+  {
+   "json": "{\"a10\":\"a#b\",\"a9\":[\"a#b\",\"a#b\"],\"key\":\"a#b\"}",
+   "yaml": "a9:\n- a#b\n- a#b\na10: a#b\nkey: a#b\n"
+  },
+  {
+   "json": "\"- a\"",
+   "yaml": "'- a'\n"
+  },
+  {
+   "json": "{\"a10\":\"- a\",\"a9\":[\"- a\",\"- a\"],\"key\":\"- a\"}",
+   "yaml": "a9:\n- '- a'\n- '- a'\na10: '- a'\nkey: '- a'\n"
+  },
+  {
+   "json": "\"-\"",
+   "yaml": "'-'\n"
+  },
+  {
+   "json": "{\"a10\":\"-\",\"a9\":[\"-\",\"-\"],\"key\":\"-\"}",
+   "yaml": "a9:\n- '-'\n- '-'\na10: '-'\nkey: '-'\n"
+  },
+  {
+   "json": "\"-a\"",
+   "yaml": "-a\n"
+  },
+  {
+   "json": "{\"a10\":\"-a\",\"a9\":[\"-a\",\"-a\"],\"key\":\"-a\"}",
+   "yaml": "a9:\n- -a\n- -a\na10: -a\nkey: -a\n"
+  },
+  {
+   "json": "\"?\"",
+   "yaml": "'?'\n"
+  },
+  {
+   "json": "{\"a10\":\"?\",\"a9\":[\"?\",\"?\"],\"key\":\"?\"}",
+   "yaml": "a9:\n- '?'\n- '?'\na10: '?'\nkey: '?'\n"
+  },
+  {
+   "json": "\"? a\"",
+   "yaml": "'? a'\n"
+  },
+  {
+   "json": "{\"a10\":\"? a\",\"a9\":[\"? a\",\"? a\"],\"key\":\"? a\"}",
+   "yaml": "a9:\n- '? a'\n- '? a'\na10: '? a'\nkey: '? a'\n"
+  },
+  {
+   "json": "\"!x\"",
+   "yaml": "'!x'\n"
+  },
+  {
+   "json": "{\"a10\":\"!x\",\"a9\":[\"!x\",\"!x\"],\"key\":\"!x\"}",
+   "yaml": "a9:\n- '!x'\n- '!x'\na10: '!x'\nkey: '!x'\n"
+  },
+  {
+   "json": "\"\\u0026x\"",
+   "yaml": "'\u0026x'\n"
+  },
+  {
+   "json": "{\"a10\":\"\\u0026x\",\"a9\":[\"\\u0026x\",\"\\u0026x\"],\"key\":\"\\u0026x\"}",
+   "yaml": "a9:\n- '\u0026x'\n- '\u0026x'\na10: '\u0026x'\nkey: '\u0026x'\n"
+  },
+  {
+   "json": "\"*x\"",
+   "yaml": "'*x'\n"
+  },
+  {
+   "json": "{\"a10\":\"*x\",\"a9\":[\"*x\",\"*x\"],\"key\":\"*x\"}",
+   "yaml": "a9:\n- '*x'\n- '*x'\na10: '*x'\nkey: '*x'\n"
+  },
+  {
+   "json": "\"%x\"",
+   "yaml": "'%x'\n"
+  },
+  {
+   "json": "{\"a10\":\"%x\",\"a9\":[\"%x\",\"%x\"],\"key\":\"%x\"}",
+   "yaml": "a9:\n- '%x'\n- '%x'\na10: '%x'\nkey: '%x'\n"
+  },
+  {
+   "json": "\"@x\"",
+   "yaml": "'@x'\n"
+  },
+  {
+   "json": "{\"a10\":\"@x\",\"a9\":[\"@x\",\"@x\"],\"key\":\"@x\"}",
+   "yaml": "a9:\n- '@x'\n- '@x'\na10: '@x'\nkey: '@x'\n"
+  },
+  {
+   "json": "\"`x\"",
+   "yaml": "'`x'\n"
+  },
+  {
+   "json": "{\"a10\":\"`x\",\"a9\":[\"`x\",\"`x\"],\"key\":\"`x\"}",
+   "yaml": "a9:\n- '`x'\n- '`x'\na10: '`x'\nkey: '`x'\n"
+  },
+  {
+   "json": "\"'x'\"",
+   "yaml": "'''x'''\n"
+  },
+  {
+   "json": "{\"a10\":\"'x'\",\"a9\":[\"'x'\",\"'x'\"],\"key\":\"'x'\"}",
+   "yaml": "a9:\n- '''x'''\n- '''x'''\na10: '''x'''\nkey: '''x'''\n"
+  },
+  {
+   "json": "\"\\\"x\\\"\"",
+   "yaml": "'\"x\"'\n"
+  },
+  {
+   "json": "{\"a10\":\"\\\"x\\\"\",\"a9\":[\"\\\"x\\\"\",\"\\\"x\\\"\"],\"key\":\"\\\"x\\\"\"}",
+   "yaml": "a9:\n- '\"x\"'\n- '\"x\"'\na10: '\"x\"'\nkey: '\"x\"'\n"
+  },
+  {
+   "json": "\"{a}\"",
+   "yaml": "'{a}'\n"
+  },
+  {
+   "json": "{\"a10\":\"{a}\",\"a9\":[\"{a}\",\"{a}\"],\"key\":\"{a}\"}",
+   "yaml": "a9:\n- '{a}'\n- '{a}'\na10: '{a}'\nkey: '{a}'\n"
+  },
+  {
+   "json": "\"[a]\"",
+   "yaml": "'[a]'\n"
+  },
+  {
+   "json": "{\"a10\":\"[a]\",\"a9\":[\"[a]\",\"[a]\"],\"key\":\"[a]\"}",
+   "yaml": "a9:\n- '[a]'\n- '[a]'\na10: '[a]'\nkey: '[a]'\n"
+  },
+  {
+   "json": "\"a,b\"",
+   "yaml": "a,b\n"
+  },
+  {
+   "json": "{\"a10\":\"a,b\",\"a9\":[\"a,b\",\"a,b\"],\"key\":\"a,b\"}",
+   "yaml": "a9:\n- a,b\n- a,b\na10: a,b\nkey: a,b\n"
+  },
+  {
+   "json": "\"a\\nb\"",
+   "yaml": "|-\n  a\n  b\n"
+  },
+  {
+   "json": "{\"a10\":\"a\\nb\",\"a9\":[\"a\\nb\",\"a\\nb\"],\"key\":\"a\\nb\"}",
+   "yaml": "a9:\n- |-\n  a\n  b\n- |-\n  a\n  b\na10: |-\n  a\n  b\nkey: |-\n  a\n  b\n"
+  },
+  {
+   "json": "\"a\\n\"",
+   "yaml": "|\n  a\n"
+  },
+  {
+   "json": "{\"a10\":\"a\\n\",\"a9\":[\"a\\n\",\"a\\n\"],\"key\":\"a\\n\"}",
+   "yaml": "a9:\n- |\n  a\n- |\n  a\na10: |\n  a\nkey: |\n  a\n"
+  },
+  {
+   "json": "\"\\na\"",
+   "yaml": "|2-\n\n  a\n"
+  },
+  {
+   "json": "{\"a10\":\"\\na\",\"a9\":[\"\\na\",\"\\na\"],\"key\":\"\\na\"}",
+   "yaml": "a9:\n- |2-\n\n  a\n- |2-\n\n  a\na10: |2-\n\n  a\nkey: |2-\n\n  a\n"
+  },
+  {
+   "json": "\"a\\tb\"",
+   "yaml": "\"a\\tb\"\n"
+  },
+  {
+   "json": "{\"a10\":\"a\\tb\",\"a9\":[\"a\\tb\",\"a\\tb\"],\"key\":\"a\\tb\"}",
+   "yaml": "a9:\n- \"a\\tb\"\n- \"a\\tb\"\na10: \"a\\tb\"\nkey: \"a\\tb\"\n"
+  },
+  {
+   "json": "\" a\"",
+   "yaml": "' a'\n"
+  },
+  {
+   "json": "{\"a10\":\" a\",\"a9\":[\" a\",\" a\"],\"key\":\" a\"}",
+   "yaml": "a9:\n- ' a'\n- ' a'\na10: ' a'\nkey: ' a'\n"
+  },
+  {
+   "json": "\"a \"",
+   "yaml": "'a '\n"
+  },
+  {
+   "json": "{\"a10\":\"a \",\"a9\":[\"a \",\"a \"],\"key\":\"a \"}",
+   "yaml": "a9:\n- 'a '\n- 'a '\na10: 'a '\nkey: 'a '\n"
+  },
+  {
+   "json": "\"é\"",
+   "yaml": "é\n"
+  },
+  {
+   "json": "{\"a10\":\"é\",\"a9\":[\"é\",\"é\"],\"key\":\"é\"}",
+   "yaml": "a9:\n- é\n- é\na10: é\nkey: é\n"
+  },
+  {
+   "json": "\"日本\"",
+   "yaml": "日本\n"
+  },
+  {
+   "json": "{\"a10\":\"日本\",\"a9\":[\"日本\",\"日本\"],\"key\":\"日本\"}",
+   "yaml": "a9:\n- 日本\n- 日本\na10: 日本\nkey: 日本\n"
+  },
+  {
+   "json": "\"\\u0000\"",
+   "yaml": "\"\\0\"\n"
+  },
+  {
+   "json": "{\"a10\":\"\\u0000\",\"a9\":[\"\\u0000\",\"\\u0000\"],\"key\":\"\\u0000\"}",
+   "yaml": "a9:\n- \"\\0\"\n- \"\\0\"\na10: \"\\0\"\nkey: \"\\0\"\n"
+  },
+  {
+   "json": "\"\"",
+   "yaml": "' '\n"
+  },
+  {
+   "json": "{\"a10\":\"\",\"a9\":[\"\",\"\"],\"key\":\"\"}",
+   "yaml": "a9:\n- ' '\n- ' '\na10: ' '\nkey: ' '\n"
+  },
+  {
+   "json": "\"\\u2028\"",
+   "yaml": "'\u2028'\n"
+  },
+  {
+   "json": "{\"a10\":\"\\u2028\",\"a9\":[\"\\u2028\",\"\\u2028\"],\"key\":\"\\u2028\"}",
+   "yaml": "a9:\n- '\u2028'\n- '\u2028'\na10: '\u2028'\nkey: '\u2028'\n"
+  },
+  {
+   "json": "\"﻿\"",
+   "yaml": "\"\\uFEFF\"\n"
+  },
+  {
+   "json": "{\"a10\":\"﻿\",\"a9\":[\"﻿\",\"﻿\"],\"key\":\"﻿\"}",
+   "yaml": "a9:\n- \"\\uFEFF\"\n- \"\\uFEFF\"\na10: \"\\uFEFF\"\nkey: \"\\uFEFF\"\n"
+  },
+  {
+   "json": "\"😀\"",
+   "yaml": "\"\\U0001F600\"\n"
+  },
+  {
+   "json": "{\"a10\":\"😀\",\"a9\":[\"😀\",\"😀\"],\"key\":\"😀\"}",
+   "yaml": "a9:\n- \"\\U0001F600\"\n- \"\\U0001F600\"\na10: \"\\U0001F600\"\nkey: \"\\U0001F600\"\n"
+  },
+  {
+   "json": "\"\\u003ca\\u0026b\\u003e\"",
+   "yaml": "\u003ca\u0026b\u003e\n"
+  },
+  {
+   "json": "{\"a10\":\"\\u003ca\\u0026b\\u003e\",\"a9\":[\"\\u003ca\\u0026b\\u003e\",\"\\u003ca\\u0026b\\u003e\"],\"key\":\"\\u003ca\\u0026b\\u003e\"}",
+   "yaml": "a9:\n- \u003ca\u0026b\u003e\n- \u003ca\u0026b\u003e\na10: \u003ca\u0026b\u003e\nkey: \u003ca\u0026b\u003e\n"
+  },
+  {
+   "json": "\"=\"",
+   "yaml": "=\n"
+  },
+  {
+   "json": "{\"a10\":\"=\",\"a9\":[\"=\",\"=\"],\"key\":\"=\"}",
+   "yaml": "a9:\n- =\n- =\na10: =\nkey: =\n"
+  },
+  {
+   "json": "\"\\u003c\\u003c\"",
+   "yaml": "\u003c\u003c\n"
+  },
+  {
+   "json": "{\"a10\":\"\\u003c\\u003c\",\"a9\":[\"\\u003c\\u003c\",\"\\u003c\\u003c\"],\"key\":\"\\u003c\\u003c\"}",
+   "yaml": "a9:\n- \u003c\u003c\n- \u003c\u003c\na10: \u003c\u003c\nkey: \u003c\u003c\n"
+  },
+  {
+   "json": "\"a\\\\b\"",
+   "yaml": "a\\b\n"
+  },
+  {
+   "json": "{\"a10\":\"a\\\\b\",\"a9\":[\"a\\\\b\",\"a\\\\b\"],\"key\":\"a\\\\b\"}",
+   "yaml": "a9:\n- a\\b\n- a\\b\na10: a\\b\nkey: a\\b\n"
+  },
+  {
+   "json": "\"a'b: c\"",
+   "yaml": "'a''b: c'\n"
+  },
+  {
+   "json": "{\"a10\":\"a'b: c\",\"a9\":[\"a'b: c\",\"a'b: c\"],\"key\":\"a'b: c\"}",
+   "yaml": "a9:\n- 'a''b: c'\n- 'a''b: c'\na10: 'a''b: c'\nkey: 'a''b: c'\n"
+  },
+  {
+   "json": "\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \"",
+   "yaml": "'some words that go on some words that go on some words that go on some words that\n  go on some words that go on some words that go on some words that go on some words\n  that go on some words that go on '\n"
+  },
+  {
+   "json": "{\"a10\":\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \",\"a9\":[\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \",\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \"],\"key\":\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \"}",
+   "yaml": "a9:\n- 'some words that go on some words that go on some words that go on some words that\n  go on some words that go on some words that go on some words that go on some words\n  that go on some words that go on '\n- 'some words that go on some words that go on some words that go on some words that\n  go on some words that go on some words that go on some words that go on some words\n  that go on some words that go on '\na10: 'some words that go on some words that go on some words that go on some words\n  that go on some words that go on some words that go on some words that go on some\n  words that go on some words that go on '\nkey: 'some words that go on some words that go on some words that go on some words\n  that go on some words that go on some words that go on some words that go on some\n  words that go on some words that go on '\n"
+  },
+  {
+   "json": "\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \\nsome words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \"",
+   "yaml": "\"some words that go on some words that go on some words that go on some words that\n  go on some words that go on some words that go on some words that go on some words\n  that go on some words that go on \\nsome words that go on some words that go on some\n  words that go on some words that go on some words that go on some words that go\n  on some words that go on some words that go on some words that go on \"\n"
+  },
+  {
+   "json": "{\"a10\":\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \\nsome words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \",\"a9\":[\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \\nsome words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \",\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \\nsome words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \"],\"key\":\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \\nsome words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \"}",
+   "yaml": "a9:\n- \"some words that go on some words that go on some words that go on some words that\n  go on some words that go on some words that go on some words that go on some words\n  that go on some words that go on \\nsome words that go on some words that go on some\n  words that go on some words that go on some words that go on some words that go\n  on some words that go on some words that go on some words that go on \"\n- \"some words that go on some words that go on some words that go on some words that\n  go on some words that go on some words that go on some words that go on some words\n  that go on some words that go on \\nsome words that go on some words that go on some\n  words that go on some words that go on some words that go on some words that go\n  on some words that go on some words that go on some words that go on \"\na10: \"some words that go on some words that go on some words that go on some words\n  that go on some words that go on some words that go on some words that go on some\n  words that go on some words that go on \\nsome words that go on some words that go\n  on some words that go on some words that go on some words that go on some words\n  that go on some words that go on some words that go on some words that go on \"\nkey: \"some words that go on some words that go on some words that go on some words\n  that go on some words that go on some words that go on some words that go on some\n  words that go on some words that go on \\nsome words that go on some words that go\n  on some words that go on some words that go on some words that go on some words\n  that go on some words that go on some words that go on some words that go on \"\n"
+  },
+  {
+   "json": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"",
+   "yaml": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+  },
+  {
+   "json": "{\"a10\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"a9\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"],\"key\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+   "yaml": "a9:\n- xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\na10: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nkey: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+  },
+  {
+   "json": "\"AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\"",
+   "yaml": "AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\n"
+  },
+  {
+   "json": "{\"a10\":\"AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\",\"a9\":[\"AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\",\"AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\"],\"key\":\"AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\"}",
+   "yaml": "a9:\n- AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\n- AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\na10: AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\nkey: AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1AbC1==\n"
+  },
+  {
+   "json": "\"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\"",
+   "yaml": "nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n"
+  },
+  {
+   "json": "{\"a10\":\"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\",\"a9\":[\"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\",\"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\"],\"key\":\"nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\"}",
+   "yaml": "a9:\n- nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n- nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\na10: nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\nkey: nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n"
+  },
+  {
+   "json": "0",
+   "yaml": "0\n"
+  },
+  {
+   "json": "{\"a10\":0,\"a9\":[0,0],\"key\":0}",
+   "yaml": "a9:\n- 0\n- 0\na10: 0\nkey: 0\n"
+  },
+  {
+   "json": "1.5",
+   "yaml": "1.5\n"
+  },
+  {
+   "json": "{\"a10\":1.5,\"a9\":[1.5,1.5],\"key\":1.5}",
+   "yaml": "a9:\n- 1.5\n- 1.5\na10: 1.5\nkey: 1.5\n"
+  },
+  {
+   "json": "12345678901",
+   "yaml": "12345678901\n"
+  },
+  {
+   "json": "{\"a10\":12345678901,\"a9\":[12345678901,12345678901],\"key\":12345678901}",
+   "yaml": "a9:\n- 12345678901\n- 12345678901\na10: 12345678901\nkey: 12345678901\n"
+  },
+  {
+   "json": "true",
+   "yaml": "true\n"
+  },
+  {
+   "json": "{\"a10\":true,\"a9\":[true,true],\"key\":true}",
+   "yaml": "a9:\n- true\n- true\na10: true\nkey: true\n"
+  },
+  {
+   "json": "null",
+   "yaml": "null\n"
+  },
+  {
+   "json": "{\"a10\":null,\"a9\":[null,null],\"key\":null}",
+   "yaml": "a9:\n- null\n- null\na10: null\nkey: null\n"
+  },
+  {
+   "json": "{}",
+   "yaml": "{}\n"
+  },
+  {
+   "json": "[]",
+   "yaml": "[]\n"
+  },
+  {
+   "json": "{\"a\":{},\"b\":[]}",
+   "yaml": "a: {}\nb: []\n"
+  },
+  {
+   "json": "[[1,2],[],[[3]]]",
+   "yaml": "- - 1\n  - 2\n- []\n- - - 3\n"
+  },
+  {
+   "json": "[{\"a\":1,\"b\":2},{\"c\":[{\"d\":null}]}]",
+   "yaml": "- a: 1\n  b: 2\n- c:\n  - d: null\n"
+  },
+  {
+   "json": "{\"true\":1,\"1\":2,\"\":3,\"a b\":4,\"a: b\":5,\"A\":6,\"a\":7,\"_\":8,\"a2\":9,\"a10\":10,\"a1b\":11}",
+   "yaml": "\"\": 3\n_: 8\n\"1\": 2\nA: 6\na: 7\na b: 4\n'a: b': 5\na1b: 11\na2: 9\na10: 10\n\"true\": 1\n"
+  },
+  {
+   "json": "{\"a\":{\"b\":{\"c\":\"some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on some words that go on \"}}}",
+   "yaml": "a:\n  b:\n    c: 'some words that go on some words that go on some words that go on some words\n      that go on some words that go on some words that go on some words that go on\n      some words that go on some words that go on '\n"
+  }
+ ]
+}
