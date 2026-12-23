@@ -80,7 +80,7 @@ jobs:
               - ".github/workflows/rust.yml"
             node:
               - "node/**"
-              - "bft/proto/**"
+              - "bft/**"
               - "evm/precompile/test/**"
               - "lib/cosmos-sdk/store/flat/**"
               - "lib/cosmwasm-vm/**"
@@ -110,6 +110,7 @@ jobs:
               - ".github/workflows/rust.yml"
             node-draft:
               - "node/**"
+              - "bft/**"
               - "lib/cosmwasm-vm/**"
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
@@ -367,9 +368,16 @@ jobs:
           shared-key: nibiru-node
           cache-bin: "false"
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Several tests start Go nodes with `go run` and fail without it.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      # A pull request may add a dependency without node/Cargo.lock, which is
+      # updated on merge. All other runs check that the lockfile is complete.
       - name: Test the workspace
         working-directory: node
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test ${{ github.event_name != 'pull_request' && '--locked' || '' }} --workspace --no-fail-fast
 
   optimizer-smoke:
     needs: changes-rust
