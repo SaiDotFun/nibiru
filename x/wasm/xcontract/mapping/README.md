@@ -37,9 +37,11 @@ Actions:
 
 - Copied unchanged: `0x11`, `0x12`, `0x21` to `0x23`, `0x31` to `0x37`,
   `0x41` to `0x43` and `0x51`.
-- `0x38` and `0x39` (unbonding id index and type): check. x-staking has no
-  reader for them.
-- `0x50` historical info: keep. The EVM's BLOCKHASH reads it (D10).
+- `0x38` unbonding id index: check. x-staking has no reader for it.
+- `0x39` unbonding id type: drop. Go deletes only the index when an
+  unbonding completes, so type records outlive it.
+- `0x50 height` historical info, height as decimal text: keep. The EVM's
+  BLOCKHASH reads it (D10).
 - `0x61` last validator updates: drop. They have already gone to consensus.
 - Records with an unbonding hold are rejected.
 
