@@ -99,15 +99,14 @@ def address(net, *args):
                "--home", net.home)
 
 
-def halt_all(nets, H):
-    """Stop every node right after it commits H.
+def halt_all(nets, H, *halt):
+    """Start every node with the flags in halt, which stop it right after it commits H.
 
     A node can miss the last votes for H when the others exit first. It then
     gets H from one peer: two of four nodes cannot commit H+1.
     """
-    halt = f"--halt-height={H}"
     for net in nets:
-        net.start_node(halt)
+        net.start_node(*halt)
     end = time.time() + 90
     while time.time() < end and sum(n.node.poll() is None for n in nets) > 1:
         time.sleep(0.2)
@@ -116,17 +115,40 @@ def halt_all(nets, H):
     done = [n for n in nets if n not in late]
     if not check(done, f"a node halts at height {H}"):
         raise Failed("no node halted")
+    equal([n.node.poll() for n in done], [0] * len(done), f"exit codes after height {H}")
     for net in late:
         net.stop()
     for net in late:
         print(f"{net.signer} missed height {H}, catching up from {done[0].signer}")
         done[0].start_node()
-        net.start_node(halt)
+        net.start_node(*halt)
         try:
             net.node.wait(60)
         except subprocess.TimeoutExpired:
             check(False, f"{net.signer} reaches height {H}")
         done[0].stop()
+
+
+def switch_live(nets, H):
+    """Copy the state while the nodes run, stop them at H and switch at the next start,
+    with the same flags. Returns the IAVL hash of H."""
+    for net in nets:
+        net.flat = ["--flat-shadow", f"--flat-switch-height={H + 1}"]
+    halt_all(nets, H, *nets[0].flat)
+    for net in nets:
+        net.start_flat()
+    wait_all(nets, H + 3)
+    for net in nets:
+        log = net.output()
+        check("switching to the flat store" in log and "has switched to the flat store" in log,
+              f"{net.signer} switches at its start")
+        check("importing the stopped application again" not in log,
+              f"{net.signer} uses the copy it made while it ran")
+    # BFT recorded this when the block ran, which was on IAVL.
+    iavl_hash = same([returned(net, H) for net in nets], "IAVL hash of H")
+    for net in nets:
+        equal(net.app_info(), (H, iavl_hash), f"{net.signer}: the flat store starts at H")
+    return iavl_hash
 
 
 def imported(flat_import, net):
@@ -323,7 +345,7 @@ def upgrade(nets, next_nibid):
     print(f"U = {U}")
 
 
-def milestone(nets, flat_import, next_nibid):
+def milestone(nets, flat_import, next_nibid, live):
     with open(f"{REPO}/x/cli/localnet.sh") as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
     key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
@@ -399,18 +421,21 @@ def milestone(nets, flat_import, next_nibid):
     for net in nets:
         net.stop()
 
-    print("== Halt and Import")
+    print("== Live Switch" if live else "== Halt and Import")
     # Far enough ahead for four restarts that may be a block apart.
-    H = int(re.search(r'"height": *"(\d+)"', read(f"{first.home}/data/priv_validator_state.json"))[1]) + 5
-    halt_all(nets, H)
-    with concurrent.futures.ThreadPoolExecutor(COUNT) as pool:
-        results = list(pool.map(lambda net: imported(flat_import, net), nets))
-    height, iavl_hash, flat_hash = same(results, "height, IAVL hash and flat hash of the import")
-    check(height == H, f"every node stopped at H = {H}")
+    H = int(re.search(r'"height": *"(\d+)"', read(f"{first.home}/data/priv_validator_state.json"))[1]) + (20 if live else 5)
+    if live:
+        iavl_hash, flat_hash = switch_live(nets, H), None
+    else:
+        halt_all(nets, H, f"--halt-height={H}")
+        with concurrent.futures.ThreadPoolExecutor(COUNT) as pool:
+            results = list(pool.map(lambda net: imported(flat_import, net), nets))
+        height, iavl_hash, flat_hash = same(results, "height, IAVL hash and flat hash of the import")
+        check(height == H, f"every node stopped at H = {H}")
+        for net in nets:
+            net.start_flat()
 
     print("== Flat")
-    for net in nets:
-        net.start_flat()
     wait_all(nets, H + 3)
     for net in nets:
         attempt(net.recovered, f"first flat start of {net.signer}")
@@ -491,13 +516,16 @@ def main():
     ap.add_argument("--nibid", required=True)
     ap.add_argument("--next-nibid", required=True, help="binary with the upgrade handler")
     ap.add_argument("--flat-import", required=True)
+    ap.add_argument("--live-switch", action="store_true",
+                    help="use --flat-shadow and --flat-switch-height, not halt and import")
     ap.add_argument("--home", required=True, help="new directory for the four nodes")
     a = ap.parse_args()
     if os.path.exists(a.home):
         sys.exit(f"{a.home} exists")
     nets = create(os.path.abspath(a.nibid), os.path.abspath(a.home))
     try:
-        attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid))
+        attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid),
+                a.live_switch)
     finally:
         for net in nets:
             if net.node is not None and net.node.poll() is None:

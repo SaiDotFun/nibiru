@@ -131,6 +131,7 @@ class Localnet:
     def __init__(self, nibid, home, host=HOST, signer="validator"):
         self.nibid, self.home, self.host, self.signer = nibid, home, host, signer
         self.node, self.flags = None, []
+        self.flat = ["--flat-store"]  # What a start on the flat store needs.
         self.client = ["--home", home, "--node", f"tcp://{host}:26657"]
         self.log = home.rstrip("/") + ".log"
 
@@ -146,10 +147,10 @@ class Localnet:
     def start_node(self, *args, env=None):
         # The consensus log has the heights that BFT found at startup.
         self.start(self.nibid, "start", "--home", self.home, "--pruning", "nothing",
-                   "--log_level", "consensus:info,*:error", *self.flags, *args, env=env)
+                   "--log_level", "consensus:info,flatswitch:info,server:info,*:error", *self.flags, *args, env=env)
 
     def start_flat(self, env=None):
-        self.start_node("--flat-store", env=env)
+        self.start_node(*self.flat, env=env)
 
     def output(self):
         """The log since the last start, without colors."""
