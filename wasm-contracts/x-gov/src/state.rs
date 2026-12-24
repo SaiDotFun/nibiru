@@ -1,6 +1,6 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::Addr;
-use cw_storage_plus::{Item, Map};
+use nibiru_std::cw::Addr;
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw_state::{Item, Map};
 
 use crate::msg::{ProposalResponse, ProposalStatus, UpgradeMsg};
 

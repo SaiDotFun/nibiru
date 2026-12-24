@@ -1,8 +1,8 @@
-use cosmwasm_std::{
+use nibiru_std::cw::{
     to_json_binary, Binary, CosmosMsg, Deps, DepsMut, Env, MessageInfo, Reply,
     Response, StdResult, Storage, SubMsg,
 };
-use cw_storage_plus::Item;
+use nibiru_std::cw_state::Item;
 
 use crate::{
     error::ContractError,
@@ -25,7 +25,7 @@ const MAX_BATCH_BYTES: usize = 80 * 1024;
 const DISPATCH_REPLY_ID: u64 = 1;
 const DISPATCH_GAS_LIMIT: u64 = 2_000_000;
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut,
     _env: Env,
@@ -43,7 +43,7 @@ pub fn instantiate(
     Ok(Response::new())
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
     deps: DepsMut,
     env: Env,
@@ -122,7 +122,7 @@ fn propose(
     Ok(Response::new().add_attribute("proposal_id", proposal_id.to_string()))
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn sudo(
     deps: DepsMut,
     env: Env,
@@ -154,7 +154,7 @@ pub fn sudo(
     ))
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn reply(
     deps: DepsMut,
     _env: Env,
@@ -179,7 +179,7 @@ pub fn reply(
     Ok(Response::new())
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
     let QueryMsg::Proposal { proposal_id } = msg;
     let key = finalized_proposal_key(proposal_id);

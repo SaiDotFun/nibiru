@@ -1,4 +1,4 @@
-use cosmwasm_std::{
+use nibiru_std::cw::{
     from_json,
     testing::{
         mock_dependencies, mock_env, mock_info, MockApi, MockQuerier,
@@ -25,7 +25,7 @@ const PENDING_KEY: &[u8] = b"pending_dispatch_v1";
 const FINALIZED_KEY: &[u8] = b"finalized_proposal_v1/1";
 
 type TestDeps = OwnedDeps<MockStorage, MockApi, MockQuerier>;
-type TestResponse = Result<cosmwasm_std::Response<GovMsg>, ContractError>;
+type TestResponse = Result<nibiru_std::cw::Response<GovMsg>, ContractError>;
 
 fn at(seconds: u64) -> Env {
     let mut env = mock_env();

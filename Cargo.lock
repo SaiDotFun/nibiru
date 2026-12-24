@@ -4329,9 +4329,7 @@ dependencies = [
 name = "x-gov"
 version = "0.1.0"
 dependencies = [
- "cosmwasm-schema",
- "cosmwasm-std",
- "cw-storage-plus",
+ "nibiru-std",
  "schemars",
  "serde",
  "thiserror 1.0.69",
