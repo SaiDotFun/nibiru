@@ -1,8 +1,8 @@
 # Why Retire IBC in a Separate Upgrade?
 
 **Proposed decision.** Give Inter-Blockchain Communication (IBC) its own
-cutoff decision and upgrade. Removing the unused `feeibc` store retires
-fee middleware. Transfers and other IBC applications use separate stores.
+cutoff decision and upgrade. The unused `feeibc` store belonged to
+fee middleware that the app has already removed. Transfers and other IBC applications use separate stores.
 This proposal sets no cutoff height and authorizes no release of funds.
 
 ## Follow 100 NIBI Across a Channel
