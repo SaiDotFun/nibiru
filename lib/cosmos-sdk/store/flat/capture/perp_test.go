@@ -67,7 +67,7 @@ func newPerpPair(t testing.TB) *perpPair {
 	if dir == "" {
 		t.Skip("set SAI_WASM_DIR to the directory with oracle.wasm and perp.wasm from SaiDotFun/sai-perps wasm-contracts/v1.64.0")
 	}
-	vm, err := wasmvm.LibwasmvmBuildInfo()
+	vm, err := wasmvm.LibwasmvmVersion()
 	require.NoError(t, err)
 	t.Logf("WasmVM %+v", vm)
 	acc := evmtest.NewEthPrivAcc()
