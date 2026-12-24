@@ -8,11 +8,9 @@ import (
 	"errors"
 	"io"
 	"testing"
-	"time"
 
 	db "github.com/cometbft/cometbft-db"
 	protoio "github.com/cosmos/gogoproto/io"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -208,7 +206,7 @@ func (m *mockErrorSnapshotter) SetSnapshotInterval(snapshotInterval uint64) {
 }
 
 // setupBusyManager creates a manager with an empty store that is busy creating a snapshot at height 1.
-// The snapshot will complete when the returned closer is called.
+// Cleanup waits for the snapshot to finish before removing its directory.
 func setupBusyManager(t *testing.T) *snapshots.Manager {
 	store, err := snapshots.NewStore(db.NewMemDB(), testutil.GetTempDir(t))
 	require.NoError(t, err)
@@ -217,19 +215,20 @@ func setupBusyManager(t *testing.T) *snapshots.Manager {
 	mgr := snapshots.NewManager(store, opts, hung, nil, log.NewNopLogger())
 	require.Equal(t, opts.Interval, hung.snapshotInterval)
 
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		defer close(done)
 		_, err := mgr.Create(1)
-		assert.NoError(t, err)
-		_, didPruneHeight := hung.prunedHeights[1]
-		assert.True(t, didPruneHeight)
+		done <- err
 	}()
-	time.Sleep(10 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("snapshot returned before reaching the barrier: %v", err)
+	case <-hung.started:
+	}
 	t.Cleanup(func() {
-		// Create writes to the temporary directory, which is removed next.
 		hung.Close()
-		<-done
+		require.NoError(t, <-done)
+		require.Contains(t, hung.prunedHeights, int64(1))
 	})
 
 	return mgr
@@ -237,6 +236,7 @@ func setupBusyManager(t *testing.T) *snapshots.Manager {
 
 // hungSnapshotter can be used to test operations in progress. Call close to end the snapshot.
 type hungSnapshotter struct {
+	started          chan struct{}
 	ch               chan struct{}
 	prunedHeights    map[int64]struct{}
 	snapshotInterval uint64
@@ -244,6 +244,7 @@ type hungSnapshotter struct {
 
 func newHungSnapshotter() *hungSnapshotter {
 	return &hungSnapshotter{
+		started:       make(chan struct{}),
 		ch:            make(chan struct{}),
 		prunedHeights: make(map[int64]struct{}),
 	}
@@ -254,6 +255,7 @@ func (m *hungSnapshotter) Close() {
 }
 
 func (m *hungSnapshotter) Snapshot(height uint64, protoWriter protoio.Writer) error {
+	close(m.started)
 	<-m.ch
 	return nil
 }
