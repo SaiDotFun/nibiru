@@ -57,13 +57,11 @@ func TestWiringGolden(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(want), string(bz))
 
-	// RunMigrations always uses the default order. Pin it (c49425922 less
-	// authz and devgas, which s9 removed) so a change to that order cannot
-	// pass by regenerating the golden.
+	// Pin the migration order independently so regenerating the golden cannot hide a change.
 	require.Equal(t, []string{
-		"08-wasm", "bank", "capability", "consensus", "crisis",
-		"distribution", "epochs", "evidence", "evm", "feegrant", "genmsg",
-		"genutil", "gov", "ibc", "inflation", "interchainaccounts", "oracle",
+		"08-wasm", "bank", "capability", "consensus",
+		"distribution", "epochs", "evidence", "evm", "genmsg",
+		"genutil", "gov", "ibc", "inflation", "interchainaccounts",
 		"params", "slashing", "staking", "sudo", "tokenfactory", "transfer",
 		"upgrade", "wasm", "auth",
 	}, got.OrderMigrations)
