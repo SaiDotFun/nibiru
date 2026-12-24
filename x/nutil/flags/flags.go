@@ -29,7 +29,6 @@ func TxFlagSet() *pflag.FlagSet {
 	fs.String(sdkflags.FlagSignMode, "", "Choose sign mode (direct|amino-json|direct-aux), this is an advanced feature")
 	fs.Uint64(sdkflags.FlagTimeoutHeight, 0, "Set a block timeout height to prevent the tx from being committed past a certain height")
 	fs.String(sdkflags.FlagFeePayer, "", "Fee payer pays fees for the transaction instead of deducting from the signer")
-	fs.String(sdkflags.FlagFeeGranter, "", "Fee granter grants fees for the transaction")
 	fs.String(sdkflags.FlagTip, "", "Tip is the amount that is going to be transferred to the fee payer on the target chain. This flag is only valid when used with --aux, and is ignored if the target chain didn't enable the TipDecorator")
 	fs.Bool(sdkflags.FlagAux, false, "Generate aux signer data instead of sending a tx")
 	fs.String(sdkflags.FlagChainID, "", "The network chain ID")

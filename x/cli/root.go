@@ -76,6 +76,9 @@ func NewRootCmdNamed(name string) (*cobra.Command, app.EncodingConfig) {
 			if show, _ := cmd.Flags().GetBool(nutilflags.FlagHelpVerbose); show {
 				return pflag.ErrHelp
 			}
+			if granter, _ := cmd.Flags().GetString(flags.FlagFeeGranter); granter != "" {
+				return errors.New("fee sponsorship has ended, omit --fee-granter")
+			}
 			cmd.SetOut(cmd.OutOrStdout())
 			cmd.SetErr(cmd.ErrOrStderr())
 
@@ -110,11 +113,22 @@ func NewRootCmdNamed(name string) (*cobra.Command, app.EncodingConfig) {
 	}
 
 	initRootCmd(rootCmd, encodingConfig)
+	hideFeeGranter(rootCmd)
 	nutilflags.AddHelpVerboseToRoot(rootCmd)
 	setRootUsage(rootCmd)
 	followInvokedName(rootCmd, name)
 
 	return rootCmd, encodingConfig
+}
+
+// Shared SDK commands still define this flag for other applications.
+func hideFeeGranter(cmd *cobra.Command) {
+	if flag := cmd.Flags().Lookup(flags.FlagFeeGranter); flag != nil {
+		flag.Hidden = true
+	}
+	for _, child := range cmd.Commands() {
+		hideFeeGranter(child)
+	}
 }
 
 /*

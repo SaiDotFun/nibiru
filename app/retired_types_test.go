@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -71,5 +73,26 @@ func TestRejectFeeGranterInTransactionEnvelope(t *testing.T) {
 		require.NoError(t, err)
 		result := chain.CheckTx(abci.RequestCheckTx{Tx: bz})
 		require.Contains(t, result.Log, "fee grants are not enabled")
+	}
+}
+
+func TestEthereumRejectsFeeGranter(t *testing.T) {
+	deps := evmtest.NewTestDeps()
+	cfg := deps.App.GetTxConfig()
+	for _, granter := range []string{deps.Sender.NibiruAddr.String(), evmtest.NewEthPrivAcc().NibiruAddr.String(), "malformed"} {
+		b := cfg.NewTxBuilder()
+		msg := evmtest.HappyTransferTx(&deps, 0)
+		require.NoError(t, msg.Sign(deps.GethSigner(), deps.Sender.KeyringSigner))
+		tx, err := msg.BuildTx(b, "unibi")
+		require.NoError(t, err)
+		tx.(interface{ GetProtoTx() *txtypes.Tx }).GetProtoTx().AuthInfo.Fee.Granter = granter
+		bz, err := cfg.TxEncoder()(tx)
+		require.NoError(t, err)
+		decoded, err := cfg.TxDecoder()(bz)
+		require.NoError(t, err)
+		require.True(t, evm.IsEthTx(decoded))
+		res := deps.App.CheckTx(abci.RequestCheckTx{Tx: bz})
+		require.NotZero(t, res.Code)
+		require.Contains(t, res.Log, "fee grants are not enabled")
 	}
 }
