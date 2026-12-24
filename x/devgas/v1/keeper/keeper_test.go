@@ -11,8 +11,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-	"github.com/NibiruChain/nibiru/v2/app"
 	devgaskeeper "github.com/NibiruChain/nibiru/v2/x/devgas/v1/keeper"
+	"github.com/NibiruChain/nibiru/v2/x/devgas/v1/legacytest"
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
@@ -30,7 +30,7 @@ type KeeperTestSuite struct {
 	suite.Suite
 
 	ctx             sdk.Context
-	app             *app.NibiruApp
+	app             *legacytest.App
 	queryClient     devgastypes.QueryClient
 	devgasMsgServer devgastypes.MsgServer
 	wasmMsgServer   wasmtypes.MsgServer
@@ -39,8 +39,7 @@ type KeeperTestSuite struct {
 func (s *KeeperTestSuite) SetupTest() {
 	// The suite stores and instantiates code ID 1 from an empty Wasm genesis.
 	nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
-	s.app = nibiruApp
-	s.ctx = ctx
+	s.app, s.ctx = legacytest.Attach(nibiruApp, ctx)
 
 	queryHelper := baseapp.NewQueryServerTestHelper(
 		s.ctx, s.app.InterfaceRegistry(),

@@ -25,6 +25,7 @@ import (
 const gasCostPerIteration = uint64(20)
 
 type Keeper struct {
+	authz.DisabledServer
 	storeKey   storetypes.StoreKey
 	cdc        codec.BinaryCodec
 	router     *baseapp.MsgServiceRouter

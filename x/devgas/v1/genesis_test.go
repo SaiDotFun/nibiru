@@ -9,8 +9,8 @@ import (
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-	"github.com/NibiruChain/nibiru/v2/app"
 	devgas "github.com/NibiruChain/nibiru/v2/x/devgas/v1"
+	"github.com/NibiruChain/nibiru/v2/x/devgas/v1/legacytest"
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
@@ -19,7 +19,7 @@ import (
 type GenesisTestSuite struct {
 	suite.Suite
 
-	app *app.NibiruApp
+	app *legacytest.App
 	ctx sdk.Context
 
 	genesis devgastypes.GenesisState
@@ -32,8 +32,7 @@ func TestGenesisTestSuite(t *testing.T) {
 func (s *GenesisTestSuite) SetupTest() {
 	app, ctx := testapp.NewNibiruTestAppAndContext()
 
-	s.app = app
-	s.ctx = ctx
+	s.app, s.ctx = legacytest.Attach(app, ctx)
 
 	s.genesis = *devgastypes.DefaultGenesisState()
 }
