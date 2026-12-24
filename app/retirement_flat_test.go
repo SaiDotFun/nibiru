@@ -108,9 +108,21 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 
 	flat, closeFlat := openRetiredFlat(t, home, false, true)
 	require.Equal(t, last, flat.LastCommitID())
+	// A historical query may read the old upgrade contract without
+	// bringing the retired modules back into the active application.
+	before, err := flat.CreateQueryContext(1, false)
+	require.NoError(t, err)
+	require.Equal(t, legacy.Timestamp, before.BlockTime())
+	oldVersions := flat.UpgradeKeeper.GetModuleVersionMap(before)
 	oldCtx, err := flat.CreateQueryContext(2, false)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, flat.UpgradeKeeper.GetDoneHeight(oldCtx, upgrades.Upgrade2_27_0.UpgradeName))
+	retiredVersions := flat.UpgradeKeeper.GetModuleVersionMap(oldCtx)
+	for _, name := range upgrades.Upgrade2_27_0.StoreUpgrades.Deleted {
+		require.Contains(t, oldVersions, name)
+		require.NotContains(t, retiredVersions, name)
+		require.Nil(t, flat.UnsafeFindStoreKey(name), name)
+	}
 	advance(flat)
 	require.Equal(t, step(control), step(flat))
 	require.NotEqual(t, control.LastCommitID().Hash, flat.LastCommitID().Hash)
