@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"time"
 
@@ -57,6 +56,19 @@ func LoadStore(db dbm.DB, logger log.Logger, key types.StoreKey, id types.Commit
 // provided DB. An error is returned if the version fails to load, or if called with a positive
 // version on an empty tree.
 func LoadStoreWithInitialVersion(db dbm.DB, logger log.Logger, key types.StoreKey, id types.CommitID, lazyLoading bool, initialVersion uint64, cacheSize int, disableFastNode bool) (types.CommitKVStore, error) {
+	return LoadStoreWithPrefix(db, nil, logger, key, id, lazyLoading, initialVersion, cacheSize, disableFastNode)
+}
+
+// LoadStoreWithPrefix selects the iterator before PrefixDB hides the backend.
+func LoadStoreWithPrefix(db dbm.DB, prefix []byte, logger log.Logger, key types.StoreKey, id types.CommitID, lazyLoading bool, initialVersion uint64, cacheSize int, disableFastNode bool) (types.CommitKVStore, error) {
+	fastIterators := true
+	switch db.(type) {
+	case *dbm.MemDB, *dbm.PrefixDB: // A pre-wrapped store could also be MemDB.
+		fastIterators = false
+	}
+	if prefix != nil {
+		db = dbm.NewPrefixDB(db, prefix)
+	}
 	tree, err := iavl.NewMutableTreeWithOpts(db, cacheSize, &iavl.Options{InitialVersion: initialVersion}, disableFastNode)
 	if err != nil {
 		return nil, err
@@ -93,19 +105,9 @@ func LoadStoreWithInitialVersion(db dbm.DB, logger log.Logger, key types.StoreKe
 
 	return &Store{
 		tree:          tree,
-		fastIterators: !isMemDB(db),
+		fastIterators: fastIterators,
 		logger:        logger,
 	}, nil
-}
-
-// PrefixDB exposes the backend only through Stats. Check once at load time.
-func isMemDB(db dbm.DB) bool {
-	for key, value := range db.Stats() {
-		if strings.HasSuffix(key, "database.type") && value == "memDB" {
-			return true
-		}
-	}
-	return false
 }
 
 // UnsafeNewStore returns a reference to a new IAVL Store with a given mutable

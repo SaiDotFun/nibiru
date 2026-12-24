@@ -13,7 +13,7 @@ import (
 )
 
 func TestImmutableScanAcrossCommit(t *testing.T) {
-	for _, backend := range []dbm.BackendType{dbm.MemDBBackend, dbm.PebbleDBBackend} {
+	for _, backend := range []dbm.BackendType{dbm.MemDBBackend, dbm.GoLevelDBBackend, dbm.PebbleDBBackend} {
 		t.Run(string(backend), func(t *testing.T) {
 			db, err := dbm.NewDB("scan", backend, t.TempDir())
 			if err != nil && backend == dbm.PebbleDBBackend && strings.HasPrefix(err.Error(), "unknown db_backend") {
@@ -21,7 +21,7 @@ func TestImmutableScanAcrossCommit(t *testing.T) {
 			}
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			raw, err := LoadStore(dbm.NewPrefixDB(db, []byte("s/k:wasm/")), nil, types.NewKVStoreKey("wasm"), types.CommitID{}, false, 0, false)
+			raw, err := LoadStoreWithPrefix(db, []byte("s/k:wasm/"), nil, types.NewKVStoreKey("wasm"), types.CommitID{}, false, 0, 0, false)
 			require.NoError(t, err)
 			store := raw.(*Store)
 			// Exceed MemDB's 64-entry iterator buffer.
@@ -47,7 +47,7 @@ func TestImmutableScanAcrossCommit(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("paused immutable iterator blocked commit")
 			}
-			if backend == dbm.PebbleDBBackend {
+			if backend != dbm.MemDBBackend {
 				require.IsType(t, (*iavl.FastIterator)(nil), it)
 			}
 			require.Nil(t, store.Get([]byte{99}))
