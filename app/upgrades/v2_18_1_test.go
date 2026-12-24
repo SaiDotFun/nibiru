@@ -43,7 +43,7 @@ func TestV218IncidentRecoveryProductionConfig(t *testing.T) {
 
 func TestV218IncidentRecovery(t *testing.T) {
 	t.Run("recovers Bank coins and all configured ERC20 balances", func(t *testing.T) {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 
 		eoaSource := gethcommon.HexToAddress("0x1000000000000000000000000000000000000001")
@@ -116,7 +116,7 @@ func TestV218IncidentRecovery(t *testing.T) {
 	})
 
 	t.Run("continues after an unexpected token transfer failure", func(t *testing.T) {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 
 		source := deps.Sender.EthAddr
@@ -159,7 +159,7 @@ func TestV218IncidentRecovery(t *testing.T) {
 	})
 
 	t.Run("runs migrations but skips recovery outside mainnet", func(t *testing.T) {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.SetCtx(deps.Ctx().WithChainID("nibiru-testnet-2"))
 
 		source := gethcommon.HexToAddress("0x8000000000000000000000000000000000000008")
@@ -187,7 +187,7 @@ func TestV218IncidentRecovery(t *testing.T) {
 	})
 
 	t.Run("reports an invalid configuration and still runs migrations", func(t *testing.T) {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		upgrade := upgrades.Upgrade{
 			UpgradeName: "v2.18.1-invalid-config-test",
 			Handler: upgrades.Handler_v2_18{
