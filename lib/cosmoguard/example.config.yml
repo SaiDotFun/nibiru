@@ -1,0 +1,264 @@
+# Example cosmoguard v4 configuration. See CONFIG.md for the full reference.
+# This file shows the most common v4 features end-to-end. Every block is
+# annotated with the v3 → v4 equivalent where relevant.
+
+host: 0.0.0.0
+lcdPort: 11317
+rpcPort: 16657
+grpcPort: 19090
+
+# enableEvm: true   # uncomment to also proxy EVM RPC + WS
+# evmRpcPort: 18545
+# evmRpcWsPort: 18546
+
+# ---------------------------------------------------------------------------
+# Upstream nodes (v4 list; v3 singular `node:` continues to work)
+# ---------------------------------------------------------------------------
+nodes:
+  - name: validator-1
+    host: 127.0.0.1
+    lcdPort: 1317
+    rpcPort: 26657
+    grpcPort: 9090
+    healthcheck:
+      enable: true
+      path: /status        # Tendermint RPC liveness endpoint
+      service: rpc         # which upstream port to probe
+      interval: 5s
+      timeout: 2s
+      unhealthyAfter: 3
+      healthyAfter: 2
+    # circuitBreaker complements healthcheck: probes monitor liveness,
+    # the breaker observes actual request outcomes (502/503/504 +
+    # transport errors). After N consecutive failures the upstream is taken out
+    # of the picker for cooldownPeriod, then half-open allows a probe.
+    circuitBreaker:
+      enable: true
+      consecutiveFailures: 5
+      cooldownPeriod: 30s
+
+  # Uncomment to front a second upstream — round-robin'd among healthy nodes.
+  # weight: gives that node a proportional share of traffic.
+  # - name: validator-2
+  #   host: 10.0.0.2
+  #   lcdPort: 1317
+  #   rpcPort: 26657
+  #   grpcPort: 9090
+  #   weight: 2   # gets 2x the rotation slots of weight:1 nodes
+  #   healthcheck: { enable: true, path: /status, service: rpc, interval: 5s }
+  #   circuitBreaker: { enable: true, consecutiveFailures: 5, cooldownPeriod: 30s }
+
+# ---------------------------------------------------------------------------
+# Server hardening
+# ---------------------------------------------------------------------------
+server:
+  readHeaderTimeout: 10s
+  readTimeout: 30s
+  writeTimeout: 30s
+  idleTimeout: 60s
+  maxRequestBody: 1048576       # 1 MiB
+  wsReadLimit: 65536            # 64 KiB per WebSocket frame
+  # Limits are per CosmoGuard process. Explicit 0 disables one limit.
+  websocketLimits:
+    maxSubscriptionsPerClient: 32
+    maxSubscriptionsPerIdentity: 128
+    maxSubscriptionsPerUpstreamConnection: 10
+    maxConnectionsPerIP: 16
+  # wsAllowedOrigins is empty by default — cross-origin WS upgrades denied.
+  # Set to ["*"] to restore v3 behavior, or list specific origins:
+  # wsAllowedOrigins:
+  #   - https://app.example.com
+  #   - https://*.preview.example.com
+
+# ---------------------------------------------------------------------------
+# Cache (embedded olric + in-process L1; include a cluster: block to share
+# state across replicas — see CONFIG.md).
+# ---------------------------------------------------------------------------
+cache:
+  ttl: 5s
+  # coalesce: true                   # global default: single-flight concurrent misses (on). Rules can override.
+  # staleWhileRevalidate: 30s        # global default stale window (0 = off): serve stale while refreshing. Rules can override.
+  # httpForegroundFetchTimeout: 5m   # safety bound for detached coalesced HTTP misses; raise for longer-running endpoints.
+  # grpcForegroundFetchTimeout: 5m   # safety bound for detached coalesced gRPC misses; raise for longer-running methods.
+  # memory:                          # cache memory budget (bounds OOM risk)
+  #   # Defaults auto-derive from the pod's memory limit; override if needed:
+  #   maxBytes: 0                    # absolute L1 cap (bytes); unset → auto; 0 → unlimited
+  #   distributedMaxBytesPerNode: 0  # absolute olric L2 per-node cap; unset → auto; 0 → unlimited
+  #   reserveFraction: 0.20          # auto-mode runtime reserve fraction, [0, 0.9)
+  # cluster:
+  #   bindAddr: "${POD_IP}"
+  #   # Also derives the peer-API request HMAC key; NetworkPolicy still
+  #   # protects confidentiality because peer-API HTTP is not encrypted.
+  #   encryptionKey: "${CLUSTER_KEY}"
+  #   discovery: { mode: dns, dns: { host: cosmoguard-peers.svc.cluster.local } }
+
+# ---------------------------------------------------------------------------
+# Metrics + ops (/metrics, /healthz, /readyz on metrics.port)
+# ---------------------------------------------------------------------------
+metrics:
+  enable: true
+  port: 9001
+
+# ---------------------------------------------------------------------------
+# CORS — cosmoguard owns the cross-origin surface (upstream's CORS stripped)
+# ---------------------------------------------------------------------------
+# cors:
+#   enable: true
+#   allowedOrigins: [https://app.example.com]
+#   allowedMethods: [GET, POST, OPTIONS]
+#   allowedHeaders: [Authorization, Content-Type]
+#   exposeHeaders: [X-Request-Id]
+#   maxAge: 1h
+#   credentials: false
+
+# ---------------------------------------------------------------------------
+# Authentication — API-key + JWT + external-validator
+# ---------------------------------------------------------------------------
+# auth:
+#   enable: true
+#   methods:
+#     - type: api-key
+#       header: Authorization                # accepts "Bearer <key>" or raw "<key>"
+#     - type: jwt
+#       header: Authorization
+#       algorithm: HS256
+#       secret: "${JWT_SECRET}"
+#       audience: cosmoguard-prod
+#       issuer: https://auth.example.com
+#     # external-validator: validate the credential against an HTTP service
+#     # (e.g. an Allora-style developer portal). Results are TTL-cached.
+#     - type: external-validator
+#       endpoint: https://api.example.com/v1/keys/validate
+#       responseValid: data.valid
+#       responseIdentity: data.userId
+#       responseScopes: data.scopes
+#       cacheTTL: 60s
+#       timeout: 2s
+#       failureMode: fail-closed
+#   identities:
+#     - name: prod-webapp
+#       apiKey: "${PROD_API_KEY}"
+#       scopes: [read, broadcast]
+#       # Per-identity rate limits are expressed at the rule layer
+#       # (rateLimit: { rate: 10/s, scope: per-identity }); see the lcd: / rpc: blocks
+#       # below.
+
+# ---------------------------------------------------------------------------
+# LCD (Cosmos REST gateway)
+# ---------------------------------------------------------------------------
+lcd:
+  default: allow
+  rules:
+    # Deny-list: catch a hypothetical internal-only path even when default:allow.
+    - priority: 100
+      action: deny
+      match:
+        path: /cosmos/_internal/*
+
+    # Height-pinned reads — immutable, cache aggressively.
+    - priority: 200
+      action: allow
+      match:
+        all:
+          - paths: [/cosmos/base/tendermint/v1beta1/blocks/*]
+          - query:
+              height: "[0-9]*"
+      cache:
+        enable: true
+        # disableStaleWhileRevalidate: true  # opt out if a positive global stale window is unsafe for this rule
+        ttl: 1h
+
+    # Common allow-list paths cached at the default global TTL.
+    - priority: 300
+      action: allow
+      match:
+        methods: [GET]
+        paths:
+          - /cosmos/staking/v1beta1/params
+          - /cosmos/staking/v1beta1/validators
+          - /cosmos/distribution/v1beta1/community_pool
+          - /cosmos/mint/v1beta1/inflation
+          - /cosmos/bank/v1beta1/supply/*
+      cache:
+        enable: true
+
+    # Tx broadcast: rate-limit, require auth.broadcast scope (when auth is enabled).
+    - priority: 400
+      action: allow
+      match:
+        path: /cosmos/tx/v1beta1/txs
+        methods: [POST]
+      # auth:
+      #   require: true
+      #   scopes: [broadcast]
+      rateLimit:
+        rate: 10/s
+        scope: per-ip          # or per-identity once auth is wired up
+        # failureMode: fail-open  # deprecated; per-replica limiter decides; removed next major
+        # Clustered backend failure uses local buckets with this rate/scope.
+        # Shared and local decisions together can grant (N + 1) times the rate.
+
+# ---------------------------------------------------------------------------
+# RPC (Tendermint HTTP + WebSocket + JSON-RPC)
+# ---------------------------------------------------------------------------
+rpc:
+  default: allow
+  webSocketEnabled: true
+  webSocketConnections: 40
+
+  rules:
+    - action: allow
+      match:
+        paths: [/status, /abci_info, /net_info]
+        methods: [GET]
+      cache:
+        enable: true
+        ttl: 2s
+
+  jsonrpc:
+    default: allow
+    maxBatchSize: 100          # rejects oversized batches with 413
+
+    rules:
+      # Subscriptions are stateful — let them through, no caching.
+      - action: allow
+        methods: [subscribe, unsubscribe, unsubscribe_all]
+
+      - action: allow
+        methods: [status]
+        cache:
+          enable: true
+          ttl: 2s
+
+      - action: allow
+        methods: [abci_query]
+        params:
+          path: /cosmos.bank.v1beta1.Query/AllBalances
+        cache:
+          enable: true
+          ttl: 2s
+
+# ---------------------------------------------------------------------------
+# gRPC (Cosmos Query)
+# ---------------------------------------------------------------------------
+grpc:
+  default: deny
+  # maxRecvMsgSize: 10485760     # largest request message from clients (Cosmos SDK default)
+  # maxSendMsgSize: 2147483647   # largest response message relayed to clients (Cosmos SDK default)
+  rules:
+    - action: allow
+      methods:
+        - /cosmos.bank.v1beta1.Query/*
+        - /cosmos.staking.v1beta1.Query/*
+
+# ---------------------------------------------------------------------------
+# EVM (only used when enableEvm: true)
+# ---------------------------------------------------------------------------
+# evm:
+#   rpc:
+#     default: allow
+#     rules: []
+#   ws:
+#     webSocketConnections: 40
+#     default: allow
+#     rules: []

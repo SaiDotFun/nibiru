@@ -1,6 +1,6 @@
 //! contract.rs: Entry points of the x-consensus contract.
 
-use cosmwasm_std::{
+use nibiru_std::cw::{
     to_json_binary, Binary, Deps, DepsMut, Env, MessageInfo, Response,
     StdResult, WasmMsg,
 };
@@ -18,7 +18,7 @@ use crate::sudo::query_sudo_root;
 /// x/consensus module creates the contract (at genesis or in the v2.22
 /// upgrade), and a new chain may do so before x/sudo has a root. Rights come
 /// from the live root at execute time instead.
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut,
     _env: Env,
@@ -35,7 +35,7 @@ pub fn instantiate(
 /// The root check runs before anything else, including param and address
 /// validation, so a sender who is not the root gets the same error for every
 /// message and learns nothing about which values would pass.
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
     deps: DepsMut,
     env: Env,
@@ -134,7 +134,7 @@ fn update_admin(
 /// The params query cannot fail on a live contract, since instantiate always
 /// writes the params. The x/consensus EndBlocker sends it once per block
 /// under a fixed gas limit, so it stays a single storage read.
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
         QueryMsg::Params {} => to_json_binary(&PARAMS.load(deps.storage)?),
@@ -145,9 +145,9 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
 ///
 /// The entry point must exist for the Wasm keeper to migrate into this code.
 /// A later version that changes the storage layout adds its state migration
-/// here. There is no cw2 version record to check or bump: nothing reads one,
+/// here. There is no nibiru_std::cw2 version record to check or bump: nothing reads one,
 /// and the code checksum already identifies the deployed version.
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn migrate(
     _deps: DepsMut,
     _env: Env,

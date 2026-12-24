@@ -3,13 +3,13 @@ use thiserror::Error;
 #[derive(Error, Debug, PartialEq)]
 pub enum ContractError {
     #[error(transparent)]
-    Std(#[from] cosmwasm_std::StdError),
+    Std(#[from] nibiru_std::cw::StdError),
 
     #[error(transparent)]
     Vesting(#[from] VestingError),
 
     #[error(transparent)]
-    Overflow(#[from] cosmwasm_std::OverflowError),
+    Overflow(#[from] nibiru_std::cw::OverflowError),
 }
 
 #[derive(thiserror::Error, Debug, PartialEq)]

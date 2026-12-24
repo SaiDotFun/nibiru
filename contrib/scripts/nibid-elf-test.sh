@@ -14,6 +14,7 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd -P)"
 
 NIBID_BIN=""
 REQUIRE_CHECKSEC=false
+EXPECTED_COMPILER=""
 
 trap 'log_error "failed on line $LINENO"; exit 1' ERR
 
@@ -42,6 +43,7 @@ Binary selection:
 
 Options:
   --require-checksec  Require checksec and assert that it reports PIE enabled.
+  --compiler NAME     Assert the linked compiler is cranelift or singlepass.
   -h, --help          Show this help message and exit.
 EOF
 }
@@ -56,6 +58,13 @@ parse_args() {
     --require-checksec)
       REQUIRE_CHECKSEC=true
       shift
+      ;;
+    --compiler)
+      case "${2:-}" in
+      cranelift | singlepass) EXPECTED_COMPILER="$2" ;;
+      *) log_error "--compiler expects cranelift or singlepass"; exit 1 ;;
+      esac
+      shift 2
       ;;
     --bin)
       if [[ $# -lt 2 ]]; then
@@ -154,6 +163,31 @@ assert_checksec_pie() {
   fi
 }
 
+assert_compiler() (
+  local bin="$1" compiler="$2" node_home output
+  require_cmd jq
+  require_cmd timeout
+  node_home="$(mktemp -d)"
+  trap 'rm -rf -- "$node_home"' EXIT
+  "$bin" init compiler-check --chain-id compiler-check --home "$node_home" >/dev/null 2>&1
+
+  # Read startup metadata and stop before the ABCI server opens a socket.
+  if output="$(timeout 10s "$bin" start --home "$node_home" --with-tendermint=false \
+    --app-db-backend compiler-check --log_format=json 2>&1)" ||
+    ! grep -q '^Error: unknown db_backend compiler-check,' <<< "$output"; then
+    log_error "compiler check did not stop at the database backend check"
+    return 1
+  fi
+  if ! jq -eRs --arg compiler "$compiler" '
+    [split("\n")[] | fromjson? | select(.message == "libwasmvm build")]
+    | length == 1 and .[0].compiler == $compiler and .[0].metadata_error == null
+  ' <<< "$output" >/dev/null; then
+    log_error "expected linked libwasmvm compiler: $compiler"
+    return 1
+  fi
+  log_success "linked libwasmvm compiler: $compiler"
+)
+
 main() {
   parse_args "$@"
   require_cmd readelf
@@ -170,6 +204,9 @@ main() {
   assert_no_interpreter "$bin"
   if [[ "$REQUIRE_CHECKSEC" == true ]]; then
     assert_checksec_pie "$bin"
+  fi
+  if [[ -n "$EXPECTED_COMPILER" ]]; then
+    assert_compiler "$bin" "$EXPECTED_COMPILER"
   fi
   log_success "ELF is a static PIE"
 }

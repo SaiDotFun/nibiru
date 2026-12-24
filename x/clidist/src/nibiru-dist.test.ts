@@ -24,9 +24,20 @@ import {
 } from "./nibiru-dist";
 
 const summaries: ReleaseSummary[] = [
-  { tagName: "v2.18.1", name: "v2.18.1", isDraft: false, url: "https://github.com/NibiruChain/nibiru/releases/tag/v2.18.1" },
-  { tagName: "hotfix/v2.19.0", name: "v2.19.0", isDraft: false, url: "https://github.com/NibiruChain/nibiru/releases/tag/hotfix%2Fv2.19.0" },
+  { tagName: "v2.18.1", name: "v2.18.1", isDraft: false, url: "https://github.com/SaiDotFun/nibiru/releases/tag/v2.18.1" },
+  { tagName: "hotfix/v2.19.0", name: "v2.19.0", isDraft: false, url: "https://github.com/SaiDotFun/nibiru/releases/tag/hotfix%2Fv2.19.0" },
 ];
+
+test.each(["cli", ...Object.keys(TARGETS)])("%s points npm to the release repository", async (pkg) => {
+  const relativeDirectory = `x/clidist/packages/${pkg}`;
+  const manifest = await Bun.file(new URL(`../packages/${pkg}/package.json`, import.meta.url)).json();
+  expect(manifest.repository).toEqual({
+    type: "git",
+    url: "git+https://github.com/SaiDotFun/nibiru.git",
+    directory: relativeDirectory,
+  });
+  expect(manifest.bugs.url).toBe("https://github.com/SaiDotFun/nibiru/issues");
+});
 
 test("release workflow archives stage a regular nibid for npm", async () => {
   const workflow = Bun.YAML.parse(
@@ -71,7 +82,7 @@ describe("selectReleaseTag", () => {
   });
 
   test("accepts a GitHub release URL", () => {
-    expect(selectReleaseTag("https://github.com/NibiruChain/nibiru/releases/tag/hotfix%2Fv2.19.0", summaries)).toBe("hotfix/v2.19.0");
+    expect(selectReleaseTag("https://github.com/SaiDotFun/nibiru/releases/tag/hotfix%2Fv2.19.0", summaries)).toBe("hotfix/v2.19.0");
   });
 
   test("rejects an ambiguous version", () => {

@@ -1,0 +1,42 @@
+{
+  "comment": "Params for subscribe and unsubscribe. Each equivalent group identifies one subscription, with the canonical params first. In positional cases, the proxy reads client params and forwards node params.",
+  "arg_names": ["query", "filter", "slim"],
+  "cases": [
+    {"query": "tm.event='NewBlockHeader'"},
+    {"query": "tm.event='NewBlockEvents' AND (wasm-sai/perp/market_order_filled.trader EXISTS OR wasm-sai/perp/market_order_cancelled.trader EXISTS)"},
+    {"query": "tm.event='NewBlockEvents' AND wasm-sai/perp/market_order_filled.trader='nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl'", "slim": true},
+    {"filter": {"blocks": true}},
+    {"filter": {"blocks": true, "any": [{"type": "wasm-sai/perp/market_order_filled"}, {"type": "wasm-sai/perp/market_order_cancelled"}]}},
+    {"filter": {"any": [{"type": "wasm-sai/perp/market_order_filled", "attributes": [{"key": "trader", "eq": "nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl"}]}]}}
+  ],
+  "positional": [
+    {"client": ["tm.event='NewBlockHeader'", null], "node": ["tm.event='NewBlockHeader'"]},
+    {"client": ["tm.event='NewBlockHeader'", {"blocks": true}, true], "node": ["tm.event='NewBlockHeader'"]}
+  ],
+  "equivalent": [
+    [
+      {"query": "tm.event='NewBlockHeader'"},
+      {"query": "tm.event='NewBlockHeader'", "slim": false},
+      {"query": "tm.event='NewBlockHeader'", "filter": null, "slim": null}
+    ],
+    [
+      {"filter": {"blocks": true}},
+      {"filter": {"blocks": true, "any": []}, "slim": false},
+      {"query": null, "filter": {"blocks": true}, "slim": null}
+    ],
+    [
+      {"filter": {"any": [{"type": "transfer", "attributes": [{"key": "sender", "eq": ""}]}, {"type": "mint"}]}},
+      {"filter": {"blocks": false, "any": [{"type": "transfer", "phases": [], "attributes": [{"key": "sender", "eq": "", "exists": false}]}, {"type": "mint", "attributes": []}]}}
+    ]
+  ],
+  "proxy_key_differences": {
+    "slim_query_whitespace": [
+      {"query": "tm.event='NewBlockEvents' AND wasm-sai/perp/market_order_filled.trader='a  b'", "slim": true},
+      {"query": " tm.event = 'NewBlockEvents'  AND  wasm-sai/perp/market_order_filled.trader = 'a  b' ", "slim": true}
+    ],
+    "extra_named_argument": [
+      {"filter": {"blocks": true}},
+      {"filter": {"blocks": true}, "extra": "ignored by the node"}
+    ]
+  }
+}

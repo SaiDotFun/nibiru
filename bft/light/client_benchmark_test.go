@@ -2,6 +2,7 @@ package light_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,12 +22,16 @@ import (
 // or -benchtime 100x.
 //
 // Remember that none of these benchmarks account for network latency.
-var (
-	benchmarkFullNode = mockp.New(genMockNode(chainID, 1000, 100, 1, bTime))
-	genesisBlock, _   = benchmarkFullNode.LightBlock(context.Background(), 1)
-)
+//
+// The chain is built on first use, because it takes minutes with -race and the
+// tests do not need it.
+var newBenchmarkNode = sync.OnceValue(func() *mockp.Mock {
+	return mockp.New(genMockNode(chainID, 1000, 100, 1, bTime))
+})
 
 func BenchmarkSequence(b *testing.B) {
+	benchmarkFullNode := newBenchmarkNode()
+	genesisBlock, _ := benchmarkFullNode.LightBlock(context.Background(), 1)
 	c, err := light.NewClient(
 		context.Background(),
 		chainID,
@@ -55,6 +60,8 @@ func BenchmarkSequence(b *testing.B) {
 }
 
 func BenchmarkBisection(b *testing.B) {
+	benchmarkFullNode := newBenchmarkNode()
+	genesisBlock, _ := benchmarkFullNode.LightBlock(context.Background(), 1)
 	c, err := light.NewClient(
 		context.Background(),
 		chainID,
@@ -82,6 +89,7 @@ func BenchmarkBisection(b *testing.B) {
 }
 
 func BenchmarkBackwards(b *testing.B) {
+	benchmarkFullNode := newBenchmarkNode()
 	trustedBlock, _ := benchmarkFullNode.LightBlock(context.Background(), 0)
 	c, err := light.NewClient(
 		context.Background(),

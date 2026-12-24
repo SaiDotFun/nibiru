@@ -281,6 +281,11 @@ func TestInterceptConfigsPreRunHandlerReadsEnvVars(t *testing.T) {
 	}
 }
 
+func TestMainnetBuildOptOutRemoved(t *testing.T) {
+	cmd := server.StartCmd(nil, t.TempDir())
+	require.ErrorContains(t, cmd.ParseFlags([]string{"--unsafe-skip-mainnet-build-check"}), "unknown flag")
+}
+
 /*
  The following tests are here to check the precedence of each
  of the configuration sources. A common setup functionality is used

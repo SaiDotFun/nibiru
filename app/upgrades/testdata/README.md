@@ -145,3 +145,11 @@ To refresh it, build the contract with command
 `just rs optimizer build -p cw3-flex-multisig --mode release --output-dir wasm-contracts/artifacts`.
 Run command `just rs wasm-check`, then compress the artifact with command
 `gzip -nc wasm-contracts/artifacts/cw3_flex_multisig.wasm > app/upgrades/testdata/cw3_flex_multisig_v2_1_0.wasm.gz`.
+
+The migration test also runs the deployed 1.0.1 artifact and the optimized
+2.1.0 artifact through the v3.0.0 rollout. The v3.0.0 fixture has
+uncompressed SHA-256
+`cf062fddc996a7281c6fd7546647dbb799a28d2de4f7821333f7f41f29a79723`.
+It uses the same Rust 1.86.0 and Binaryen 116 settings as the 2.1.0 fixture.
+Use `cw3_flex_multisig_v3_0_0.wasm.gz` as the gzip output name when rebuilding
+it.

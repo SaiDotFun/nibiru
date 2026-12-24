@@ -3,7 +3,15 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+      - "hotfix/v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of an existing GitHub CLI release"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -12,6 +20,7 @@ permissions:
 jobs:
   version:
     name: Extract Version
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     outputs:
       value: ${{ steps.extract.outputs.version }}
@@ -20,7 +29,12 @@ jobs:
         id: extract
         run: |
           TAG_REF="${GITHUB_REF#refs/tags/}"
+          TAG_REF="${TAG_REF#hotfix/}"
           VERSION_WITHOUT_V="${TAG_REF#v}"
+          if [[ ! "$VERSION_WITHOUT_V" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected a CLI release version"
+            exit 1
+          fi
           echo "version=$VERSION_WITHOUT_V" >> "$GITHUB_OUTPUT"
 
   build-binaries:
@@ -88,13 +102,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y checksec
-          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibid
+          contrib/scripts/nibid-elf-test.sh --require-checksec --compiler cranelift --bin build/nibid
+
+      - name: Stage Linux build records
+        if: env.OS == 'linux'
+        run: |
+          cp build/wasmvm/checksums.txt "${FINAL_NAME}_wasmvm_checksums.txt"
+          cp build/wasmvm/provenance.txt "${FINAL_NAME}_wasmvm_provenance.txt"
+          cp build/wasmvm/alpine-packages.txt "${FINAL_NAME}_alpine-packages.txt"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.FINAL_NAME }}
-          path: ${{ env.FINAL_NAME }}.tar.gz
+          path: |
+            ${{ env.FINAL_NAME }}.tar.gz
+            ${{ env.FINAL_NAME }}_*.txt
+          if-no-files-found: error
 
   build-darwin-universal:
     name: Build Darwin Universal Binary
@@ -327,4 +351,41 @@ jobs:
           body: ${{ steps.changes.outputs.changes }}
           files: |
             dist/**/*.tar.gz
+            dist/nibid_${{ needs.version.outputs.value }}_linux_*_wasmvm_*.txt
+            dist/nibid_${{ needs.version.outputs.value }}_linux_*_alpine-packages.txt
             dist/nibid_${{ needs.version.outputs.value }}_checksums.txt
+
+  publish-npm:
+    name: Publish CLI to npm
+    needs: publish-release
+    if: >-
+      !cancelled() && vars.PUBLISH_NPM == 'true' &&
+      (github.event_name == 'workflow_dispatch' || needs.publish-release.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: publish-nibiru-npm
+      queue: max
+    defaults:
+      run:
+        working-directory: x/clidist
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - name: Pack, smoke-test, and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: bun run publish-ci.ts --run -- "$RELEASE_TAG"
