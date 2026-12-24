@@ -106,3 +106,16 @@ version moves state and scheduling policy without claiming a net reduction in
 Go source. A failed state import stops the enabling upgrade rather than marking
 it completed with the contract unavailable. The independent consensus-contract
 bootstrap can retain its native parameter fallback.
+
+## Retiring module versions
+
+The native handler calls `DeleteModuleVersions` with the exact module names
+being retired. A module name can differ from its store key. The handler must
+also omit those names from the version map it returns to `ApplyUpgrade`.
+`set_module_versions` still merges updates and preserves omitted entries.
+
+The bootstrap Wasm lacks the `delete_module_versions` sudo message. If any
+target version exists, migrate the active contract to a compatible revision
+before running the handler. Keep the original bootstrap bytes for replay.
+The keeper skips sudo if every target is absent. Otherwise it verifies the
+complete remaining version list in a cache before committing the deletion.
