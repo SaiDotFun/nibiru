@@ -1036,7 +1036,8 @@ def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, old_height
     old = OldBlocks(evm, addrs, contract) if old_heights else None
     print("== Live Switch" if live or late else "== Halt and Import")
     # Far enough ahead for four restarts that may be a block apart.
-    H = signed(first) + (45 if late else 5 if not live else 120 if bulk else 60)
+    # The node installs its SIGINT handler after starting RPC, about 10 s in.
+    H = signed(first) + (45 if late else 16 if not live else 120 if bulk else 60)
     if late:
         iavl_hash, flat_hash = switch_late(nets, H, flat_import, old, state), None
     elif live:
