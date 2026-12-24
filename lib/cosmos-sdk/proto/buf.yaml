@@ -18,6 +18,8 @@ breaking:
     - FILE_SAME_GO_PACKAGE
   # Retire feegrant services and app config. Preserve transaction and allowance types.
   ignore_only:
+    SERVICE_NO_DELETE:
+      - cosmos/feegrant/v1beta1/tx.proto
     FILE_NO_DELETE:
       - cosmos/feegrant/module/v1/module.proto
       - cosmos/feegrant/v1beta1/genesis.proto
