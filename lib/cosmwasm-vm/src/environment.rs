@@ -16,6 +16,9 @@ use wasmer_middlewares::metering::{
 
 use crate::backend::{BackendApi, GasInfo, Querier, Storage};
 use crate::errors::{VmError, VmResult};
+use crate::wasm_backend::{
+    reset_stack_used, stack_limit_exceeded, STACK_LIMIT_MESSAGE,
+};
 
 /// Keep this as low as necessary to avoid deepy nested errors like this:
 ///
@@ -238,6 +241,11 @@ impl<A: BackendApi, S: Storage, Q: Querier> Environment<A, S, Q> {
         let res = func.call(store, args).map_err(|runtime_err| -> VmError {
             self.with_wasmer_instance::<_, Never>(|instance| {
                 let err: VmError = match get_remaining_points(store, instance) {
+                    MeteringPoints::Remaining(_)
+                        if stack_limit_exceeded(store, instance) =>
+                    {
+                        VmError::runtime_err(STACK_LIMIT_MESSAGE)
+                    }
                     MeteringPoints::Remaining(_) => VmError::from(runtime_err),
                     MeteringPoints::Exhausted => VmError::gas_depletion(),
                 };
@@ -245,7 +253,14 @@ impl<A: BackendApi, S: Storage, Q: Querier> Environment<A, S, Q> {
             })
             .unwrap_err() // with_wasmer_instance can only succeed if the callback succeeds
         });
-        self.decrement_call_depth();
+        if self.decrement_call_depth() == 0 {
+            // A trap leaves the counter raised. Nested calls keep it, so
+            // the outer call reports the same error.
+            self.with_wasmer_instance(|instance| {
+                reset_stack_used(store, instance);
+                Ok(())
+            })?;
+        }
         res
     }
 
@@ -326,15 +341,14 @@ impl<A: BackendApi, S: Storage, Q: Querier> Environment<A, S, Q> {
 
     /// Increments the call depth by 1 and returns the new value
     pub fn increment_call_depth(&self) -> VmResult<usize> {
-        let new = self.with_context_data_mut(|context_data| {
+        self.with_context_data_mut(|context_data| {
             let new = context_data.call_depth + 1;
+            if new > MAX_CALL_DEPTH {
+                return Err(VmError::max_call_depth_exceeded());
+            }
             context_data.call_depth = new;
-            new
-        });
-        if new > MAX_CALL_DEPTH {
-            return Err(VmError::max_call_depth_exceeded());
-        }
-        Ok(new)
+            Ok(new)
+        })
     }
 
     /// Decrements the call depth by 1 and returns the new value
@@ -489,7 +503,7 @@ mod tests {
     use crate::size::Size;
     use crate::testing::{MockApi, MockQuerier, MockStorage};
     use crate::wasm_backend::{compile, make_compiling_engine};
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         coins, from_json, to_json_vec, AllBalanceResponse, BankQuery, Empty,
         QueryRequest,
     };
@@ -1039,5 +1053,22 @@ mod tests {
             env.with_gas_state(|gas_state| gas_state.externally_used_gas);
         assert!(gas_after > gas_before);
         assert_eq!(u64::MAX, gas_after);
+    }
+
+    #[test]
+    fn rejected_call_depth_is_not_counted() {
+        let env = Environment::<MockApi, MockStorage, MockQuerier>::new(
+            MockApi::default(),
+            0,
+        );
+        assert_eq!(env.increment_call_depth().unwrap(), 1);
+        assert_eq!(env.increment_call_depth().unwrap(), 2);
+        match env.increment_call_depth().unwrap_err() {
+            VmError::MaxCallDepthExceeded { .. } => {}
+            other => panic!("unexpected error: {other:?}"),
+        }
+        // The two accepted calls unwind to zero.
+        assert_eq!(env.decrement_call_depth(), 1);
+        assert_eq!(env.decrement_call_depth(), 0);
     }
 }

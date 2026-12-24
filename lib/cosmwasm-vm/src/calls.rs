@@ -1,11 +1,11 @@
 use serde::de::DeserializeOwned;
 use wasmer::Value;
 
-use cosmwasm_std::{
+use nibiru_std::cw::{
     ContractResult, CustomMsg, Env, MessageInfo, QueryResponse, Reply, Response,
 };
 #[cfg(feature = "stargate")]
-use cosmwasm_std::{
+use nibiru_std::cw::{
     Ibc3ChannelOpenResponse, IbcBasicResponse, IbcChannelCloseMsg,
     IbcChannelConnectMsg, IbcChannelOpenMsg, IbcPacketAckMsg,
     IbcPacketReceiveMsg, IbcPacketTimeoutMsg, IbcReceiveResponse,
@@ -605,7 +605,7 @@ mod tests {
         mock_env, mock_info, mock_instance, mock_instance_with_options,
         MockInstanceOptions,
     };
-    use cosmwasm_std::{coins, from_json, to_json_string, Empty};
+    use nibiru_std::cw::{coins, from_json, to_json_string, Empty};
     use sha2::{Digest, Sha256};
 
     static CONTRACT: &[u8] = include_bytes!("../testdata/hackatom.wasm");
@@ -888,7 +888,7 @@ mod tests {
         let hash = Digest::finalize(hasher);
         assert_eq!(
             hex::encode(hash.as_slice()),
-            "95f70fa6451176ab04a9594417a047a1e4d8e2ff809609b8f81099496bee2393"
+            "43a8c93b15af80cf1eed2aec7609d6ed804e7262da9fc94525927e632fbe3bea"
         );
     }
 
@@ -900,12 +900,12 @@ mod tests {
             mock_env, mock_info, mock_instance, MockApi, MockQuerier,
             MockStorage,
         };
-        use cosmwasm_std::testing::{
+        use nibiru_std::cw::testing::{
             mock_ibc_channel_close_init, mock_ibc_channel_connect_ack,
             mock_ibc_channel_open_init, mock_ibc_packet_ack,
             mock_ibc_packet_recv, mock_ibc_packet_timeout, mock_wasmd_attr,
         };
-        use cosmwasm_std::{
+        use nibiru_std::cw::{
             Empty, Event, IbcAcknowledgement, IbcOrder, Reply, ReplyOn,
             SubMsgResponse, SubMsgResult,
         };

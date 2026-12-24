@@ -9,7 +9,7 @@ use wasmer::{Module, Store};
 use crate::backend::{Backend, BackendApi, Querier, Storage};
 use crate::capabilities::required_capabilities_from_module;
 use crate::checksum::Checksum;
-use crate::compatibility::check_wasm;
+use crate::compatibility::{check_wasm, check_wasm_function_limits};
 use crate::errors::{VmError, VmResult};
 use crate::filesystem::mkdir_p;
 use crate::instance::{Instance, InstanceOptions};
@@ -208,7 +208,8 @@ where
 
     /// Takes a Wasm bytecode and stores it to the cache.
     ///
-    /// This performs static checks if `checked` is `true`,
+    /// This performs static checks if `checked` is `true`
+    /// and only checks the function limits otherwise,
     /// compiles the bytescode to a module and
     /// stores the Wasm file on disk if `persist` is `true`.
     ///
@@ -222,6 +223,10 @@ where
     ) -> VmResult<Checksum> {
         if checked {
             check_wasm(wasm, &self.available_capabilities)?;
+        } else {
+            // The compilers rely on the function limits, so they hold for
+            // code that skips the other checks.
+            check_wasm_function_limits(wasm)?;
         }
 
         let module = compile_module(wasm)?;
@@ -261,14 +266,10 @@ where
     pub fn remove_wasm(&self, checksum: &Checksum) -> VmResult<()> {
         let mut cache = self.inner.lock().unwrap();
 
-        // Remove compiled moduled from disk (if it exists).
-        // Here we could also delete from memory caches but this is not really
-        // necessary as they are pushed out from the LRU over time or disappear
-        // when the node process restarts.
         cache.fs_cache.remove(checksum)?;
-
-        let path = &cache.wasm_path;
-        remove_wasm_from_disk(path, checksum)?;
+        remove_wasm_from_disk(&cache.wasm_path, checksum)?;
+        cache.pinned_memory_cache.remove(checksum)?;
+        cache.memory_cache.remove(checksum);
         Ok(())
     }
 
@@ -598,7 +599,7 @@ mod tests {
     use crate::testing::{
         mock_backend, mock_env, mock_info, MockApi, MockQuerier, MockStorage,
     };
-    use cosmwasm_std::{coins, Empty};
+    use nibiru_std::cw::{coins, Empty};
     use std::fs::{create_dir_all, remove_dir_all, OpenOptions};
     use std::io::Write;
     use tempfile::TempDir;
@@ -769,6 +770,77 @@ mod tests {
         cache.store_code(&wasm, false, true).unwrap();
     }
 
+    /// Stores a contract with the given module fields with and without
+    /// the static checks. Returns the error text of each, if any.
+    fn store_both_ways(fields: &str) -> [Option<String>; 2] {
+        let wasm = wat::parse_str(format!(
+            r#"(module
+                (memory 1)
+                (export "memory" (memory 0))
+                (func $nop)
+                (export "interface_version_8" (func $nop))
+                (export "instantiate" (func $nop))
+                (export "allocate" (func $nop))
+                (export "deallocate" (func $nop))
+                {fields})"#
+        ))
+        .unwrap();
+        let cache: Cache<MockApi, MockStorage, MockQuerier> =
+            unsafe { Cache::new(make_testing_options()).unwrap() };
+        [true, false].map(|checked| {
+            match cache.store_code(&wasm, checked, false) {
+                Ok(_) => None,
+                Err(VmError::StaticValidationErr { msg, .. }) => Some(msg),
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        })
+    }
+
+    #[test]
+    fn store_code_unchecked_enforces_function_limits() {
+        let both = |message: &str| [(); 2].map(|()| Some(message.to_string()));
+        let params = |count: usize| "(param i64)".repeat(count);
+
+        // The contract itself has one function without parameters.
+        assert_eq!(store_both_ways(&format!("(type (func {}))", params(50))), [None, None]);
+        assert_eq!(
+            store_both_ways(&format!("(type (func {}))", params(51))),
+            both("Wasm contract contains function with more than 50 parameters")
+        );
+
+        assert_eq!(store_both_ways("(type (func (result i64)))"), [None, None]);
+        assert_eq!(
+            store_both_ways("(type (func (result i64 i64)))"),
+            both("Wasm contract contains function with more than 1 results")
+        );
+
+        assert_eq!(store_both_ways(&"(func)".repeat(9_999)), [None, None]);
+        assert_eq!(
+            store_both_ways(&"(func)".repeat(10_000)),
+            both("Wasm contract contains more than 10000 functions")
+        );
+
+        let wide = |count: usize| {
+            format!("(type $wide (func {}))", params(50))
+                + &"(func (type $wide))".repeat(count)
+        };
+        assert_eq!(store_both_ways(&wide(200)), [None, None]);
+        assert_eq!(
+            store_both_ways(&wide(201)),
+            both("Wasm contract contains more than 10000 function parameters in total")
+        );
+    }
+
+    #[test]
+    fn store_code_unchecked_ignores_the_migrate_version_section() {
+        // The static checks require a number here. Code that skips them
+        // was stored without that requirement before.
+        let [checked, unchecked] =
+            store_both_ways(r#"(@custom "cw_migrate_version" "one")"#);
+        assert!(checked.is_some());
+        assert_eq!(unchecked, None);
+    }
+
     #[test]
     fn load_wasm_works() {
         let cache: Cache<MockApi, MockStorage, MockQuerier> =
@@ -868,9 +940,15 @@ mod tests {
 
         // Exists
         cache.load_wasm(&checksum).unwrap();
+        cache.get_module(&checksum).unwrap();
+        cache.pin(&checksum).unwrap();
+        assert_eq!(cache.metrics().elements_memory_cache, 1);
+        assert_eq!(cache.metrics().elements_pinned_memory_cache, 1);
 
         // Remove
         cache.remove_wasm(&checksum).unwrap();
+        assert!(cache.get_module(&checksum).is_err());
+        assert!(cache.pin(&checksum).is_err());
 
         // Does not exist anymore
         match cache.load_wasm(&checksum).unwrap_err() {
