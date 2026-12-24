@@ -2,6 +2,7 @@ package snapshots_test
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -256,25 +257,26 @@ func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, listed)
 	chunks := snapshotItems([][]byte{{1, 2, 3}, {4, 5, 6}}, newExtSnapshotter(10))
-	restore := func(height uint64) *snapshots.Manager {
-		manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
-		require.NoError(t, manager.RegisterExtensions(newExtSnapshotter(0)))
-		require.NoError(t, manager.Restore(types.Snapshot{
-			Height:   height,
-			Format:   types.CurrentFormat,
-			Hash:     []byte{1, 2, 3},
-			Chunks:   uint32(len(chunks) + 1),
-			Metadata: types.Metadata{ChunkHashes: append(checksums(chunks), []byte{0})},
-		}))
-		return manager
-	}
-
-	_, err = restore(100).RestoreChunk(chunks[0]) // never gets its last chunk
-	require.NoError(t, err)
+	// Recreate what is left on disk after exit. Starting a second manager
+	// beside a live worker lets that worker recreate the directory.
 	left := store.PathChunk(100, types.CurrentFormat, 0)
-	require.FileExists(t, left)
+	require.NoError(t, os.MkdirAll(filepath.Dir(left), 0o750))
+	require.NoError(t, os.WriteFile(left, chunks[0], 0o600))
 
-	restore(101)
+	manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	require.NoError(t, manager.RegisterExtensions(newExtSnapshotter(0)))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height:   101,
+		Format:   types.CurrentFormat,
+		Hash:     []byte{1, 2, 3},
+		Chunks:   uint32(len(chunks)),
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	for i, chunk := range chunks {
+		complete, err := manager.RestoreChunk(chunk)
+		require.NoError(t, err)
+		require.Equal(t, i == len(chunks)-1, complete)
+	}
 	require.NoDirExists(t, filepath.Dir(filepath.Dir(left)))
 	for _, snapshot := range listed {
 		for i := uint32(0); i < snapshot.Chunks; i++ {
