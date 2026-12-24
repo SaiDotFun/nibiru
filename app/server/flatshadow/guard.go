@@ -45,7 +45,7 @@ var (
 	// costs time and is safe.
 	maxQueuedBlocks       = 1000
 	maxQueuedBytes  int64 = 64 << 20
-	// A copy that does not stop within this time is left behind.
+	// Time to drain queued writes or abandon a failed database.
 	stopLimit = 10 * time.Second
 
 	reportEvery = 5 * time.Second
@@ -203,12 +203,13 @@ type sink struct {
 	append func(journal.Entry) error
 
 	mu      sync.Mutex
-	queue   []queued // without the block being written
-	pending int      // blocks that the journal does not have yet
-	bytes   int64    // of the pending blocks
-	height  int64    // of the newest block
-	writing bool     // a goroutine runs write
-	waiting bool     // a commit waits for the newest block
+	queue   []queued      // without the block being written
+	pending int           // blocks that the journal does not have yet
+	bytes   int64         // of the pending blocks
+	height  int64         // of the newest block
+	writing bool          // a goroutine runs write
+	drained chan struct{} // allocated only when waiting for a writer
+	waiting bool          // a commit waits for the newest block
 
 	// Only commits use these, one at a time.
 	waits  [100]time.Duration // of the last blocks, as a ring
@@ -290,6 +291,10 @@ func (s *sink) write() {
 		}
 		if len(s.queue) == 0 {
 			s.writing = false
+			if s.drained != nil {
+				close(s.drained)
+				s.drained = nil
+			}
 			s.mu.Unlock()
 			return
 		}
@@ -336,16 +341,22 @@ func (s *sink) behind() (blocks int, height int64) {
 
 // idle waits until the queue is empty and nothing is being written. After it
 // returns true, no write starts again if the guard has failed.
-func (s *sink) idle(limit time.Duration) bool {
-	for end := time.Now().Add(limit); ; time.Sleep(time.Millisecond) {
-		s.mu.Lock()
-		writing := s.writing
+func (s *sink) idle(timeout <-chan time.Time) bool {
+	s.mu.Lock()
+	if !s.writing {
 		s.mu.Unlock()
-		if !writing {
-			return true
-		} else if time.Now().After(end) {
-			return false
-		}
+		return true
+	}
+	if s.drained == nil {
+		s.drained = make(chan struct{})
+	}
+	drained := s.drained
+	s.mu.Unlock()
+	select {
+	case <-drained:
+		return true
+	case <-timeout:
+		return false
 	}
 }
 

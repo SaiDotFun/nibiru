@@ -145,13 +145,15 @@ func Start(app any, appDB dbm.DB, dataDir string, switchAt int64, logger log.Log
 	case err = <-prepared:
 	case <-s.guard.failed:
 		err = s.guard.err // prepare may never return
+		s.closeErr = err
 	}
 	if err == nil {
 		s.sink = &sink{guard: s.guard, append: s.journal.Append}
 		// A chain upgrade that changes the stores fails here once.
 		err = capture.Attach(a.GetBaseApp(), s.sink)
 		if err != nil {
-			err = errors.Join(err, s.closeJournal(), s.free())
+			s.closeErr = s.closeJournal()
+			err = errors.Join(err, s.closeErr, s.free())
 		}
 	} else if outOfSpace(err) {
 		err = errors.Join(err, s.free())
@@ -224,10 +226,10 @@ func (s *Shadow) supervise(ctx context.Context) {
 	case <-s.guard.failed:
 	case <-ctx.Done():
 	}
-	if stopped := ctx.Err() != nil; stopped {
+	if ctx.Err() != nil {
 		err = errStopped
 		// The node has committed the queued blocks, so the next start needs them.
-		if s.guard.Err() == nil && !s.sink.idle(stopLimit) {
+		if s.guard.Err() == nil && !s.sink.idle(time.After(stopLimit)) {
 			blocks, height := s.sink.behind()
 			s.logger.Error("the node stops before the journal of the flat copy has every block; "+
 				"the next start imports the state again", "missing", blocks, "node_height", height)
@@ -242,15 +244,23 @@ func (s *Shadow) supervise(ctx context.Context) {
 		go s.remind()
 	}
 	s.cancel()
+	// Stop bounds its own wait. Keep closing a slow copy even after the
+	// caller times out. A failed database can hold its locks permanently.
+	var abandon <-chan time.Time
+	if !errors.Is(err, errStopped) {
+		abandon = time.After(stopLimit)
+	}
 	if !finished {
 		select {
 		case <-ran:
 			finished = true
-		case <-time.After(stopLimit):
+		case <-abandon:
 		}
 	}
-	if finished && s.sink.idle(stopLimit) {
+	if finished && s.sink.idle(abandon) {
 		s.closeErr = s.journal.Close()
+	} else {
+		s.closeErr = errors.New("the flat copy did not stop after a database failure")
 	}
 	// Without its mark a wrong copy could be used at the next start.
 	if outOfSpace(err) || errors.Is(err, errNotMarked) {
@@ -313,8 +323,8 @@ func (s *Shadow) Height() int64 {
 	return 0
 }
 
-// Stop waits for the current block or import step and closes the copy. It gives
-// up waiting for a database that hangs.
+// Stop waits for the copy to close. After a timeout, call Stop again before
+// reusing the databases in this process.
 func (s *Shadow) Stop() error {
 	s.stopOnce.Do(func() { close(s.quit) })
 	s.cancel()
@@ -322,10 +332,11 @@ func (s *Shadow) Stop() error {
 	case <-s.done:
 		select {
 		case <-s.told:
+			return s.closeErr
 		case <-time.After(time.Second): // it can wait for a journal that hangs
+			return errors.Join(s.closeErr, errors.New("the flat copy status writer did not stop"))
 		}
-		return s.closeErr
-	case <-time.After(4 * stopLimit): // supervise waits up to three times
+	case <-time.After(4 * stopLimit):
 		return errors.New("the flat copy did not stop")
 	}
 }
