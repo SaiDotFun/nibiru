@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 
 	"github.com/spf13/cobra"
 
@@ -100,6 +101,10 @@ func NewRunNodeCmd(nodeProvider nm.Provider) *cobra.Command {
 		Aliases: []string{"node", "run"},
 		Short:   "Run the CometBFT node",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := nm.CheckMainnetBuild(config.GenesisFile(),
+				nm.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)); err != nil {
+				return err
+			}
 			if err := checkGenesisHash(config); err != nil {
 				return err
 			}

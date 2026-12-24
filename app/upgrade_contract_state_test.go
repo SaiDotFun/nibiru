@@ -16,6 +16,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
@@ -32,7 +33,8 @@ import (
 // for an existing chain. Published release addresses belong to their original
 // artifacts, rather than to every later embedded build.
 func TestUpgradeContractAddressMatchesEmbeddedBuild(t *testing.T) {
-	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	deps := evmtest.SharedTestDeps()
+	chain, ctx := deps.App, deps.Ctx()
 	checksum := sha256.Sum256(upgrademodule.ContractWasm())
 	actual, found := chain.UpgradeKeeper.ContractAddr(ctx)
 	require.True(t, found)

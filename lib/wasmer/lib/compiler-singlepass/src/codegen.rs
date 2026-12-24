@@ -2111,37 +2111,55 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             }
 
             Operator::F64Neg => {
-                let (loc, canonicalize) = self.pop_value_released()?;
+                let (loc, mut canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F64)?;
-                self.value_stack.push((ret, canonicalize));
 
-                self.machine.f64_neg(loc, ret)?;
+                // Nibiru: resolve a pending mark first, as F32Neg does, so
+                // the later canonicalization cannot erase the new sign.
+                if self.config.enable_nan_canonicalization
+                    && let Some(canonicalize_size) = canonicalize.to_size()
+                {
+                    self.machine.canonicalize_nan(canonicalize_size, loc, ret)?;
+                    self.machine.f64_neg(ret, ret)?;
+                    canonicalize = CanonicalizeType::None;
+                } else {
+                    self.machine.f64_neg(loc, ret)?;
+                }
+                self.value_stack.push((ret, canonicalize));
             }
 
             Operator::F64PromoteF32 => {
                 let (loc, canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F64)?;
                 self.value_stack.push((ret, CanonicalizeType::None));
-                if self.config.enable_nan_canonicalization
-                    && let Some(canonicalize_size) = canonicalize.to_size()
-                {
+                if !self.config.enable_nan_canonicalization {
+                    self.machine.convert_f64_f32(loc, ret)?;
+                } else if let Some(canonicalize_size) = canonicalize.to_size() {
+                    // A canonical NaN converts to the canonical NaN.
                     self.machine.canonicalize_nan(canonicalize_size, loc, ret)?;
                     self.machine.convert_f64_f32(ret, ret)?;
                 } else {
+                    // Nibiru: an unmarked NaN keeps its sign and payload
+                    // through the conversion, so canonicalize the result now.
                     self.machine.convert_f64_f32(loc, ret)?;
+                    self.machine.canonicalize_nan(Size::S64, ret, ret)?;
                 }
             }
             Operator::F32DemoteF64 => {
                 let (loc, canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F32)?;
                 self.value_stack.push((ret, CanonicalizeType::None));
-                if self.config.enable_nan_canonicalization
-                    && let Some(canonicalize_size) = canonicalize.to_size()
-                {
+                if !self.config.enable_nan_canonicalization {
+                    self.machine.convert_f32_f64(loc, ret)?;
+                } else if let Some(canonicalize_size) = canonicalize.to_size() {
+                    // A canonical NaN converts to the canonical NaN.
                     self.machine.canonicalize_nan(canonicalize_size, loc, ret)?;
                     self.machine.convert_f32_f64(ret, ret)?;
                 } else {
+                    // Nibiru: an unmarked NaN keeps its sign and payload
+                    // through the conversion, so canonicalize the result now.
                     self.machine.convert_f32_f64(loc, ret)?;
+                    self.machine.canonicalize_nan(Size::S32, ret, ret)?;
                 }
             }
 

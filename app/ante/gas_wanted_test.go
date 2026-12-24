@@ -83,7 +83,7 @@ func (s *Suite) TestGasWantedDecorator() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			stateDB := deps.NewStateDB()
 			anteDec := ante.AnteDecBlockGasWanted{}
 

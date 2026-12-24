@@ -14,25 +14,36 @@
 ARG GO_VERSION=1.27
 
 # ----- Stage "build" ----------
-FROM golang:${GO_VERSION} AS build
+FROM rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2 AS rust
+FROM golang:${GO_VERSION}-alpine AS build
 
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG TARGETARCH
+ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
+ENV PATH="/usr/local/cargo/bin:$PATH"
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+
+RUN apk add --no-cache bash build-base git jq linux-headers perl \
+    clang-dev clang-static llvm-dev llvm-static \
+    && ln -s /usr/lib/llvm*/bin/llvm-config /usr/local/bin/llvm-config
 
 WORKDIR /nibiru
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    jq liblz4-dev libsnappy-dev zlib1g-dev libbz2-dev libzstd-dev \
-  && rm -rf /var/lib/apt/lists/*
 
 COPY ["go.mod", "go.sum", "./"]
 RUN go mod download
 
 COPY . .
 
+# Cargo trusts file times. A cached COPY layer can be older than the target cache
+# of another branch, so without `touch` Cargo could keep that branch's library.
 ARG VERSION=v0.0.0-multival
 ARG NIBID_EXTRA_TAGS=""
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/nibiru/temp \
+    --mount=type=cache,id=wasmvm-registry,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=nibid-wasmvm-${TARGETARCH},sharing=locked,target=/nibiru/lib/wasmvm/libwasmvm/target \
+    find lib/wasmer lib/cosmwasm-vm lib/nibiru-std lib/nibiru-std-derive lib/wasmvm/libwasmvm \
+      -path lib/wasmvm/libwasmvm/target -prune -o -type f -exec touch {} + \
+  && NIBIRU_WASMVM_NATIVE=true NIBID_STATIC_PIE=true \
     VERSION="${VERSION}" NIBID_EXTRA_TAGS="${NIBID_EXTRA_TAGS}" \
     bash contrib/scripts/build-nibiru.sh --run --just-build \
   && cp build/nibid /usr/local/bin/nibid

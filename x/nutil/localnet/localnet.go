@@ -20,6 +20,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtcli "github.com/NibiruChain/nibiru/v2/bft/libs/cli"
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
@@ -34,6 +35,8 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	cryptocodec "github.com/NibiruChain/nibiru/v2/eth/crypto/codec"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 	"github.com/NibiruChain/nibiru/v2/x/nutil"
 )
@@ -62,6 +65,11 @@ type CLI struct {
 
 	EvmRpcClient *ethclient.Client
 	EvmRpc       EvmRpcAPI
+
+	// Account holds the key of a CLI from [CLI.NewAccounts]. It is zero when
+	// the shared validator signs.
+	Account evmtest.EthPrivKeyAcc
+	signer  *signer
 
 	tmWSClient *rpcclient.WSClient
 	closeState *cliCloseState
@@ -227,6 +235,8 @@ func buildEvmRpcAPI(apis []gethrpc.API) (EvmRpcAPI, error) {
 
 func newClientCtx() (client.Context, error) {
 	encCfg := app.MakeEncodingConfig()
+	// The keyring of an account and its delivered transactions hold eth keys.
+	cryptocodec.RegisterInterfaces(encCfg.InterfaceRegistry)
 
 	nodeHome := os.Getenv("NIBIRU_LOCALNET_HOME")
 	if nodeHome == "" {
@@ -319,6 +329,12 @@ func (c CLI) LockValidator() (*flock.Flock, error) {
 func (c CLI) broadcastTx(cmd *cobra.Command, txArgs []string, renderedCmd string) (*sdk.TxResponse, error) {
 	resetCmdContexts(cmd)
 	out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	// Other signers' transactions change what each simulation measures, and
+	// "--gas auto" gives up when the gas keeps rising. It has sent nothing yet.
+	for retry := 0; retry < 2 && err != nil && strings.Contains(err.Error(), "gas estimate did not stabilize"); retry++ {
+		resetCmdContexts(cmd)
+		out, err = clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
 	}
@@ -336,6 +352,18 @@ func (c CLI) ExecTxCmd(
 	args []string,
 	opts ...TxOption,
 ) (response *sdk.TxResponse, err error) {
+	if c.signer != nil {
+		hash, err := c.Broadcast(cmd, args, opts...)
+		if err != nil {
+			return nil, err
+		}
+		results, err := c.WaitForTxs(hash)
+		if err != nil {
+			return nil, fmt.Errorf("tx failed for %s: %w", c.RenderTxCmd(cmd, args, opts...), err)
+		}
+		return results[0], nil
+	}
+
 	lock, err := c.LockValidator()
 	if err != nil {
 		return nil, err
@@ -462,7 +490,12 @@ func (c CLI) txArgs(args []string, opts ...TxOption) []string {
 		fmt.Sprintf("--%s=true", flags.FlagSkipConfirmation),
 		fmt.Sprintf("--%s=%s", flags.FlagBroadcastMode, flags.BroadcastSync),
 		fmt.Sprintf("--%s=%s", flags.FlagChainID, ChainID),
-		fmt.Sprintf("--%s=%s", flags.FlagKeyringBackend, keyring.BackendTest),
+	)
+	if c.signer == nil {
+		// Naming a backend would replace the in-memory keyring of an account.
+		txArgs = append(txArgs, fmt.Sprintf("--%s=%s", flags.FlagKeyringBackend, keyring.BackendTest))
+	}
+	txArgs = append(txArgs,
 		fmt.Sprintf("--%s=%s", flags.FlagNode, c.NodeURI),
 		fmt.Sprintf("--%s=%s", cmtcli.OutputFlag, "json"),
 	)
@@ -518,7 +551,47 @@ func quoteShellArg(arg string) string {
 }
 
 func (c CLI) WaitForTx(txHash string) (*sdk.TxResponse, error) {
-	return WaitForTxResult(txHash, func() (*sdk.TxResponse, error) { return c.QueryTx(txHash) })
+	initialHeight, err := c.LatestHeight()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read initial height for tx %s: %w", txHash, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	txResp, err := waitForTxResult(ctx, txHash, func() (*sdk.TxResponse, error) { return c.QueryTx(txHash) })
+	if err != nil {
+		return nil, c.txInclusionDiagnostic(txHash, initialHeight, err)
+	}
+	return txResp, nil
+}
+
+// After a timeout, distinguish a late inclusion from a transaction that is
+// still missing after ten more blocks.
+func (c CLI) txInclusionDiagnostic(txHash string, initialHeight int64, originalErr error) error {
+	failedHeight, err := c.LatestHeight()
+	if err != nil {
+		return fmt.Errorf("failed to query tx %s before the inclusion timeout (cannot read diagnostic height: %v): %w", txHash, err, originalErr)
+	}
+	currentHeight, waitErr := c.WaitForHeightWithTimeout(failedHeight+10, 30*time.Second)
+	if currentHeight < failedHeight {
+		currentHeight = failedHeight
+	}
+	poolSize := "unavailable"
+	if mempool, ok := c.ClientCtx.Client.(cmtrpcclient.MempoolClient); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if result, err := mempool.NumUnconfirmedTxs(ctx); err == nil {
+			poolSize = strconv.Itoa(result.Total)
+		}
+	}
+	details := fmt.Sprintf("initial observed height %d, original failure height %d, current height %d, mempool size %s", initialHeight, failedHeight, currentHeight, poolSize)
+	if waitErr != nil {
+		details += fmt.Sprintf(", diagnostic wait: %v", waitErr)
+	}
+	txResp, queryErr := c.QueryTx(txHash)
+	if queryErr == nil {
+		return fmt.Errorf("failed to query tx %s before the inclusion timeout: included late at height %d, %d blocks after broadcast (%s, code %d): %w", txHash, txResp.Height, txResp.Height-initialHeight, details, txResp.Code, originalErr)
+	}
+	return fmt.Errorf("failed to query tx %s before the inclusion timeout: not included after %d blocks (%s): %w", txHash, currentHeight-initialHeight, details, queryErr)
 }
 
 // WaitForTxResult polls the index directly. A new block does not imply
