@@ -5,10 +5,11 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/stretchr/testify/require"
+
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
-	"github.com/stretchr/testify/require"
 )
 
 type CodecTestSuite struct {
