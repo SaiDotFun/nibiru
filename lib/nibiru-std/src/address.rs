@@ -3,10 +3,10 @@
 use std::{fmt, str::FromStr};
 
 use bech32::{self, FromBase32, ToBase32, Variant};
-use cosmwasm_schema::schemars::{
+use schemars::{
     gen::SchemaGenerator, schema::Schema, JsonSchema,
 };
-use cosmwasm_std::Addr;
+use crate::cw::Addr;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use tiny_keccak::{Hasher, Keccak};
 
@@ -18,7 +18,7 @@ pub const USER_ADDR_LEN: usize = 20;
 /// A validated Nibiru externally owned account.
 ///
 /// JSON input is a Nibiru bech32 address or a `0x`-prefixed 20-byte EVM
-/// address. JSON output is canonical EIP-55 hex. Use [`cosmwasm_std::Addr`]
+/// address. JSON output is canonical EIP-55 hex. Use [`nibiru_std::cw::Addr`]
 /// for generic CosmWasm account identities, including permission members and
 /// contract callers.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn user_addr_schema_is_a_string() {
-        let schema = cosmwasm_schema::schema_for!(UserAddr);
+        let schema = schemars::schema_for!(UserAddr);
         let json = serde_json::to_value(schema).unwrap();
         assert_eq!(json["type"], "string");
         assert!(json["description"].as_str().unwrap().contains("EIP-55"));

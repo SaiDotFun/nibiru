@@ -20,12 +20,8 @@ crate-type = ["cdylib", "rlib"]
 library = []
 
 [dependencies]
-cw20 = { workspace = true }
-cosmwasm-schema = "1.4.0"
-cosmwasm-std = "1.4.0"
-cw-utils = { version = "1.0.2" }
+nibiru-std = { workspace = true, features = ["schema"] }
 thiserror = { version = "1.0.49" }
-cw-storage-plus = "1.1.0"
 schemars = "0.8.15"
 serde = { version = "1.0.188", default-features = false, features = ["derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["alloc"] }

@@ -56,7 +56,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromCoin() {
 		{
 			Name: "Compute contract address. FindERC20 should fail",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 				evmObj, _ := deps.NewEVM()
 				metadata, err := deps.EvmKeeper.FindERC20Metadata(
 					deps.Ctx(),
@@ -73,7 +73,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromCoin() {
 		{
 			Name: "happy: CreateFunToken for the bank coin",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 
 				// Must have funds to pay the fee
 				s.Require().NoError(testapp.FundAccount(
@@ -195,7 +195,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromCoin() {
 		{
 			Name: "sad: insufficient funds to create funtoken",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 
 				bankMetadata := validBankMetadata()
 				deps.App.BankKeeper.SetDenomMetaData(deps.Ctx(), bankMetadata)
@@ -214,7 +214,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromCoin() {
 		{
 			Name: "sad: invalid bank coin",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 
 				s.Require().NoError(testapp.FundAccount(
 					deps.App.BankKeeper,
@@ -235,7 +235,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromCoin() {
 		{
 			Name: "sad: zero decimals, faulty metadata",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 
 				bankMetadata := validBankMetadata()
 
@@ -288,7 +288,7 @@ func (s *SuiteFunToken) TestCreateFunTokenPermissions_MainnetCoin() {
 	}
 
 	s.Run("sad: mainnet unauthorized sender does not pay fee", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 
 		bankDenom := "mainnet-unauthorized"
@@ -321,7 +321,7 @@ func (s *SuiteFunToken) TestCreateFunTokenPermissions_MainnetCoin() {
 	})
 
 	s.Run("happy: mainnet sudoer can create funtoken", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.SetCtx(deps.Ctx().
 			WithChainID(appconst.SDK_CHAIN_ID_MAINNET).
 			WithGasMeter(sdk.NewInfiniteGasMeter()))
@@ -371,7 +371,7 @@ func (s *SuiteFunToken) TestCreateFunTokenPermissions_MainnetCoin() {
 //   - Alice: 1 EVM, 9 BC
 //   - Module account: 1 BC escrowed (which Alice holds as 1 EVM)
 func (s *SuiteFunToken) TestERC20TransferThenPrecompileSend() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	evmObj, _ := deps.NewEVM()
 
 	funToken := s.fundAndCreateFunToken(deps, 10e6)

@@ -381,14 +381,16 @@ func TestTxsAvailable(t *testing.T) {
 	mp.EnableTxsAvailable()
 
 	timeoutMS := 500
+	// CheckTx and Update fire before they return, so a wrong event is already there.
+	noFireMS := 50
 
 	// with no txs, it shouldnt fire
-	ensureNoFire(t, mp.TxsAvailable(), timeoutMS)
+	ensureNoFire(t, mp.TxsAvailable(), noFireMS)
 
 	// send a bunch of txs, it should only fire once
 	txs := addRandomTxs(t, mp, 100, UnknownPeerID)
 	ensureFire(t, mp.TxsAvailable(), timeoutMS)
-	ensureNoFire(t, mp.TxsAvailable(), timeoutMS)
+	ensureNoFire(t, mp.TxsAvailable(), noFireMS)
 
 	// call update with half the txs.
 	// it should fire once now for the new height
@@ -398,23 +400,23 @@ func TestTxsAvailable(t *testing.T) {
 		t.Error(err)
 	}
 	ensureFire(t, mp.TxsAvailable(), timeoutMS)
-	ensureNoFire(t, mp.TxsAvailable(), timeoutMS)
+	ensureNoFire(t, mp.TxsAvailable(), noFireMS)
 
 	// send a bunch more txs. we already fired for this height so it shouldnt fire again
 	moreTxs := addRandomTxs(t, mp, 50, UnknownPeerID)
-	ensureNoFire(t, mp.TxsAvailable(), timeoutMS)
+	ensureNoFire(t, mp.TxsAvailable(), noFireMS)
 
 	// now call update with all the txs. it should not fire as there are no txs left
 	committedTxs = append(remainingTxs, moreTxs...) //nolint:gocritic // appendAssign
 	if err := mp.Update(2, committedTxs, abciResponses(len(committedTxs), abci.CodeTypeOK), nil, nil); err != nil {
 		t.Error(err)
 	}
-	ensureNoFire(t, mp.TxsAvailable(), timeoutMS)
+	ensureNoFire(t, mp.TxsAvailable(), noFireMS)
 
 	// send a bunch more txs, it should only fire once
 	addRandomTxs(t, mp, 100, UnknownPeerID)
 	ensureFire(t, mp.TxsAvailable(), timeoutMS)
-	ensureNoFire(t, mp.TxsAvailable(), timeoutMS)
+	ensureNoFire(t, mp.TxsAvailable(), noFireMS)
 }
 
 func TestSerialReap(t *testing.T) {
