@@ -2,7 +2,9 @@ package app_test
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -23,30 +25,14 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
 // Start with synthetic legacy trees and a real upgrade X contract. A joining node receives
 // only snapshot chunks, with no genesis initialization or shared Wasm files.
-func TestRetirementSnapshot(t *testing.T) {
-	rehearseRetirement(t, nil)
-}
-
-// The bootstrap artifact is pinned for replay. Supply the proposed successor
-// to exercise the migration with populated historical version records.
 func TestRetirementSnapshotWithUpgradeMigration(t *testing.T) {
-	path := os.Getenv("NIBIRU_RETIREMENT_UPGRADE_WASM")
-	if path == "" {
-		t.Skip("set NIBIRU_RETIREMENT_UPGRADE_WASM to a compatible x-upgrade build")
-	}
-	code, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.NotEmpty(t, code)
-	rehearseRetirement(t, code)
-}
-
-func rehearseRetirement(t *testing.T, successor []byte) {
 	open := func(db tmdb.DB, home string) *app.NibiruApp {
 		t.Helper()
 		store, err := snapshots.NewStore(tmdb.NewMemDB(), t.TempDir())
@@ -73,33 +59,37 @@ func rehearseRetirement(t *testing.T, successor []byte) {
 	src.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	plan := upgradetypes.Plan{Name: retire.UpgradeName, Height: 2}
 	ctx := src.NewContext(false, header)
-	if successor != nil {
-		k := src.UpgradeKeeper
-		versions := k.GetModuleVersionMap(ctx)
-		versions["authz"], versions["devgas"], versions["feeibc"] = 2, 1, 1
-		versions["feegrant"] = 2
-		versions["unrelated-history"] = 17
-		k.SetModuleVersionMap(ctx, versions)
-		require.Error(t, k.DeleteModuleVersions(ctx, retire.StoreUpgrades.Deleted))
-		require.Equal(t, versions, k.GetModuleVersionMap(ctx))
 
-		address, ok := k.ContractAddr(ctx)
-		require.True(t, ok)
-		access := wasmkeeper.NewGovPermissionKeeper(src.WasmKeeper)
-		id, _, err := access.Create(ctx, address, successor, nil)
-		require.NoError(t, err)
-		_, err = access.Migrate(ctx, address, address, id, []byte("{}"))
-		require.NoError(t, err)
-		require.Equal(t, versions, k.GetModuleVersionMap(ctx))
-	}
+	k := src.UpgradeKeeper
+	address, ok := k.ContractAddr(ctx)
+	require.True(t, ok)
+	original := src.WasmKeeper.GetContractInfo(ctx, address)
+	require.NotNil(t, original)
+	require.Equal(t, upgrade.ContractWasmSHA256, hex.EncodeToString(src.WasmKeeper.GetCodeInfo(ctx, original.CodeID).CodeHash))
+	versions := k.GetModuleVersionMap(ctx)
+	versions["authz"], versions["devgas"], versions["feeibc"], versions["feegrant"] = 2, 1, 1, 2
+	versions["unrelated-history"] = 17
+	k.SetModuleVersionMap(ctx, versions)
+	// The Treasury authorizes self-migration before scheduling the node upgrade.
+	before := queryUpgradeSnapshot(t, src, ctx)
+	root, err := src.SudoKeeper.GetRootAddr(ctx)
+	require.NoError(t, err)
+	wasm := wasmkeeper.NewDefaultPermissionKeeper(src.WasmKeeper)
+	access := wasmtypes.AccessTypeAnyOfAddresses.With(address)
+	artifact, err := os.ReadFile("testdata/x_upgrade_v2_27.wasm.gz")
+	require.NoError(t, err)
+	id, _, err := wasm.Create(ctx, root, artifact, &access)
+	require.NoError(t, err)
+	msg := []byte(fmt.Sprintf(`{"migrate":{"code_id":%d,"msg":"e30="}}`, id))
+	_, err = wasm.Execute(ctx, address, root, msg, sdk.NewCoins())
+	require.NoError(t, err)
+	require.Equal(t, before, queryUpgradeSnapshot(t, src, ctx))
+	next := src.WasmKeeper.PeekAutoIncrementID(ctx, wasmtypes.KeySequenceCodeID)
 	require.NoError(t, src.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
 	src.EndBlock(sdk.RequestEndBlock{Height: header.Height})
 	src.Commit()
 	require.NoError(t, src.UpgradeKeeper.DumpUpgradeInfoToDisk(plan.Height, plan))
 
-	previous := app.Upgrades
-	defer func() { app.Upgrades = previous }()
-	app.Upgrades = append([]upgrades.Upgrade{retire}, previous...)
 	header.AppHash = src.LastCommitID().Hash
 	header.Height++
 	header.Time = header.Time.Add(time.Second)
@@ -137,9 +127,22 @@ func rehearseRetirement(t *testing.T, successor []byte) {
 		for _, name := range retire.StoreUpgrades.Deleted {
 			require.NotContains(t, versions, name)
 		}
-		if successor != nil {
-			require.Equal(t, uint64(17), versions["unrelated-history"])
-		}
+		require.Equal(t, uint64(17), versions["unrelated-history"])
+		addr, active := a.UpgradeKeeper.ContractAddr(ctx)
+		require.True(t, active)
+		require.Equal(t, address, addr)
+		info := a.WasmKeeper.GetContractInfo(ctx, addr)
+		require.NotNil(t, info)
+		require.Equal(t, id, info.CodeID)
+		require.Equal(t, next, a.WasmKeeper.PeekAutoIncrementID(ctx, wasmtypes.KeySequenceCodeID))
+		require.Equal(t, original.Admin, info.Admin)
+		code := a.WasmKeeper.GetCodeInfo(ctx, info.CodeID)
+		require.NotNil(t, code)
+		require.Equal(t, upgrade.ContractWasmV227SHA256, hex.EncodeToString(code.CodeHash))
+		require.Equal(t, access, code.InstantiateConfig)
+		_, pending := a.UpgradeKeeper.GetUpgradePlan(ctx)
+		require.False(t, pending)
+		require.Equal(t, plan.Height, a.UpgradeKeeper.GetDoneHeight(ctx, plan.Name))
 		count := 0
 		a.WasmKeeper.IterateCodeInfos(ctx, func(id uint64, info wasmtypes.CodeInfo) bool {
 			code, err := a.WasmKeeper.GetByteCode(ctx, id)
@@ -168,4 +171,17 @@ func rehearseRetirement(t *testing.T, successor []byte) {
 		a.Commit()
 	}
 	require.Equal(t, src.LastCommitID(), restarted.LastCommitID())
+}
+
+func TestRetirementRejectsBootstrapContract(t *testing.T) {
+	a, ctx := testapp.NewNibiruTestAppAndContext()
+	k := a.UpgradeKeeper
+	versions := k.GetModuleVersionMap(ctx)
+	versions["authz"] = 2
+	k.SetModuleVersionMap(ctx, versions)
+	plan := upgrades.Upgrade2_27_0
+	h := plan.Handler.Handler(a.ModuleManager, a.Configurator(), &a.PublicKeepers)
+	_, err := h(ctx, upgradetypes.Plan{Name: plan.UpgradeName}, versions)
+	require.ErrorContains(t, err, upgrade.ContractWasmV227SHA256)
+	require.Equal(t, versions, k.GetModuleVersionMap(ctx))
 }

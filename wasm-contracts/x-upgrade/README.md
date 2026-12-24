@@ -48,6 +48,20 @@ versioned upgrade that preserves the original bootstrap artifact. If a later
 binary needs a different fresh-genesis build, keep it separately versioned and
 retain the original artifact for the historical handler.
 
+## Module retirement in v2.27
+
+Before scheduling v2.27, the current x/sudo root authorizes the existing
+x-upgrade instance to migrate itself. The uploader must allow that address
+to use the new code. Check the address, admin, checksum and upgrade snapshot
+after migration. The new code preserves module versions until the registered
+handler calls `delete_module_versions` through the keeper's sudo adapter.
+
+The handler checks the installed checksum against `ContractWasmV227SHA256`
+in `x/upgrade/wasm.go` before running migrations. The release optimizer command
+above builds the test fixture. Package it with
+`gzip -9n -c wasm-contracts/artifacts/x_upgrade.wasm > app/testdata/x_upgrade_v2_27.wasm.gz`.
+Keep the bootstrap archive unchanged.
+
 The `history` query uses an exclusive `(height, name)` cursor, limit 1 to 200,
 and optional descending order. Name lookup returns the earliest matching
 record, preserving legacy behavior even if imported history contains duplicate

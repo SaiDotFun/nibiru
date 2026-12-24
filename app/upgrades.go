@@ -89,7 +89,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	}
 
 	// Leave retired stores unmounted. The next commit excludes their roots
-	// without scanning historical keys. Only the test plan permits this
+	// without scanning historical keys. Only the scheduled v2.27 plan permits this
 	// transition. The old physical trees remain until a clean restore.
 	ms := app.CommitMultiStore().(*rootmulti.Store)
 	// Keep the retired prefixes reserved on subsequent restarts, even

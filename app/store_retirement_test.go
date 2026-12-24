@@ -39,7 +39,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	other.StoreUpgrades.Deleted = names
 	alias := plan
 	alias.UpgradeName = "other-version"
-	app.Upgrades = []upgrades.Upgrade{plan, other, alias}
+	app.Upgrades = append([]upgrades.Upgrade{other, alias}, previous...)
 
 	before := open(false)
 	ms := before.CommitMultiStore().(*rootmulti.Store)
@@ -116,9 +116,6 @@ func TestDisabledAuthzRoutesWithoutStore(t *testing.T) {
 func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 	retirement := upgrades.Handler_v2_27{}
 	plan := upgrades.Upgrade2_27_0
-	previous := app.Upgrades
-	defer func() { app.Upgrades = previous }()
-	app.Upgrades = []upgrades.Upgrade{plan}
 	for _, tc := range []struct {
 		name        string
 		stores      []string
