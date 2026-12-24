@@ -220,7 +220,7 @@ func (s *Suite) TestRefundGas() {
 			}
 		},
 	} {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		tc := getTestCase(&deps)
 		s.Run(tc.name, func() {
 			sdb := deps.NewStateDB()

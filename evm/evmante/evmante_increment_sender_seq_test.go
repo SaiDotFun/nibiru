@@ -43,7 +43,7 @@ func (s *Suite) TestEthAnteIncrementNonce() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			sdb := deps.NewStateDB()
 
 			msgEthTx := tc.txSetup(&deps, sdb)
@@ -90,7 +90,7 @@ func (s *Suite) TestEthAnteIncrementNonce() {
 // values through stateNonce + [evmante.MaxFutureNonceGap]), nonces 18 and 19
 // are rejected, and CheckTx does not advance the committed state nonce.
 func (s *Suite) TestEthAnteIncrementNonceCheckTx() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.SetCtx(deps.Ctx().WithIsCheckTx(true))
 	sdb := deps.NewStateDB()
 	AddBalanceSigned(sdb, deps.Sender.EthAddr, big.NewInt(100))
@@ -134,7 +134,7 @@ func (s *Suite) TestEthAnteIncrementNonceCheckTx() {
 // requires the exact committed state nonce and must not persist nonce updates
 // (see [evmstate.IsReCheckTxOnly]).
 func (s *Suite) TestEthAnteIncrementNonceReCheckTx() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.SetCtx(deps.Ctx().WithIsReCheckTx(true))
 	sdb := deps.NewStateDB()
 	AddBalanceSigned(sdb, deps.Sender.EthAddr, big.NewInt(100))

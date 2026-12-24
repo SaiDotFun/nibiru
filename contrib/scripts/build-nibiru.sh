@@ -9,7 +9,8 @@
 #   VERSION   Release version string (default: latest git tag, or branch-commit)
 #   BUILDDIR  Output directory (default: $REPO_ROOT/build)
 #   TEMPDIR   WasmVM artifact cache (default: $REPO_ROOT/temp)
-#   NIBIRU_WASMVM_BUILD_FROM_SOURCE  Build the vendored runtime (default: false).
+#   NIBIRU_WASMVM_BUILD_FROM_SOURCE  Build the vendored runtime on macOS (default: false). Linux always builds from source.
+#   NIBIRU_WASMVM_CRANELIFT  Build with Cranelift (default: true on Linux, false on macOS).
 #   GOARCH    Target GOARCH for cross-compilation
 #   GOOS      Target GOOS for cross-compilation
 #   NIBID_STATIC_PIE  Build a Linux static PIE (default: false). Requires a
@@ -94,7 +95,8 @@ Options:
   -h, --help    Show this help message and exit.
 
 Environment:
-  VERSION, BUILDDIR, TEMPDIR, GOARCH, GOOS, NIBID_STATIC_PIE - see script header comment.
+  VERSION, BUILDDIR, TEMPDIR, GOARCH, GOOS, NIBID_STATIC_PIE,
+  NIBIRU_WASMVM_BUILD_FROM_SOURCE, NIBIRU_WASMVM_CRANELIFT - see script header comment.
 EOF
 }
 
@@ -225,7 +227,7 @@ ensure_temp_dir() {
 ensure_wasmvm_lib() (
   local tempdir="$1" os_name="$2" arch_name="$3" wasmvm_version="$4"
   local libdir="$tempdir/wasmvm/$wasmvm_version/lib/${os_name}_${arch_name}"
-  if [[ "$wasmvm_version" == source ]]; then
+  if [[ "$wasmvm_version" == source || "$wasmvm_version" == source-cranelift ]]; then
     "$SCRIPT_DIR/build-wasmvm-source.sh" "$os_name" "$arch_name" "$libdir"
     return
   fi
@@ -251,6 +253,7 @@ ensure_wasmvm_lib() (
     log_info "using verified WasmVM $wasmvm_version cache"
     return
   fi
+  require_cmds wget
   download_dir="$(mktemp -d "$libdir/download.XXXXXX")"
   trap 'rm -rf -- "$download_dir"' EXIT
   log_info "downloading WasmVM $wasmvm_version $artifact"
@@ -420,7 +423,7 @@ link_nibid() {
 main() {
   parse_args "$@"
 
-  require_cmds go wget jq
+  require_cmds go jq
 
   cd "$REPO_ROOT"
 
@@ -440,6 +443,23 @@ main() {
     true) wasmvm_version="source" ;;
     false) ;;
     *) log_error "NIBIRU_WASMVM_BUILD_FROM_SOURCE must be true or false"; exit 1 ;;
+  esac
+  local cranelift_default=false
+  if [[ "$os_name" == linux ]]; then
+    wasmvm_version="source"
+    cranelift_default=true
+  fi
+  export NIBIRU_WASMVM_CRANELIFT="${NIBIRU_WASMVM_CRANELIFT:-$cranelift_default}"
+  case "$NIBIRU_WASMVM_CRANELIFT" in
+    true)
+      case "$os_name:${GOARCH:-$(uname -m)}" in
+        linux:amd64 | linux:x86_64 | linux:arm64 | linux:aarch64) ;;
+        *) log_error "Cranelift source builds require Linux amd64 or arm64"; exit 1 ;;
+      esac
+      wasmvm_version="source-cranelift"
+      ;;
+    false) ;;
+    *) log_error "NIBIRU_WASMVM_CRANELIFT must be true or false"; exit 1 ;;
   esac
   build_tags="$(build_tags_for_os "$os_name")"
   if [[ -n "${NIBID_EXTRA_TAGS:-}" ]]; then

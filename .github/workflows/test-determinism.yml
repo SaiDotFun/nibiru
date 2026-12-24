@@ -1,7 +1,7 @@
 # App hash agreement across 4 validators on one chain. See
 # spec/02-chaosnet.md.
 #
-# Runs `just chaos determinism-all`:
+# Runs the three checks of `just chaos determinism-all`, each in its own job:
 #   1. determinism-selftest builds nibid with the test-only
 #      nibiru_fault_injection tag and passes only if the check reports the
 #      first height where app hashes differ. This is a regression test for
@@ -9,15 +9,16 @@
 #   2. determinism-selftest-one runs only nibiru-val-2 on that image and
 #      passes only if the check names val-2 alone.
 #   3. determinism runs the real check under EVM, Wasm, and bank load while
-#      validators get killed and restarted. It only runs if steps 1 and 2
-#      passed.
+#      validators get killed and restarted. Its result means nothing
+#      unless 1 and 2 pass too.
 #
 # Runs nightly, on demand, and on pull requests that change the check. A
 # failed nightly run opens or comments on one tracking issue.
 #
-# Compose builds both images with the runner's local BuildKit, with no
-# Actions cache. The second build reuses the Go module layer and the Go
-# build cache mount from the first, so it only relinks nibid.
+# Compose builds the images in a Docker builder that keeps the layers and the Go
+# build cache between runs. The nightly run starts with an empty builder, so it
+# also notices a base image or package that breaks the build. The WasmVM library
+# comes from main if its inputs are the same.
 
 name: "Determinism"
 
@@ -26,8 +27,11 @@ on:
     paths:
       - ".github/workflows/test-determinism.yml"
       - "contrib/docker-compose/Dockerfile.multival"
+      - "contrib/docker-compose/Dockerfile.multival.dockerignore"
       - "contrib/docker-compose/docker-compose-chaosnet.yml"
       - "contrib/scripts/build-nibiru.sh"
+      - "contrib/scripts/build-wasmvm-source.sh"
+      - "contrib/scripts/wasmvm-reuse-library.py"
       - "contrib/scripts/determinism.sh"
       - "contrib/scripts/determinism/**"
       - "contrib/scripts/multival-genesis.sh"
@@ -41,17 +45,25 @@ on:
     - cron: "30 5 * * *" # Nightly at 05:30 UTC
   workflow_dispatch:
 
+# A newer run replaces an older one on a pull request or branch. Runs on main,
+# release branches and tags each get their own group, so all of them finish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
+  actions: read # Reuse a library that an earlier run uploaded.
   contents: read
 
 jobs:
   determinism-all:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [determinism-selftest, determinism-selftest-one, determinism]
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -66,8 +78,23 @@ jobs:
       - name: "Install just"
         uses: taiki-e/install-action@just
 
+      - uses: docker/setup-buildx-action@v4 # Creates an empty builder.
+        if: github.event_name == 'schedule'
+      - uses: useblacksmith/setup-docker-builder@v2
+        if: github.event_name != 'schedule'
+        with:
+          cache-key: nibiru-multival-${{ runner.arch }}
+
+      - name: Download the WasmVM library that main built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: >-
+          contrib/scripts/build-wasmvm-source.sh --download linux amd64
+          temp/wasmvm/source-cranelift/lib/linux_amd64
+
       # A step timeout, so the log steps below still run if a node hangs.
-      - name: "Run just chaos determinism-all"
+      - name: "Run just chaos ${{ matrix.check }}"
         timeout-minutes: 45
         shell: bash
         # Logs go outside the repo, so they stay out of the Docker build
@@ -75,7 +102,7 @@ jobs:
         run: |
           LOG_DIR="$RUNNER_TEMP/determinism"
           mkdir -p "$LOG_DIR"
-          just chaos determinism-all 2>&1 | tee "$LOG_DIR/determinism.log"
+          just chaos ${{ matrix.check }} 2>&1 | tee "$LOG_DIR/determinism.log"
 
       # determinism.sh prints the logs of stopped nodes and removes the
       # network on exit. This step covers a timeout or cancel, where the
@@ -97,7 +124,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: determinism-logs
+          name: ${{ matrix.check }}-logs
           path: ${{ runner.temp }}/determinism/
           if-no-files-found: ignore
           retention-days: 14
@@ -109,21 +136,11 @@ jobs:
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       issues: write
     steps:
-      - name: "Open or update the nightly determinism failure issue"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          TITLE: "ci(chaosnet): Nightly determinism run failed"
-        shell: bash
-        run: |
-          body="Nightly \`just chaos determinism-all\` failed on ${GITHUB_SHA}: ${RUN_URL}"
-          number="$(gh issue list --state open --label Z-ci \
-            --search "in:title \"$TITLE\"" --json number --jq '.[0].number')"
-          if [[ -n "$number" ]]; then
-            gh issue comment "$number" --body "$body"
-          else
-            gh issue create --title "$TITLE" --label Z-ci --body "$body"
-          fi
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/report-daily-failure
+        with:
+          title: "ci(chaosnet): Nightly determinism run failed"
+          what: "`just chaos determinism-all`"
