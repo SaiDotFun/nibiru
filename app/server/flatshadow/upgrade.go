@@ -95,6 +95,17 @@ func planAt(db dbm.DB, height int64) (plan upgradetypes.Plan, err error) {
 	store.SetLazyLoading(true)
 	store.MountStoreWithDB(upgradeKey, types.StoreTypeIAVL, nil)
 	store.MountStoreWithDB(wasmKey, types.StoreTypeIAVL, nil)
+	// LoadVersion checks the complete historical layout. The two stores
+	// above are required even if the commit metadata omits one of them.
+	info, err := store.GetCommitInfo(height)
+	if err != nil {
+		return plan, err
+	}
+	for _, entry := range info.StoreInfos {
+		if entry.Name != upgradeKey.Name() && entry.Name != wasmKey.Name() {
+			store.MountStoreWithDB(types.NewKVStoreKey(entry.Name), types.StoreTypeIAVL, nil)
+		}
+	}
 	if err := store.LoadVersion(height); err != nil {
 		return plan, err
 	}

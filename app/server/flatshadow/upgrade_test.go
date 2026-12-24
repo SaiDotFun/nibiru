@@ -103,6 +103,7 @@ func TestCommittedPlanWithoutTheContract(t *testing.T) {
 	store := rootmulti.NewStore(db, log.NewNopLogger())
 	store.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
 	store.MountStoreWithDB(types.NewKVStoreKey(wasmtypes.StoreKey), types.StoreTypeIAVL, nil)
+	store.MountStoreWithDB(types.NewKVStoreKey("bank"), types.StoreTypeIAVL, nil)
 	require.NoError(t, store.LoadLatestVersion())
 	store.Commit()
 	plan, err = committedPlan(db)
@@ -137,4 +138,17 @@ func TestThePlanAtAPrunedHeight(t *testing.T) {
 	require.ErrorIs(t, s.planned(failed), errUpgradePlanned, "the last answer")
 	s.planReadAt = time.Now().Add(-2 * statusStale)
 	require.Equal(t, failed, s.planned(failed), "reads keep failing")
+}
+
+// The absence of a required tree cannot be treated as the absence of a plan.
+func TestPlanRejectsIncompleteSource(t *testing.T) {
+	for _, name := range []string{upgradetypes.StoreKey, wasmtypes.StoreKey} {
+		db := dbm.NewMemDB()
+		store := rootmulti.NewStore(db, log.NewNopLogger())
+		store.MountStoreWithDB(types.NewKVStoreKey(name), types.StoreTypeIAVL, nil)
+		require.NoError(t, store.LoadLatestVersion())
+		store.Commit()
+		_, err := committedPlan(db)
+		require.ErrorContains(t, err, "extra persistent stores")
+	}
 }
