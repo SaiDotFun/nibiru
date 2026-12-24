@@ -1081,13 +1081,28 @@ func (rs *Store) CheckStoreLayout(height int64) error {
 	return nil
 }
 
-// RollbackToVersion delete the versions after `target` and update the latest version.
-func (rs *Store) RollbackToVersion(target int64) error {
+// CheckRollback checks every tree before the node rewinds any of them.
+// Pruning can remove an IAVL version while its commit metadata still exists.
+func (rs *Store) CheckRollback(target int64) error {
 	if target <= 0 {
 		return fmt.Errorf("invalid rollback height target: %d", target)
 	}
 
 	if err := rs.CheckStoreLayout(target); err != nil {
+		return err
+	}
+
+	for key, store := range rs.stores {
+		if store.GetStoreType() == types.StoreTypeIAVL && !rs.GetCommitKVStore(key).(*iavl.Store).VersionExists(target) {
+			return fmt.Errorf("store %q has no version at height %d", key.Name(), target)
+		}
+	}
+	return nil
+}
+
+// RollbackToVersion deletes versions after target and updates the latest version.
+func (rs *Store) RollbackToVersion(target int64) error {
+	if err := rs.CheckRollback(target); err != nil {
 		return err
 	}
 

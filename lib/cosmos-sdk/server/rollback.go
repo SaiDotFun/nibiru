@@ -37,8 +37,8 @@ application.
 			app := appCreator(ctx.Logger, db, nil, ctx.Viper)
 			store := app.CommitMultiStore()
 			var check func(int64) error
-			if checker, ok := store.(interface{ CheckStoreLayout(int64) error }); ok {
-				check = checker.CheckStoreLayout
+			if checker, ok := store.(interface{ CheckRollback(int64) error }); ok {
+				check = checker.CheckRollback
 			}
 			height, hash, err := tmcmd.RollbackStateWithPreflight(ctx.Config, removeBlock, check)
 			if err != nil {
