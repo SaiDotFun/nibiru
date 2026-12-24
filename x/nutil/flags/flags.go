@@ -216,7 +216,6 @@ const (
 	FlagTimeoutHeight    = sdkflags.FlagTimeoutHeight
 	FlagKeyType          = sdkflags.FlagKeyType
 	FlagFeePayer         = sdkflags.FlagFeePayer
-	FlagFeeGranter       = sdkflags.FlagFeeGranter
 	FlagReverse          = sdkflags.FlagReverse
 	FlagTip              = sdkflags.FlagTip
 	FlagAux              = sdkflags.FlagAux

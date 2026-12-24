@@ -8,6 +8,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
+	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -47,6 +48,15 @@ func TestRetiredFeegrantTxDecodes(t *testing.T) {
 	require.IsType(t, &feegrant.BasicAllowance{}, allowance)
 	require.Equal(t, granter, decoded.(sdk.FeeTx).FeeGranter())
 
+	for name, expected := range map[string]txtypes.MsgResponse{
+		"GrantAllowance":  &feegrant.MsgGrantAllowanceResponse{},
+		"RevokeAllowance": &feegrant.MsgRevokeAllowanceResponse{},
+	} {
+		var response txtypes.MsgResponse
+		wire := &codectypes.Any{TypeUrl: "/cosmos.feegrant.v1beta1.Msg" + name + "Response"}
+		require.NoError(t, nibiru.InterfaceRegistry().UnpackAny(wire, &response))
+		require.IsType(t, expected, response)
+	}
 	for _, msg := range msgs {
 		require.Nil(t, nibiru.MsgServiceRouter().Handler(msg))
 	}

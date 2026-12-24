@@ -79,5 +79,5 @@ func TestSDKCommandRejectsFeeGranter(t *testing.T) {
 	require.Empty(t, rest)
 	require.NotContains(t, deposit.UsageString(), "--fee-granter")
 	root.SetArgs(append(path, "1", "1unibi", "--fee-granter=sponsor", "--generate-only"))
-	require.ErrorContains(t, root.Execute(), "omit --fee-granter")
+	require.ErrorContains(t, root.Execute(), "unknown flag: --fee-granter")
 }
