@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/big"
 
+	dbm "github.com/cometbft/cometbft-db"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	core "github.com/ethereum/go-ethereum/core"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
@@ -42,6 +43,19 @@ func NewTestDeps() TestDeps {
 	return TestDeps{
 		App:       app,
 		ctxInit:   ctx,
+		EvmKeeper: app.EvmKeeper,
+		GenState:  evm.DefaultGenesisState(),
+		Sender:    NewEthPrivAcc(),
+	}
+}
+
+// NewTestDepsWithDB is NewTestDeps on a given database, for tests that open the
+// app again. It leaves out the default oracle prices.
+func NewTestDepsWithDB(db dbm.DB) TestDeps {
+	app, _ := testapp.NewNibiruTestAppWithDB(db, nil)
+	return TestDeps{
+		App:       app,
+		ctxInit:   testapp.NewContext(app).WithChainID(eth.EIP155ChainID_Testnet),
 		EvmKeeper: app.EvmKeeper,
 		GenState:  evm.DefaultGenesisState(),
 		Sender:    NewEthPrivAcc(),

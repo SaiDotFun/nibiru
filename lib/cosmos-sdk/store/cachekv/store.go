@@ -31,6 +31,7 @@ type Store struct {
 	unsortedCache map[string]struct{}
 	sortedCache   internal.BTree // always ascending sorted
 	parent        types.KVStore
+	undo          *UndoLog // see SetUndoLog
 }
 
 var _ types.CacheKVStore = (*Store)(nil)
@@ -76,6 +77,7 @@ func (store *Store) Set(key []byte, value []byte) {
 	types.AssertValidKey(key)
 	types.AssertValidValue(value)
 
+	store.undo.record(store, key)
 	store.setCacheValue(key, value, true)
 }
 
@@ -91,6 +93,7 @@ func (store *Store) Delete(key []byte) {
 	defer store.mtx.Unlock()
 
 	types.AssertValidKey(key)
+	store.undo.record(store, key)
 	store.setCacheValue(key, nil, true)
 }
 

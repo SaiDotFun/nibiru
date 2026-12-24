@@ -52,6 +52,7 @@ type Keeper struct {
 	wasm20AliasStorage Wasm20AliasStorage
 	boundPrecompileABI func(sdk.Context) bool
 	logLimitActive     func(sdk.Context) bool
+	flatSnapshots      bool
 
 	ethCallGasCap   uint64
 	ethCallTimeout  time.Duration
