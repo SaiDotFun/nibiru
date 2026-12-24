@@ -72,6 +72,7 @@ type Store struct {
 
 	mu             sync.RWMutex // guards the fields below
 	stores         map[types.StoreKey]types.CommitKVStore
+	snapshotHeader snapshotHeader
 	lastCommitInfo *types.CommitInfo // nil until loaded
 	source         types.CommitID    // IAVL's last commit, or zero
 

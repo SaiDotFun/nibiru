@@ -15,7 +15,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
@@ -331,20 +330,17 @@ func CloseStore(app any) (func() error, error) {
 	return nil, errors.New("--" + StoreFlag + ": the application did not select the flat store")
 }
 
-// RestoreTime supplies the timestamp of the snapshot height from the verified
-// BFT header. The peer supplies the records but cannot vouch for the clock.
-func RestoreTime(app any) func(sm.State) error {
+// SnapshotHeader passes the verified BFT header to the flat store.
+func SnapshotHeader(app any) func(int64, []byte, time.Time) {
 	a, ok := app.(App)
 	if !ok {
 		return nil
 	}
 	store, ok := a.GetBaseApp().CommitMultiStore().(interface {
-		RestoreBlockTime(int64, []byte, time.Time) error
+		SetSnapshotHeader(int64, []byte, time.Time)
 	})
 	if !ok {
 		return nil
 	}
-	return func(state sm.State) error {
-		return store.RestoreBlockTime(state.LastBlockHeight, state.AppHash, state.LastBlockTime)
-	}
+	return store.SetSnapshotHeader
 }

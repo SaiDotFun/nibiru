@@ -17,7 +17,6 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
@@ -29,7 +28,7 @@ import (
 
 // The retirement and the first flat commit must occur at distinct heights.
 // Keep the legacy IAVL database through the switch. The joining node receives
-// only a trusted app hash and chunks from the first flat snapshot.
+// the verified header and chunks from the first flat snapshot.
 func TestRetirementThenFlatSwitch(t *testing.T) {
 	const switchAt = 8
 	home := t.TempDir()
@@ -129,6 +128,10 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	offer, err := join.ABCIServer().OfferSnapshot(t.Context(), &abci.RequestOfferSnapshot{Snapshot: &wire, AppHash: trusted.Hash})
 	require.NoError(t, err)
 	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
+	onHeader := flatshadow.SnapshotHeader(join)
+	require.NotNil(t, onHeader)
+	require.Nil(t, flatshadow.SnapshotHeader(control))
+	onHeader(h.Height, trusted.Hash, h.Time)
 	for i := range snap.Chunks {
 		chunk, err := flat.SnapshotManager().LoadChunk(snap.Height, snap.Format, i)
 		require.NoError(t, err)
@@ -137,10 +140,6 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 		require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, applied.Result)
 	}
 	require.Equal(t, trusted, join.LastCommitID())
-	restoreTime := flatshadow.RestoreTime(join)
-	require.NotNil(t, restoreTime)
-	require.Nil(t, flatshadow.RestoreTime(control))
-	require.NoError(t, restoreTime(sm.State{LastBlockHeight: h.Height, LastBlockTime: h.Time, AppHash: trusted.Hash}))
 	closeJoin()
 	closeFlat()
 	flat, closeFlat = openRetiredFlat(t, home, false, false)

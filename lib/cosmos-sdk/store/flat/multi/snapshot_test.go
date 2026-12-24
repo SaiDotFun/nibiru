@@ -42,27 +42,28 @@ func TestSnapshotRestore(t *testing.T) {
 	require.ErrorIs(t, restore(target, []byte("wrong")), snapshot.ErrAppHash)
 	require.Zero(t, target.LatestVersion())
 
+	// No verified timestamp or a mismatched header must leave the database empty.
+	stamp := time.Unix(1800000000, 123).UTC()
+	for _, header := range []snapshotHeader{{}, {2, want.Hash, stamp}, {1, []byte("wrong"), stamp}, {1, want.Hash, time.Time{}}} {
+		target.SetSnapshotHeader(header.height, header.hash, header.timestamp)
+		require.ErrorContains(t, restore(target, want.Hash), "verified header")
+		target = load(t, db, "acc", "bank", "empty")
+		require.Zero(t, target.LatestVersion())
+	}
+
 	// The process stops before the extensions are restored.
+	target.SetSnapshotHeader(1, want.Hash, stamp)
 	require.NoError(t, restore(target, want.Hash))
 	require.Equal(t, want, target.LastCommitID())
 	target = load(t, db, "acc", "bank", "empty")
 	require.Zero(t, target.LatestVersion(), "unfinished state must not load")
 	requireState(t, state{"acc": {}, "bank": {}, "empty": {}}, target.kv)
 
+	target.SetSnapshotHeader(1, want.Hash, stamp)
 	require.NoError(t, restore(target, want.Hash))
 	require.NoError(t, target.FinishRestore())
-	stamp := time.Unix(1800000000, 123).UTC()
-	require.Error(t, target.RestoreBlockTime(2, want.Hash, stamp))
-	require.Error(t, target.RestoreBlockTime(1, []byte("wrong"), stamp))
-	require.Error(t, target.RestoreBlockTime(1, want.Hash, time.Time{}))
-	info, err := target.GetCommitInfo(1)
-	require.NoError(t, err)
-	require.True(t, info.Timestamp.IsZero())
-	require.NoError(t, target.RestoreBlockTime(1, want.Hash, stamp))
-	require.NoError(t, target.RestoreBlockTime(1, want.Hash, stamp))
-	require.Error(t, target.RestoreBlockTime(1, want.Hash, stamp.Add(time.Second)))
 	target = load(t, db, "acc", "bank", "empty")
-	info, err = target.GetCommitInfo(1)
+	info, err := target.GetCommitInfo(1)
 	require.NoError(t, err)
 	require.Equal(t, stamp, info.Timestamp)
 	require.Equal(t, want, target.LastCommitID())
