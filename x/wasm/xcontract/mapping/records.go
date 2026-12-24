@@ -60,3 +60,12 @@ func BankRecords(key storetypes.StoreKey, blocked []string) RecordsFunc {
 		return err
 	}
 }
+
+// EvidenceRecords streams x-slashing's evidence records from the x/evidence
+// store; activate it with SlashingRecords into the same contract.
+func EvidenceRecords(key storetypes.StoreKey) RecordsFunc {
+	return func(ctx sdk.Context, emit xcontract.Emit) error {
+		_, err := MapEvidence(ctx.KVStore(key), Sink(emit))
+		return err
+	}
+}

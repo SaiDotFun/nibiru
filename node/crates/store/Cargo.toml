@@ -4,5 +4,25 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# A disk in memory that can lose power or hold a sync, for tests in other crates.
+testdisk = []
+
 [dependencies]
+flate2 = "1"
 nibiru-node-types.workspace = true
+nibiru-node-commitment = { path = "../commitment" }
+nibiru-std.workspace = true
+prost.workspace = true
+redb = "5.0.1"
+sha2 = "0.10"
+
+[dev-dependencies]
+hex = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+
+[[bench]]
+name = "store"
+harness = false

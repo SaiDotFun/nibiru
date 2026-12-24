@@ -7,9 +7,11 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
+	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
 
 // EncodingConfig specifies the concrete encoding types to use for a given app.
@@ -44,7 +46,7 @@ func MakeEncodingConfig() EncodingConfig {
 }
 
 // RegisterRetiredTypes registers the messages of removed modules (authz,
-// feegrant and devgas) so transactions in old blocks still decode. No handler runs them.
+// feegrant, devgas, crisis and the native oracle) so transactions in old blocks still decode. No handler runs them.
 func RegisterRetiredTypes(amino *codec.LegacyAmino, registry types.InterfaceRegistry) {
 	authz.RegisterLegacyAminoCodec(amino)
 	authz.RegisterInterfaces(registry)
@@ -52,4 +54,8 @@ func RegisterRetiredTypes(amino *codec.LegacyAmino, registry types.InterfaceRegi
 	feegrant.RegisterInterfaces(registry)
 	devgastypes.RegisterLegacyAminoCodec(amino)
 	devgastypes.RegisterInterfaces(registry)
+	crisistypes.RegisterLegacyAminoCodec(amino)
+	crisistypes.RegisterInterfaces(registry)
+	oracletypes.RegisterLegacyAminoCodec(amino)
+	oracletypes.RegisterInterfaces(registry)
 }

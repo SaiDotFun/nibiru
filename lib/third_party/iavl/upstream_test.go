@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	dbm "github.com/cometbft/cometbft-db"
+	ics23 "github.com/confio/ics23/go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,11 +60,53 @@ func feedTree(t *testing.T, h hash.Hash, tree *ImmutableTree) {
 	require.NoError(t, err)
 	feed(h, root)
 	feedInt(h, tree.Size())
+	var keys [][]byte
 	_, err = tree.Iterate(func(k, v []byte) bool {
 		feed(h, k, v)
+		keys = append(keys, k)
 		return false
 	})
 	require.NoError(t, err)
+	feedProofs(t, h, tree, root, keys)
+}
+
+// feedProofs hashes membership proofs for every eighth key and
+// nonmembership proofs next to them and past the last key, since
+// eth_getProof serves these bytes for heights kept in IAVL.
+func feedProofs(t *testing.T, h hash.Hash, tree *ImmutableTree, root []byte, keys [][]byte) {
+	if len(keys) == 0 {
+		return
+	}
+	for i := 0; i < len(keys); i += 8 {
+		k := keys[i]
+		v, err := tree.Get(k)
+		require.NoError(t, err)
+		proof, err := tree.GetMembershipProof(k)
+		require.NoError(t, err)
+		if hasValues(proof.GetExist()) {
+			require.True(t, ics23.VerifyMembership(ics23.IavlSpec, root, proof, k, v))
+		}
+		bz, err := proof.Marshal()
+		require.NoError(t, err)
+		feed(h, []byte{'p'}, k, bz)
+		feedAbsent(t, h, tree, root, append(append([]byte(nil), k...), 0))
+	}
+	feedAbsent(t, h, tree, root, append(append([]byte(nil), keys[len(keys)-1]...), 0xff))
+}
+
+func feedAbsent(t *testing.T, h hash.Hash, tree *ImmutableTree, root, k []byte) {
+	if has, err := tree.Has(k); err != nil || has {
+		require.NoError(t, err)
+		return
+	}
+	proof, err := tree.GetNonMembershipProof(k)
+	require.NoError(t, err)
+	if n := proof.GetNonexist(); hasValues(n.Left) && hasValues(n.Right) {
+		require.True(t, ics23.VerifyNonMembership(ics23.IavlSpec, root, proof, k))
+	}
+	bz, err := proof.Marshal()
+	require.NoError(t, err)
+	feed(h, []byte{'n'}, k, bz)
 }
 
 // feedExport hashes the export stream and checks that importing it into
@@ -188,6 +231,12 @@ func runTrace(t *testing.T, seed int64, db dbm.DB) trace {
 	}
 	out.Digest = hex.EncodeToString(h.Sum(nil))
 	return out
+}
+
+// hasValues reports whether ics23 can check p: ics23 v0.9.0 rejects a leaf
+// with an empty value, which IAVL stores (upstream behaves the same).
+func hasValues(p *ics23.ExistenceProof) bool {
+	return p == nil || len(p.Value) > 0
 }
 
 func bit(b bool) byte {

@@ -7,7 +7,7 @@
 | [x/bank](./bank.md)         | Facilitates token transfers between accounts and tracks account balances for various denominations.                          |
 | [x/capability](./capability.md)   | Provides a framework for managing capabilities and secure access to resources within the Nibiru ecosystem.                   |
 | [x/consensus](./consensus.md)    | Functionality to modify CometBFT's ABCI consensus params.         |
-| [x/crisis](./crisis.md)       | Handles potential failures and emergency situations to maintain the stability and integrity of the Nibiru network.          |
+| [x/crisis](./crisis.md)       | Removed. Its message fails; the types stay so old transactions decode.                                                       |
 | [x/distribution](./distribution.md) | Manages the distribution of rewards, including staking rewards and transaction fees, to validators and delegators.           |
 | [x/evidence](./evidence.md)     | Handles evidence of misbehavior committed by validators, ensuring the integrity and security of the Nibiru network.         |
 | [x/gov](./gov.md)          | Enables decentralized governance and decision-making on the Nibiru network through proposals and voting.                     |

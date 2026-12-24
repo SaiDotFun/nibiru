@@ -220,6 +220,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32637268377fc7b10a8c6d51de3e7fba1ce5dd371a96e342b34e6078db558e7f"
 
 [[package]]
+name = "bench-bank"
+version = "0.1.0"
+dependencies = [
+ "nibiru-std",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -981,6 +988,17 @@ dependencies = [
  "rand_core 0.5.1",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "cutover-reader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4323,6 +4341,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-bank"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "hex",
+ "nibiru-std",
+ "prost 0.12.6",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "x-consensus"
 version = "0.1.0"
 dependencies = [
@@ -4334,10 +4367,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-distribution"
+version = "0.1.0"
+dependencies = [
+ "nibiru-std",
+ "serde",
+ "serde_json",
+ "x-staking",
+]
+
+[[package]]
 name = "x-epochs"
 version = "0.1.0"
 dependencies = [
  "nibiru-std",
+]
+
+[[package]]
+name = "x-gov"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "nibiru-std",
+ "prost 0.12.6",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -4350,6 +4406,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-slashing"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "nibiru-std",
+ "prost 0.12.6",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "x-staking",
+]
+
+[[package]]
+name = "x-staking"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "hex",
+ "nibiru-std",
+ "prost 0.12.6",
+ "prost-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "x-sudo"
 version = "0.1.0"
 dependencies = [
@@ -4357,6 +4444,15 @@ dependencies = [
  "hex",
  "nibiru-std",
  "schemars",
+ "serde",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "x-tokenfactory"
+version = "0.1.0"
+dependencies = [
+ "nibiru-std",
  "serde",
  "thiserror 1.0.69",
 ]

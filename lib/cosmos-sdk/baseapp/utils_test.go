@@ -31,12 +31,7 @@ import (
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/mempool"
 	signingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 )
 
 var (

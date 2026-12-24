@@ -116,6 +116,72 @@ impl Summary {
     }
 }
 
+/// Computes a summary from all of a store's records in ascending key order, for
+/// a restore or a full check.
+pub struct Builder {
+    store: String,
+    sum: Summary,
+    /// Records not yet hashed, collected so that threads can share the work.
+    pending: Vec<Change>,
+    last: Option<Vec<u8>>,
+}
+
+/// A key was not greater than the one before it.
+#[derive(Debug, thiserror::Error)]
+#[error("a key in store {store:?} is repeated or out of order")]
+pub struct OutOfOrder {
+    store: String,
+}
+
+impl Builder {
+    pub fn new(store: &str) -> Self {
+        let (sum, pending) = (Summary::default(), Vec::new());
+        Self {
+            store: store.into(),
+            sum,
+            pending,
+            last: None,
+        }
+    }
+
+    pub fn store(&self) -> &str {
+        &self.store
+    }
+
+    pub fn add(
+        &mut self,
+        key: Vec<u8>,
+        value: Vec<u8>,
+    ) -> Result<(), OutOfOrder> {
+        let last = self.pending.last().map(|c| &c.key).or(self.last.as_ref());
+        if last.is_some_and(|last| *last >= key) {
+            return Err(OutOfOrder {
+                store: self.store.clone(),
+            });
+        }
+        self.pending.push(Change {
+            key,
+            old: None,
+            new: Some(value),
+        });
+        if self.pending.len() == 16 * MIN_CHANGES_PER_THREAD {
+            self.flush();
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Summary {
+        self.flush();
+        self.sum
+    }
+
+    fn flush(&mut self) {
+        self.sum.apply(&self.store, &self.pending);
+        self.last = self.pending.pop().map(|c| c.key).or(self.last.take());
+        self.pending.clear();
+    }
+}
+
 /// The summary of a single record.
 fn record(store: &str, key: &[u8], value: &[u8]) -> Summary {
     let mut hash = blake3::Hasher::new();

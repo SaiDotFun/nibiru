@@ -1,0 +1,29 @@
+[package]
+name = "nibiru-bft-reactor"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nibiru-bft = { path = "../bft" }
+nibiru-bft-consensus = { path = "../bft-consensus" }
+nibiru-bft-p2p = { path = "../bft-p2p" }
+nibiru-bft-state = { path = "../bft-state" }
+nibiru-bft-types = { path = "../bft-types" }
+nibiru-bft-wal = { path = "../bft-wal" }
+prost.workspace = true
+rand = "0.8"
+thiserror.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+ed25519-consensus = "2.1"
+hex = "0.4"
+libc = "0.2"
+nibiru-bft-crypto = { path = "../bft-crypto" }
+nibiru-bft-evidence = { path = "../bft-evidence" }
+nibiru-node-abci = { path = "../abci" }
+nibiru-node-types.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }

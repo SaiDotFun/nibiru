@@ -3,9 +3,6 @@ module github.com/NibiruChain/nibiru/v2
 go 1.27.0
 
 require (
-	cosmossdk.io/api v1.0.0
-	cosmossdk.io/core v1.1.0
-	cosmossdk.io/depinject v1.2.1
 	cosmossdk.io/errors v1.1.0
 	cosmossdk.io/log v1.6.1
 	cosmossdk.io/math v1.5.3
@@ -21,7 +18,6 @@ require (
 	github.com/chzyer/readline v1.5.1
 	github.com/cloudflare/circl v1.6.3
 	github.com/cockroachdb/pebble v1.1.5
-	github.com/coinbase/rosetta-sdk-go/types v1.7.2
 	// Consenus Engine
 	github.com/cometbft/cometbft-db v0.11.0
 	github.com/confio/ics23/go v0.9.0
@@ -35,7 +31,6 @@ require (
 	github.com/cosmos/iavl v0.21.0-beta.1
 	github.com/cosmos/ics23/go v0.10.0
 	github.com/cosmos/ledger-cosmos-go v1.0.0
-	github.com/cosmos/rosetta-sdk-go v0.10.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/distribution/reference v0.6.0
@@ -62,7 +57,6 @@ require (
 	github.com/holiman/uint256 v1.3.2
 	github.com/huandu/skiplist v1.2.0
 	github.com/improbable-eng/grpc-web v0.15.0
-	github.com/jhump/protoreflect v1.18.1
 	github.com/lib/pq v1.10.9
 	github.com/manifoldco/promptui v0.9.0
 	github.com/minio/highwayhash v1.0.3
@@ -174,7 +168,6 @@ require (
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackpal/go-nat-pmp v1.0.2 // indirect
 	github.com/jbenet/go-context v0.0.0-20150711004518-d14ea06fba99 // indirect
-	github.com/jhump/protoreflect/v2 v2.0.0-beta.1 // indirect
 	github.com/kcalvinalvin/anet v0.0.0-20251112173137-d8ddc1f6dbee // indirect
 	github.com/kevinburke/ssh_config v1.2.0 // indirect
 	github.com/klauspost/compress v1.20.1 // indirect
@@ -184,7 +177,6 @@ require (
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/mattn/go-runewidth v0.0.13 // indirect
-	github.com/mitchellh/mapstructure v1.5.0 // indirect
 	github.com/moby/sys/user v0.4.1 // indirect
 	github.com/mtibben/percent v0.2.1 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
@@ -237,8 +229,6 @@ require (
 
 // Replace block for Nibiru
 replace (
-	cosmossdk.io/api => cosmossdk.io/api v0.3.1
-
 	// In-tree copies of cosmossdk.io modules at the versions required above.
 	cosmossdk.io/errors => ./lib/third_party/cosmossdk/errors
 	cosmossdk.io/log => ./lib/third_party/cosmossdk/log

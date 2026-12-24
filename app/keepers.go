@@ -18,8 +18,6 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
-	crisiskeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/keeper"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	evidencekeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
@@ -50,7 +48,6 @@ import (
 	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
 	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
 	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
-	ibcmock "github.com/NibiruChain/nibiru/v2/lib/ibc-go/testing/mock"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -68,8 +65,6 @@ import (
 	epochskeeper "github.com/NibiruChain/nibiru/v2/x/epochs/keeper"
 	inflationtypes "github.com/NibiruChain/nibiru/v2/x/mint"
 	inflationkeeper "github.com/NibiruChain/nibiru/v2/x/mint/keeper"
-	oraclekeeper "github.com/NibiruChain/nibiru/v2/x/oracle/keeper"
-	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 	tokenfactorykeeper "github.com/NibiruChain/nibiru/v2/x/tokenfactory/keeper"
 	tokenfactorytypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 )
@@ -81,7 +76,6 @@ type AppKeepers struct {
 
 	capabilityKeeper *capabilitykeeper.Keeper
 	slashingKeeper   slashingkeeper.Keeper
-	crisisKeeper     *crisiskeeper.Keeper
 	paramsKeeper     paramskeeper.Keeper
 
 	// --------------------------------------------------------------------
@@ -137,9 +131,9 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	app.ScopedICAHostKeeper = app.capabilityKeeper.ScopeToModule(icahosttypes.SubModuleName)
 	app.ScopedTransferKeeper = app.capabilityKeeper.ScopeToModule(ibctransfertypes.ModuleName)
 
-	// NOTE: the IBC mock keeper and application module is used only for testing core IBC. Do
-	// not replicate if you do not need to test core IBC or light clients.
-	_ = app.capabilityKeeper.ScopeToModule(ibcmock.ModuleName)
+	// The IBC mock module's scope ("mock", ibcmock.ModuleName) stays in
+	// capability state. A literal keeps lib/ibc-go/testing out of nibid.
+	_ = app.capabilityKeeper.ScopeToModule("mock")
 
 	app.ScopedWasmKeeper = app.capabilityKeeper.ScopeToModule(wasmtypes.ModuleName)
 
@@ -166,11 +160,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	homePath := cast.ToString(appOpts.Get(flags.FlagHome))
 
 	// ---------------------------------- Nibiru Chain x/ keepers
-	app.OracleKeeper = oraclekeeper.NewKeeper(
-		app.appCodec,
-		app.keys[oracletypes.StoreKey],
-		app.AccountKeeper,
-	)
 	app.InflationKeeper = inflationkeeper.NewKeeper(
 		app.appCodec,
 		app.keys[inflationtypes.StoreKey],
@@ -190,6 +179,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 			app.InflationKeeper.Hooks(),
 		),
 	)
+	app.EpochsKeeper.SetWasmKeeper(&app.WasmKeeper)
 	evmKeeper := evmstate.NewKeeper(
 		app.appCodec,
 		app.keys[evm.StoreKey],
@@ -311,7 +301,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		XKeeper:          &app.WasmKeeper,
 		XBank:            app.BankKeeper,
 		XAccounts:        app.AccountKeeper,
-		TxDecoder:        app.txConfig.TxDecoder(),
 		XQueries: map[string]wasmkeeper.CustomQuerier{
 			"x/mint": app.InflationKeeper.HostQuery,
 		},
@@ -449,7 +438,6 @@ func initSubspace(
 	paramsKeeper.Subspace(distrtypes.ModuleName)
 	paramsKeeper.Subspace(slashingtypes.ModuleName)
 	paramsKeeper.Subspace(govtypes.ModuleName)
-	paramsKeeper.Subspace(crisistypes.ModuleName)
 
 	// ibc params keepers
 	paramsKeeper.Subspace(ibctransfertypes.ModuleName)

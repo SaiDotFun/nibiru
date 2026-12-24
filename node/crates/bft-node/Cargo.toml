@@ -1,0 +1,46 @@
+[package]
+name = "nibiru-bft-node"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hex = "0.4"
+http-body-util = "0.1"
+humantime = "2"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+nibiru-bft = { path = "../bft" }
+nibiru-bft-blocksync = { path = "../bft-blocksync" }
+nibiru-bft-consensus = { path = "../bft-consensus" }
+nibiru-bft-crypto = { path = "../bft-crypto" }
+nibiru-bft-evidence = { path = "../bft-evidence" }
+nibiru-bft-light = { path = "../bft-light" }
+nibiru-bft-mempool = { path = "../bft-mempool" }
+nibiru-bft-p2p = { path = "../bft-p2p" }
+nibiru-bft-pex = { path = "../bft-pex" }
+nibiru-bft-reactor = { path = "../bft-reactor" }
+nibiru-bft-state = { path = "../bft-state" }
+nibiru-bft-statesync = { path = "../bft-statesync" }
+nibiru-bft-types = { path = "../bft-types" }
+nibiru-bft-wal = { path = "../bft-wal" }
+nibiru-node-abci = { path = "../abci" }
+prometheus = { version = "0.14", default-features = false }
+rustix = { version = "1", features = ["fs"] }
+serde.workspace = true
+tokio = { version = "1", features = [
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json"] }
+
+[dev-dependencies]
+nibiru-node-types.workspace = true
+serde_json.workspace = true
+tempfile = "3"

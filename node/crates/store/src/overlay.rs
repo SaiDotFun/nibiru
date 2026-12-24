@@ -4,6 +4,10 @@ use std::ops::{Bound, Deref};
 
 use nibiru_node_types::{Batch, KvRead, KvWrite, Record, RecordIter, Result};
 
+/// A key and the pending write it had before a change. The outer `None` means
+/// that it had none.
+type Undo = (Vec<u8>, Option<Option<Vec<u8>>>);
+
 /// Uncommitted writes over a parent view.
 ///
 /// Branch in one of two ways:
@@ -19,9 +23,8 @@ use nibiru_node_types::{Batch, KvRead, KvWrite, Record, RecordIter, Result};
 pub struct Overlay<P> {
     parent: P,
     writes: Batch,
-    /// What `writes` held before each change made under a checkpoint. The
-    /// outer `None` means the key had no pending write.
-    undo: Vec<(Vec<u8>, Option<Option<Vec<u8>>>)>,
+    /// Every change made under a checkpoint, in order.
+    undo: Vec<Undo>,
     /// Open checkpoints, outermost first: id and `undo` length when opened.
     open: Vec<(u64, usize)>,
     next_id: u64,
@@ -143,7 +146,10 @@ impl<P: Deref<Target: KvRead>> KvRead for Overlay<P> {
             start.map_or(Bound::Unbounded, Bound::Included),
             end.map_or(Bound::Unbounded, Bound::Excluded),
         );
-        let writes = self.writes.range::<[u8], _>(bounds);
+        let writes = self
+            .writes
+            .range::<[u8], _>(bounds)
+            .map(|(k, v)| Ok((k.clone(), v.clone())));
         Ok(if reverse {
             Box::new(Merge::new(writes.rev(), parent, true))
         } else {
@@ -164,18 +170,19 @@ impl<P: Deref<Target: KvRead>> KvWrite for Overlay<P> {
     }
 }
 
-type Write<'a> = (&'a Vec<u8>, &'a Option<Vec<u8>>);
+type Write = (Vec<u8>, Option<Vec<u8>>);
 
-/// Two ordered iterators merged, with pending writes hiding parent records.
-struct Merge<'a, W: Iterator<Item = Write<'a>>> {
+/// Two ordered iterators merged, with writes hiding parent records. An error
+/// from either ends the iteration.
+pub(crate) struct Merge<'a, W: Iterator<Item = Result<Write>>> {
     writes: Peekable<W>,
     parent: Peekable<RecordIter<'a>>,
     reverse: bool,
     failed: bool,
 }
 
-impl<'a, W: Iterator<Item = Write<'a>>> Merge<'a, W> {
-    fn new(writes: W, parent: RecordIter<'a>, reverse: bool) -> Self {
+impl<'a, W: Iterator<Item = Result<Write>>> Merge<'a, W> {
+    pub(crate) fn new(writes: W, parent: RecordIter<'a>, reverse: bool) -> Self {
         Self {
             writes: writes.peekable(),
             parent: parent.peekable(),
@@ -183,22 +190,14 @@ impl<'a, W: Iterator<Item = Write<'a>>> Merge<'a, W> {
             failed: false,
         }
     }
-}
 
-impl<'a, W: Iterator<Item = Write<'a>>> Iterator for Merge<'a, W> {
-    type Item = Result<Record>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        while !self.failed {
+    fn step(&mut self) -> Option<Result<Record>> {
+        loop {
             let order = match (self.writes.peek(), self.parent.peek()) {
-                (Some((w, _)), Some(Ok((p, _)))) if self.reverse => p.cmp(w),
-                (Some((w, _)), Some(Ok((p, _)))) => (*w).cmp(p),
-                (Some(_), None) => Ordering::Less,
-                (_, Some(Err(_))) => {
-                    self.failed = true;
-                    Ordering::Greater
-                }
-                (None, _) => Ordering::Greater,
+                (Some(Ok((w, _))), Some(Ok((p, _)))) if self.reverse => p.cmp(w),
+                (Some(Ok((w, _))), Some(Ok((p, _)))) => w.cmp(p),
+                (Some(Err(_)), _) | (Some(_), None) => Ordering::Less,
+                (_, Some(Err(_))) | (None, _) => Ordering::Greater,
             };
             if order == Ordering::Greater {
                 return self.parent.next();
@@ -206,11 +205,25 @@ impl<'a, W: Iterator<Item = Write<'a>>> Iterator for Merge<'a, W> {
             if order == Ordering::Equal {
                 self.parent.next();
             }
-            if let Some((key, Some(value))) = self.writes.next() {
-                return Some(Ok((key.clone(), value.clone())));
+            match self.writes.next()? {
+                Ok((key, Some(value))) => return Some(Ok((key, value))),
+                Ok((_, None)) => {}
+                Err(e) => return Some(Err(e)),
             }
         }
-        None
+    }
+}
+
+impl<'a, W: Iterator<Item = Result<Write>>> Iterator for Merge<'a, W> {
+    type Item = Result<Record>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let item = self.step();
+        self.failed = matches!(item, Some(Err(_)));
+        item
     }
 }
 

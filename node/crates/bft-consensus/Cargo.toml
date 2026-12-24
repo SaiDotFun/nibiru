@@ -1,0 +1,12 @@
+[package]
+name = "nibiru-bft-consensus"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nibiru-bft-types = { path = "../bft-types" }
+thiserror.workspace = true
+
+[dev-dependencies]
+ed25519-consensus = "2.1"
