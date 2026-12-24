@@ -404,6 +404,51 @@ func TestMintSwitchKeepsDailyTotals(t *testing.T) {
 	require.EqualValues(t, 2, state.SkippedEpochs)
 }
 
+// TestMintPaysActivationDayAfterAllCallsFail upgrades at midday and makes every
+// contract call fail until the next day. That call must still pay the whole
+// activation day.
+func TestMintPaysActivationDayAfterAllCallsFail(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	start := ctx.BlockTime()
+	// Day 32 runs from start to start + 24h.
+	seedMintBoundary(t, chain, ctx.WithBlockTime(start.Add(24*time.Hour)))
+	params := chain.InflationKeeper.GetParams(ctx)
+	// 3,090 unibi per period, 103 per day.
+	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.003090")}
+	chain.InflationKeeper.Params.Set(ctx, params)
+	initial := chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount
+	const interval = mintmod.HarvestInterval
+	check := func(height int64, elapsed time.Duration, issued int64) {
+		t.Helper()
+		ctx = ctx.WithBlockHeight(height).WithBlockTime(start.Add(elapsed))
+		chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
+		require.Equal(t, initial.AddRaw(issued), chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)
+	}
+	require.NoError(t, chain.UpgradeKeeper.ScheduleUpgrade(ctx, upgradetypes.Plan{
+		Name: upgrades.UpgradeMintWasm.UpgradeName, Height: interval + 1,
+	}))
+	check(interval+1, 12*time.Hour, 0)
+	addr, active := chain.InflationKeeper.ContractAddr(ctx)
+	require.True(t, active)
+
+	// The contract rejects its caller while the stored adapter is wrong.
+	store := ctx.KVStore(chain.GetKey(wasmtypes.StoreKey))
+	key := append(wasmtypes.GetContractStorePrefix(addr), []byte("adapter")...)
+	adapter := store.Get(key)
+	require.NotEmpty(t, adapter)
+	store.Set(key, []byte(`"nobody"`))
+	check(2*interval, 18*time.Hour, 0)
+	check(2*interval+1, 24*time.Hour, 0) // The close of day 32 fails.
+	store.Set(key, adapter)
+
+	check(3*interval, 36*time.Hour, 103+51) // All of day 32 and half of day 33.
+	check(4*interval, 48*time.Hour, 2*103)
+	state, err := chain.InflationKeeper.ContractState(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.Period)
+	require.EqualValues(t, 2, state.SkippedEpochs)
+}
+
 // TestEpochsBeginBlockBeforeMint pins the order the harvest relies on: it
 // reads the day epoch after epochs has rolled it, or it would harvest the old day.
 func TestEpochsBeginBlockBeforeMint(t *testing.T) {

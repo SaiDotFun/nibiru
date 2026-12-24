@@ -108,6 +108,10 @@ Deploy the matching module reader VM and Go host before activating this
 bytecode. The node pins the mint code at activation and restores its pin
 on startup. The custom permission query remains in Go.
 
+The upgrade handler then sends a harvest with zero elapsed time. It pays
+nothing and stores a cursor for the current day, so that day is still paid
+if every call fails until a later day.
+
 The embedded checksum and predicted address change with this build.
 The upgrade targets native inflation state. It cannot replace a running
 instance of the earlier adminless draft. A chain that activated that
