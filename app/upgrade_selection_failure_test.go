@@ -33,6 +33,8 @@ import (
 // governance-authorized replacement. Mocked errors alone would not exercise
 // the complete VM error classification and persistence path.
 func TestUpgradeSelectionFailureIsTerminalUntilGovernanceReplacement(t *testing.T) {
+	// Not the shared app: exporting genesis reads the 08-wasm store through a
+	// key that is global to the process and belongs to the app created last.
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	ctx = ctx.WithBlockHeight(100).WithBlockTime(time.Unix(1_800_000_000, 0).UTC())
 	k := chain.UpgradeKeeper

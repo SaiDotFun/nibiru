@@ -15,7 +15,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 )
 
@@ -23,7 +22,7 @@ import (
 // pool after an epoch ends is greater than the amount before the epoch ends
 // with the default module parameters.
 func TestEpochIdentifierAfterEpochEnd(t *testing.T) {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := setup()
 
 	params := nibiruApp.InflationKeeper.GetParams(ctx)
 	params.InflationEnabled = true
@@ -41,7 +40,7 @@ func TestEpochIdentifierAfterEpochEnd(t *testing.T) {
 // the number of skipped epochs are accurately updated and that skipped epochs
 // are handled correctly.
 func TestPeriodChangesSkippedEpochsAfterEpochEnd(t *testing.T) {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := setup()
 	inflationKeeper := nibiruApp.InflationKeeper
 
 	testCases := []struct {
@@ -215,7 +214,7 @@ func TestManual(t *testing.T) {
 	// We turn it off again and check if the balance is not increasing
 	// We turn it on again and check if the balance is increasing again with the correct amount
 
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := setup()
 	inflationKeeper := nibiruApp.InflationKeeper
 
 	params := inflationKeeper.GetParams(ctx)
