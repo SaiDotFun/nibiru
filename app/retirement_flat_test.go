@@ -128,9 +128,10 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	offer, err := join.ABCIServer().OfferSnapshot(t.Context(), &abci.RequestOfferSnapshot{Snapshot: &wire, AppHash: trusted.Hash})
 	require.NoError(t, err)
 	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
-	onHeader := flatshadow.SnapshotHeader(join)
+	require.NoError(t, flatshadow.CheckJoin(join.CommitMultiStore()))
+	onHeader := flatshadow.SnapshotHeader(join.CommitMultiStore())
 	require.NotNil(t, onHeader)
-	require.Nil(t, flatshadow.SnapshotHeader(control))
+	require.Nil(t, flatshadow.SnapshotHeader(control.CommitMultiStore()))
 	onHeader(h.Height, trusted.Hash, h.Time)
 	for i := range snap.Chunks {
 		chunk, err := flat.SnapshotManager().LoadChunk(snap.Height, snap.Format, i)
@@ -149,6 +150,9 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(joinHome, "data", "application.db"))
 	require.Equal(t, trusted, flat.LastCommitID())
 	require.Equal(t, trusted, join.LastCommitID())
+	// If BFT had not bootstrapped before the restart, another state sync
+	// would overwrite finished state. The node must stop before serving.
+	require.ErrorContains(t, flatshadow.CheckJoin(join.CommitMultiStore()), "flat.db already has height 8")
 	queryAtSnapshot := func(height int64) {
 		t.Helper()
 		from, err := flat.CreateQueryContext(height, false)

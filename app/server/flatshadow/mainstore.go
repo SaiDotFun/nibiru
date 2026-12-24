@@ -22,6 +22,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/router"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
 // StoreFlag runs the application on the flat store instead of IAVL. It changes
@@ -330,13 +331,19 @@ func CloseStore(app any) (func() error, error) {
 	return nil, errors.New("--" + StoreFlag + ": the application did not select the flat store")
 }
 
-// SnapshotHeader passes the verified BFT header to the flat store.
-func SnapshotHeader(app any) func(int64, []byte, time.Time) {
-	a, ok := app.(App)
-	if !ok {
-		return nil
+// CheckJoin runs before opening RPC listeners. A crash after finishing the
+// snapshot but before bootstrapping consensus leaves two different heights.
+// Never discard a finished store automatically or restore another one over it.
+func CheckJoin(store types.CommitMultiStore) error {
+	if height := store.LastCommitID().Version; height != 0 {
+		return fmt.Errorf("consensus needs state sync but flat.db already has height %d; restore matching consensus data or %s", height, joinAgain)
 	}
-	store, ok := a.GetBaseApp().CommitMultiStore().(interface {
+	return nil
+}
+
+// SnapshotHeader passes the verified BFT header to the flat store.
+func SnapshotHeader(cms types.CommitMultiStore) func(int64, []byte, time.Time) {
+	store, ok := cms.(interface {
 		SetSnapshotHeader(int64, []byte, time.Time)
 	})
 	if !ok {

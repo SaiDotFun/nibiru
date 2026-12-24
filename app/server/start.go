@@ -556,13 +556,18 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			ctx.Logger.With("server", "node"),
 			node.WithRPCMetrics(recorder),
 			node.WithCommitObserver(blocks.observe),
-			node.WithSnapshotHeader(flatshadow.SnapshotHeader(app)),
+			node.WithSnapshotHeader(flatshadow.SnapshotHeader(app.CommitMultiStore())),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
 			return orSwitch(switchDue, err)
 		}
 
+		if tmNode.StartsWithStateSync() && ctx.Viper.GetBool(flatshadow.StoreFlag) {
+			if err := flatshadow.CheckJoin(app.CommitMultiStore()); err != nil {
+				return err
+			}
+		}
 		startHeight := tmNode.BlockStore().Height()
 		defer func() { committedBlock = tmNode.BlockStore().Height() > startHeight }()
 

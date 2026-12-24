@@ -632,6 +632,10 @@ func newNodeWithChecks(ctx context.Context, expectedChainID string, buildErr err
 	return node, nil
 }
 
+// StartsWithStateSync reports the startup decision after inspecting local
+// consensus state. A node with existing blocks skips a configured state sync.
+func (n *Node) StartsWithStateSync() bool { return n.stateSync }
+
 // OnStart starts the Node. It implements service.Service.
 func (n *Node) OnStart() (startErr error) {
 	searchState, searchFirst, err := n.prepareEventSearch()
