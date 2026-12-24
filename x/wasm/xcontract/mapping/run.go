@@ -13,6 +13,8 @@ import (
 // Stores are the Go module stores read at one height.
 type Stores struct {
 	Bank, Staking, Slashing, Distribution, Gov, TokenFactory storetypes.KVStore
+	// Evidence goes to x-slashing with the slashing records.
+	Evidence storetypes.KVStore
 	// EVM is read only for NetWeiBlockDelta, which bank's net_wei must equal.
 	EVM storetypes.KVStore
 }
@@ -25,6 +27,7 @@ type Report struct {
 	Distribution DistrTotals
 	Gov          GovTotals
 	TokenFactory TFTotals
+	Evidence     EvidenceTotals
 	// Surplus is what a module account holds beyond its module's records,
 	// by account name. Gov accepts bank sends and EVM transfers skip the
 	// blocked list, so anyone can add a surplus; it is reported, not fatal.
@@ -56,6 +59,9 @@ func MapAll(s Stores, blocked []string, sink func(module string) Sink) (Report, 
 		return r, err
 	}
 	if r.TokenFactory, err = MapTokenFactory(s.TokenFactory, s.Bank, sink("tokenfactory")); err != nil {
+		return r, err
+	}
+	if r.Evidence, err = MapEvidence(s.Evidence, sink("evidence")); err != nil {
 		return r, err
 	}
 	if r.EVMNetWei, err = EVMNetWei(s.EVM); err != nil {

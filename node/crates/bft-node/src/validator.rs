@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use nibiru_bft::Signer;
 use nibiru_bft_blocksync::Synced;
-use nibiru_bft_consensus::{Input, RoundState};
+use nibiru_bft_consensus::{Event, Input, RoundState};
 use nibiru_bft_mempool as mempool;
 use nibiru_bft_p2p::{PeerEvent, Switch, SwitchBuilder};
 use nibiru_bft_reactor::{
@@ -30,6 +30,7 @@ use tokio::time::timeout;
 use crate::config::duration;
 use crate::metrics::Metrics;
 use crate::node::or_stop;
+use crate::rounds::Rounds;
 use crate::{Config, Result};
 
 const MAINNET: &str = "cataclysm-1";
@@ -334,6 +335,9 @@ struct Queues {
 pub(crate) struct Validator {
     config: Config,
     address: Option<Address>,
+    /// Holds the lock of the key from the start on, so that no other process can
+    /// take it while this node syncs. `None` if another process has the key.
+    signer: Option<FileSigner>,
     txs: Arc<mempool::Pool>,
     evidence: Arc<nibiru_bft_evidence::Pool>,
     queues: Option<Queues>,
@@ -351,14 +355,14 @@ impl Validator {
         let database = config.database();
         let dir = database.parent().unwrap_or(&config.home);
         let go_lock = lock_out_go(dir, &config.base.db_backend)?;
-        // Fails now and not after hours of block sync if a file is missing.
-        // Consensus loads its own signer when it starts. The key in another
-        // process is not known yet.
-        let address = if config.base.priv_validator_laddr.is_empty() {
-            let key = file_signer(config)?.public_key()?;
-            Some(Address::copy_from_slice(&key.address()))
+        // Fails now and not after hours of block sync if a file is missing. The
+        // key in another process is not known yet.
+        let (address, signer) = if config.base.priv_validator_laddr.is_empty() {
+            let mut signer = file_signer(config)?;
+            let address = signer.public_key()?.address();
+            (Some(Address::copy_from_slice(&address)), Some(signer))
         } else {
-            None
+            (None, None)
         };
         let evidence = nibiru_bft_evidence::Pool::open(
             &database.with_file_name("evidence.redb"),
@@ -369,6 +373,7 @@ impl Validator {
             txs,
             evidence: Arc::new(evidence),
             address,
+            signer,
             queues: None,
             go_lock: Arc::new(go_lock),
         })
@@ -443,10 +448,10 @@ impl Validator {
         ended.0.and(ended.1).and(ended.2)
     }
 
-    /// Runs consensus after the last block of `state`. The signer is loaded
-    /// here, so nothing can sign while the node still syncs.
+    /// Runs consensus after the last block of `state`. Nothing else uses the
+    /// signer, so nothing can sign while the node still syncs.
     async fn decide(
-        &self,
+        &mut self,
         state: State,
         store: Arc<Store>,
         executor: Arc<Executor>,
@@ -458,13 +463,25 @@ impl Validator {
         tracing::info!(height, "block sync is done, consensus starts");
         let config = self.config.clone();
         let evidence = self.evidence.clone();
-        let listener = reactor.listener();
+        let mut tell_peers = reactor.listener();
+        let mut rounds = Rounds::new(metrics.clone());
+        let listener = Box::new(move |state: &RoundState, event: &Event| {
+            tell_peers(state, event);
+            rounds.hear(state, event);
+        });
         // Replaying the log blocks.
         let go_lock = self.go_lock.clone();
         let known = metrics.clone();
+        let signer = self.signer.take();
         let opened = spawn_blocking(move || -> Result<_> {
             let _go_lock = go_lock;
-            let signer = signer(&config, &state.chain_id)?;
+            let signer: Box<dyn Signer> = match signer {
+                Some(signer) => Box::new(signer),
+                None => {
+                    let addr = &config.base.priv_validator_laddr;
+                    Box::new(RemoteSigner::listen(addr, &state.chain_id)?)
+                }
+            };
             let mut signer = Box::new(KnownSigner {
                 signer,
                 metrics: known,
@@ -495,7 +512,6 @@ impl Validator {
             let _go_lock = go_lock;
             driver.run(&runtime)
         });
-        let counting = metrics.watch_rounds(round_state.clone());
         let announcing = async {
             if self.config.consensus.waits_for_txs() {
                 announce_txs(&self.txs, control, round_state).await;
@@ -504,14 +520,12 @@ impl Validator {
         };
         tokio::select! {
             ended = &mut thread => Ok(ended??),
-            _ = async { tokio::join!(announcing, counting) } => {
-                unreachable!("announcing never ends")
-            }
+            () = announcing => unreachable!("it never ends"),
         }
     }
 }
 
-fn file_signer(config: &Config) -> Result<FileSigner> {
+pub(crate) fn file_signer(config: &Config) -> Result<FileSigner> {
     let base = &config.base;
     let state = config.home.join(&base.priv_validator_state_file);
     if !state.try_exists()? {
@@ -527,14 +541,6 @@ fn file_signer(config: &Config) -> Result<FileSigner> {
     // Never makes a new key.
     let key = config.home.join(&base.priv_validator_key_file);
     Ok(FileSigner::load(&key, &state)?)
-}
-
-fn signer(config: &Config, chain_id: &str) -> Result<Box<dyn Signer>> {
-    let addr = &config.base.priv_validator_laddr;
-    if addr.is_empty() {
-        return Ok(Box::new(file_signer(config)?));
-    }
-    Ok(Box::new(RemoteSigner::listen(addr, chain_id)?))
 }
 
 /// Tells the metrics whose key it is, each time the driver asks: at the start
@@ -600,6 +606,7 @@ mod tests {
     use nibiru_bft_types::{BlockId, Commit, CommitSig, PartSetHeader, Time};
 
     use super::*;
+    use crate::test_locks::{released, spawn};
 
     #[test]
     fn reads_the_settings_that_go_writes() {
@@ -737,15 +744,15 @@ mod tests {
     /// Runs Go's database on `dir` until the returned process is dropped, and
     /// returns what it says first.
     fn go_opens(dir: &Path, backend: &str) -> (Child, String) {
-        let mut go = Command::new("go")
+        let mut command = Command::new("go");
+        command
             .args(["run", "-tags", "pebbledb"])
             .args(["./node/crates/bft-node/testdata/golock", backend])
             .arg(dir)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::piped());
+        let mut go = spawn(&mut command).unwrap();
         let mut line = String::new();
         let out = go.stdout.take().unwrap();
         BufReader::new(out).read_line(&mut line).unwrap();
@@ -762,7 +769,9 @@ mod tests {
             go.wait().unwrap();
             assert!(said.contains("temporarily unavailable"), "{said}");
             drop(ours);
+            released();
             drop(lock().expect("we can start again"));
+            released();
 
             let (mut go, said) = go_opens(dir.path(), backend);
             assert_eq!(said, "open", "{backend}");

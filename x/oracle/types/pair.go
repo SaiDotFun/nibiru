@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-
-	"github.com/NibiruChain/nibiru/v2/x/collections"
 )
 
 type Pair string
@@ -128,33 +126,5 @@ func (pair Pair) Size() int {
 	return len(pair)
 }
 
-var PairKeyEncoder collections.KeyEncoder[Pair] = pairKeyEncoder{}
-
-type pairKeyEncoder struct{}
-
-func (pairKeyEncoder) Stringify(a Pair) string { return a.String() }
-func (pairKeyEncoder) Encode(a Pair) []byte {
-	return collections.StringKeyEncoder.Encode(a.String())
-}
-
-func (pairKeyEncoder) Decode(b []byte) (int, Pair) {
-	i, s := collections.StringKeyEncoder.Decode(b)
-	return i, MustNewPair(s)
-}
-
-// MustNewPairs constructs a new asset pair set. A panic will occur if one of
-// the provided pair names is invalid.
-func MustNewPairs(pairStrings ...string) (pairs []Pair) {
-	for _, pairString := range pairStrings {
-		pairs = append(pairs, MustNewPair(pairString))
-	}
-	return pairs
-}
-
-func PairsToStrings(pairs []Pair) []string {
-	pairsStrings := []string{}
-	for _, pair := range pairs {
-		pairsStrings = append(pairsStrings, pair.String())
-	}
-	return pairsStrings
-}
+// ExchangeRateTuples is the repeated cast type of AggregateExchangeRateVote.
+type ExchangeRateTuples []ExchangeRateTuple

@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/NibiruChain/nibiru/v2/app"
+	appconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
@@ -15,6 +18,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
+	srvconfig "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	genutiltest "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/client/testutil"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
@@ -39,6 +43,11 @@ func Test_TestnetCmd(t *testing.T) {
 	ctx := context.Background()
 	ctx = context.WithValue(ctx, server.ServerContextKey, serverCtx)
 	ctx = context.WithValue(ctx, client.ClientContextKey, &clientCtx)
+	// nibid's root command installs this template before any subcommand runs.
+	template, _ := appconfig.AppConfig("unibi")
+	srvconfig.SetConfigTemplate(template)
+	t.Cleanup(func() { srvconfig.SetConfigTemplate(srvconfig.DefaultConfigTemplate) })
+
 	cmd := testnetCmd(app.ModuleBasics, banktypes.GenesisBalancesIterator{})
 	cmd.SetArgs([]string{
 		fmt.Sprintf("--%s=test", flags.FlagKeyringBackend),
@@ -53,4 +62,9 @@ func Test_TestnetCmd(t *testing.T) {
 
 	bankGenState := banktypes.GetGenesisStateFromAppState(encodingConfig.Codec, appState)
 	require.NotEmpty(t, bankGenState.Supply.String())
+
+	appToml, err := os.ReadFile(filepath.Join(home, "node0", "nibid", "config", "app.toml"))
+	require.NoError(t, err)
+	require.Contains(t, string(appToml), "[observability]")
+	require.Contains(t, string(appToml), "[json-rpc]")
 }

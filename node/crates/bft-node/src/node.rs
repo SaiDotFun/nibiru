@@ -57,15 +57,15 @@ impl Node {
             refuse_mainnet_application(&app).await?;
         }
         let database = config.database();
-        if let Some(dir) = database.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let store = Store::open(&database).map_err(|e| {
+        let mut store = Store::open(&database).map_err(|e| {
             format!(
                 "{}: {e} (if another node runs in this home, stop it first)",
                 database.display()
             )
         })?;
+        if config.storage.discard_abci_responses {
+            store = store.discard_results();
+        }
         let store = Arc::new(store);
         if role == Role::Validator {
             if let Some(state) = store.state()? {
@@ -424,6 +424,7 @@ mod tests {
         assert!(reason.contains("bft.redb"), "{reason}");
         assert!(reason.contains("stop it first"), "{reason}");
         drop(running);
+        crate::test_locks::released();
 
         std::fs::write(config.genesis_file(), "{}").unwrap();
         let reason = refusal(&config).await;
@@ -439,6 +440,7 @@ mod tests {
         let store = Store::open(&config.database()).unwrap();
         store.save_state(&state).unwrap();
         drop(store);
+        crate::test_locks::released();
 
         let reason = refusal(&config).await;
         assert!(reason.contains("database is of chain"), "{reason}");

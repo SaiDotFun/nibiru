@@ -22,6 +22,7 @@ ed25519-consensus = "2.1"
 hex = "0.4"
 libc = "0.2"
 nibiru-bft-crypto = { path = "../bft-crypto" }
+nibiru-bft-evidence = { path = "../bft-evidence" }
 nibiru-node-abci = { path = "../abci" }
 nibiru-node-types.workspace = true
 tempfile = "3"

@@ -147,17 +147,6 @@ func WithCoinTransferrer(x CoinTransferrer) Option {
 	})
 }
 
-// WithAccountPruner is an optional constructor parameter to set a custom type that handles balances and data cleanup
-// for accounts pruned on contract instantiate
-func WithAccountPruner(x AccountPruner) Option {
-	if x == nil {
-		panic("must not be nil")
-	}
-	return optsFn(func(k *Keeper) {
-		k.accountPruner = x
-	})
-}
-
 func WithVMCacheMetrics(r prometheus.Registerer) Option {
 	return postOptsFn(func(k *Keeper) {
 		NewWasmVMMetricsCollector(k.wasmVM).Register(r)

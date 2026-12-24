@@ -1,7 +1,8 @@
 use std::path::Path;
+use std::sync::atomic::Ordering::SeqCst;
 
 use crate::testnode::{FailAt, Node};
-use crate::Genesis;
+use crate::{Genesis, Store};
 use nibiru_bft_types::proto::abci::{ResponseFinalizeBlock, ValidatorUpdate};
 use nibiru_bft_types::{Bytes, State};
 
@@ -132,4 +133,34 @@ fn a_block_that_runs_again_must_have_the_same_results() {
     // A log is not part of what nodes agree on.
     let log = |r: &mut ResponseFinalizeBlock| r.tx_results[0].log = "a".into();
     assert_eq!(handshake(log), (true, 4));
+}
+
+/// The store kept only the results of the last block, so the headers have to
+/// show that an earlier one ran differently.
+#[test]
+fn compares_with_the_headers_if_the_results_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::new(dir.path());
+    node.run(4);
+    let genesis = Genesis {
+        state: node.chain.state.clone(),
+        app_state: Bytes::new(),
+    };
+    let app = node.app.clone();
+    drop(node);
+    let store = Store::open(&dir.path().join("bft.redb")).unwrap();
+    let store = store.discard_results();
+    let last = store.results(4).unwrap().unwrap();
+    store.save_results(4, &last).unwrap();
+    assert!(store.results(2).unwrap().is_none());
+
+    let handshake = |extra_gas| {
+        app.roll_back(1);
+        app.extra_gas.store(extra_gas, SeqCst);
+        let state = crate::handshake(&*app, &store, &genesis);
+        let height = app.committed.lock().unwrap().last().unwrap().0;
+        (state.is_ok(), height)
+    };
+    assert_eq!(handshake(1), (false, 2), "block 3 does not run");
+    assert_eq!(handshake(0), (true, 4));
 }

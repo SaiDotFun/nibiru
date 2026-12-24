@@ -124,4 +124,14 @@ func (e ErrABCIResponseCorruptedOrSpecChangeForHeight) Unwrap() error {
 	return e.Err
 }
 
+// NeedsRestart reports whether the application refused the block at height
+// because only a new process may run blocks from RestartHeight on. The block is
+// already saved, so the handshake applies it after the restart. The application
+// must have the node stopped, from another goroutine: Node.Stop waits for the
+// block to return. The caller here only stops applying blocks.
+func NeedsRestart(err error, height int64) bool {
+	var restart interface{ RestartHeight() int64 }
+	return errors.As(err, &restart) && restart.RestartHeight() <= height
+}
+
 var ErrFinalizeBlockResponsesNotPersisted = errors.New("node is not persisting finalize block responses")
