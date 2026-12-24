@@ -33,6 +33,12 @@ import (
 // Start with synthetic legacy trees and a real upgrade X contract. A joining node receives
 // only snapshot chunks, with no genesis initialization or shared Wasm files.
 func TestRetirementSnapshotWithUpgradeMigration(t *testing.T) {
+	rehearseRetirement(t, tmdb.NewMemDB(), t.TempDir())
+}
+
+// Return the upgraded node and an independent IAVL control restored from its snapshot.
+func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app.NibiruApp, *app.NibiruApp, tmproto.Header) {
+	t.Helper()
 	open := func(db tmdb.DB, home string) *app.NibiruApp {
 		t.Helper()
 		store, err := snapshots.NewStore(tmdb.NewMemDB(), t.TempDir())
@@ -40,11 +46,14 @@ func TestRetirementSnapshotWithUpgradeMigration(t *testing.T) {
 		return app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.NewAppOptionsWithFlagHome(home),
 			baseapp.SetSnapshot(store, snapshottypes.NewSnapshotOptions(0, 2)))
 	}
-	sourceDB, sourceHome := tmdb.NewMemDB(), t.TempDir()
 	src := app.NewNibiruApp(log.NewNopLogger(), sourceDB, nil, false, sims.NewAppOptionsWithFlagHome(sourceHome))
 	retire := upgrades.Upgrade2_27_0
+	var legacy []storetypes.StoreKey
 	for _, name := range retire.StoreUpgrades.Deleted {
 		key := storetypes.NewKVStoreKey(name)
+		if name != "feeibc" {
+			legacy = append(legacy, key)
+		}
 		src.CommitMultiStore().MountStoreWithDB(key, storetypes.StoreTypeIAVL, nil)
 	}
 	require.NoError(t, src.LoadLatestVersion())
@@ -59,6 +68,10 @@ func TestRetirementSnapshotWithUpgradeMigration(t *testing.T) {
 	src.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	plan := upgradetypes.Plan{Name: retire.UpgradeName, Height: 2}
 	ctx := src.NewContext(false, header)
+
+	for _, key := range legacy {
+		ctx.KVStore(key).Set([]byte("legacy"), []byte(key.Name()))
+	}
 
 	k := src.UpgradeKeeper
 	address, ok := k.ContractAddr(ctx)
@@ -171,6 +184,7 @@ func TestRetirementSnapshotWithUpgradeMigration(t *testing.T) {
 		a.Commit()
 	}
 	require.Equal(t, src.LastCommitID(), restarted.LastCommitID())
+	return src, restarted, header
 }
 
 func TestRetirementRejectsBootstrapContract(t *testing.T) {
