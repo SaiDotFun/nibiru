@@ -3,6 +3,7 @@ package jsonrpc_test
 import (
 	"encoding/json"
 	"math/big"
+	"slices"
 	"strings"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
@@ -75,44 +76,57 @@ func (s *BackendSuite) TestTraceBlock() {
 	)
 	s.Require().NoError(err)
 
+	// Other signers may share the block, so expect a trace for each EVM tx in it.
+	block, err := s.backend.EthBlockByNumber(*s.SuccessfulTxTransfer().BlockNumberRpc)
+	s.Require().NoError(err)
+	var hashes []gethcommon.Hash
+	for _, tx := range block.Transactions() {
+		hashes = append(hashes, tx.Hash())
+	}
+	transferHash := s.SuccessfulTxTransfer().Receipt.TxHash
+	transferIndex := slices.Index(hashes, transferHash)
+	s.Require().GreaterOrEqual(transferIndex, 0)
+	// The deployment follows the transfer, sometimes in the same block.
+	if *s.SuccessfulTxDeployContract().BlockHash == *s.SuccessfulTxTransfer().BlockHash {
+		s.Require().Greater(slices.Index(hashes, s.SuccessfulTxDeployContract().Receipt.TxHash), transferIndex)
+	}
+
 	tmBlockWithoutTx, err := s.backend.TendermintBlockByNumber(1)
 	s.Require().NoError(err)
 
 	testCases := []struct {
 		name           string
 		tmBlock        *tmrpctypes.ResultBlock
-		txCount        int
+		wantHashes     []gethcommon.Hash
 		traceConfig    *evm.TraceConfig
 		mayTimeoutRace bool
 	}{
 		{
 			name:        "happy: TraceBlock, no txs, tracer: default",
 			tmBlock:     tmBlockWithoutTx,
-			txCount:     0,
 			traceConfig: traceConfigDefaultTracer(),
 		},
 		{
 			name:        "happy: TraceBlock, no txs, tracer: callTracer",
 			tmBlock:     tmBlockWithoutTx,
-			txCount:     0,
 			traceConfig: traceConfigCallTracer(),
 		},
 		{
 			name:        "happy: TraceBlock, transfer tx, tracer: callTracer",
 			tmBlock:     tmBlockWithTx,
-			txCount:     1,
+			wantHashes:  hashes,
 			traceConfig: traceConfigCallTracer(),
 		},
 		{
 			name:        "happy: TraceBlock, transfer tx, tracer: default",
 			tmBlock:     tmBlockWithTx,
-			txCount:     1,
+			wantHashes:  hashes,
 			traceConfig: traceConfigDefaultTracer(),
 		},
 		{
-			name:    "sad: TraceBlock with ultra small timeout, causing tracer to stop too early",
-			tmBlock: tmBlockWithTx,
-			txCount: 1,
+			name:       "sad: TraceBlock with ultra small timeout, causing tracer to stop too early",
+			tmBlock:    tmBlockWithTx,
+			wantHashes: hashes,
 			traceConfig: func() *evm.TraceConfig {
 				cfg := traceConfigCallTracer()
 				cfg.Timeout = "1ns" // Force immediate timeout
@@ -177,14 +191,17 @@ func (s *BackendSuite) TestTraceBlock() {
 				resRes = append(resRes, txTraceResults)
 			}
 			for _, txTraceResults := range resRes {
-				s.Require().Equal(tc.txCount, len(txTraceResults))
+				s.Require().Len(txTraceResults, len(tc.wantHashes))
+				for i, hash := range tc.wantHashes {
+					s.Require().Equal(hash, txTraceResults[i].TxHash)
+				}
 				prettyBz, err := json.MarshalIndent(txTraceResults, "", "  ")
 				s.Require().NoError(err)
 				s.T().Logf("TraceBlock result: %s", prettyBz)
-				if tc.txCount > 0 {
-					typedResult, ok := txTraceResults[0].Result.(map[string]any)
+				if len(tc.wantHashes) > 0 {
+					typedResult, ok := txTraceResults[transferIndex].Result.(map[string]any)
 					if !ok {
-						s.T().Errorf("failed to parse block result as map[string]any. Got %#v", txTraceResults[0].Result)
+						s.T().Errorf("failed to parse block result as map[string]any. Got %#v", txTraceResults[transferIndex].Result)
 					}
 					traceResult, err := json.Marshal(typedResult)
 					s.Require().NoError(err)

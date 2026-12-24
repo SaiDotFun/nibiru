@@ -1,7 +1,7 @@
 //! This file has some helpers for integration tests.
 //! They should be imported via full path to ensure there is no confusion
 //! use cosmwasm_vm::testing::X
-use cosmwasm_std::Coin;
+use nibiru_std::cw::Coin;
 use std::collections::HashSet;
 
 use crate::capabilities::capabilities_from_csv;

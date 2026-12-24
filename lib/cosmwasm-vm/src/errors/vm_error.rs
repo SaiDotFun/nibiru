@@ -3,7 +3,7 @@ use std::backtrace::Backtrace;
 use std::fmt::{Debug, Display};
 use thiserror::Error;
 
-use cosmwasm_crypto::CryptoError;
+use nibiru_std::crypto::CryptoError;
 
 use super::communication_error::CommunicationError;
 use crate::backend::BackendError;
@@ -301,9 +301,7 @@ impl VmError {
     }
 
     // Creates a runtime error with the given message.
-    // This is private since it is only needed when converting wasmer::RuntimeError
-    // to VmError.
-    fn runtime_err(msg: impl Into<String>) -> Self {
+    pub(crate) fn runtime_err(msg: impl Into<String>) -> Self {
         VmError::RuntimeErr {
             msg: msg.into(),
             #[cfg(feature = "backtraces")]

@@ -1,5 +1,5 @@
 //! Query fixture for the Go benchmark. The bench_* routes exist only in its test host.
-use cosmwasm_std::{
+use nibiru_std::cw::{
     entry_point, from_json, to_json_binary, to_json_vec, Binary, Coin,
     ContractResult, Deps, DepsMut, Empty, Env, MessageInfo, QueryRequest,
     Response, StdError, StdResult, SystemResult,
@@ -191,7 +191,7 @@ pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> StdResult<Binary> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         coins,
         testing::{mock_dependencies, mock_env},
     };

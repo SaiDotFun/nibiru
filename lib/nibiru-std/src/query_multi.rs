@@ -1,4 +1,4 @@
-use cosmwasm_std::{
+use crate::cw::{
     to_json_vec, Binary, CustomQuery, Empty, QuerierWrapper, QueryRequest,
     StdError, StdResult,
 };
@@ -64,7 +64,7 @@ impl MultiQueryResult {
 /// base64 encoding. The host limits the protobuf response to 1 MiB.
 ///
 /// ```rust
-/// use cosmwasm_std::Deps;
+/// use nibiru_std::cw::Deps;
 /// use nibiru_std::{query_multi, proto::{cosmos::bank::v1beta1::*, NibiruStargateQuery}};
 ///
 /// fn read(deps: Deps, address: String, denom: String) -> anyhow::Result<()> {
@@ -132,8 +132,8 @@ pub fn query_multi<C: CustomQuery>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cw::{ContractResult, Querier, QuerierResult, SystemResult};
     use crate::proto::{cosmos::bank::v1beta1::*, NibiruStargateQuery};
-    use cosmwasm_std::{ContractResult, Querier, QuerierResult, SystemResult};
 
     struct Host(&'static [u8]);
 

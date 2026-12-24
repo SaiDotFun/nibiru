@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::convert::TryInto;
 
-use cosmwasm_std::{Order, Record};
 use cosmwasm_vm::{BackendError, BackendResult, GasInfo, Storage};
+use nibiru_std::cw::{Order, Record};
 
 use crate::db::Db;
 use crate::error::GoError;

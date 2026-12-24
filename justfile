@@ -24,6 +24,14 @@ build:
 
 alias b := build
 
+# Build Singlepass for development and compiler comparison tests.
+build-singlepass:
+    NIBIRU_WASMVM_CRANELIFT=false BUILDDIR="$PWD/build/singlepass" contrib/scripts/build-nibiru.sh --run --just-build
+
+# Build a Linux nibid with the vendored Cranelift runtime.
+build-cranelift:
+    NIBIRU_WASMVM_CRANELIFT=true BUILDDIR="$PWD/build/cranelift" contrib/scripts/build-nibiru.sh --run --just-build
+
 # Cleans the Go cache, modcache, and testcashe
 clean-cache:
     go clean -cache -testcache -modcache
@@ -135,6 +143,14 @@ go-lint:
 localnet *PASS_FLAGS:
     bash x/cli/localnet.sh --run {{ PASS_FLAGS }}
 
+# Build and run a Cranelift localnet with a separate default node home.
+localnet-cranelift *PASS_FLAGS: build-cranelift
+    BINARY="$PWD/build/cranelift/nibid" NIBIRU_LOCALNET_HOME="${NIBIRU_LOCALNET_HOME:-$PWD/build/cranelift/localnet}" bash x/cli/localnet.sh --run {{ PASS_FLAGS }}
+
+# Reset and run a single-validator localnet with short blocks for integration tests.
+localnet-fast *PASS_FLAGS:
+    NIBIRU_CONSENSUS_TIMEOUT_COMMIT=25ms NIBID_CONSENSUS_TIMEOUT_COMMIT=25ms just localnet {{ PASS_FLAGS }}
+
 # Clears the logs directory
 log-clear:
     #!/usr/bin/env bash
@@ -146,8 +162,7 @@ log-clear:
       echo "Logs directory is already empty."
     fi
 
-# Runs localnet as two processes, app and consensus, talking ABCI over a
-# socket. Ex: "just localnet-split", "just localnet-split tcp"
+# Run localnet with separate app and consensus processes over a Unix or TCP socket.
 localnet-split transport="unix" *PASS_FLAGS:
     just bft build-nibiru-bft
     BFT_BINARY="$PWD/bft/build/nibiru-bft" bash x/cli/localnet.sh --run --split {{ transport }} {{ PASS_FLAGS }}
@@ -249,11 +264,26 @@ release-image-smoke release_tag version:
 release-image-publish release_tag version:
     contrib/scripts/publish-release-image.sh --release-tag '{{release_tag}}' --version '{{version}}' --push
 
+# List Go test packages. "live" is every package with a test that needs a running
+# localnet. "app", "evm", "x-n-to-z" and "rest" split the others.
 [private]
-_go-test-pkgs:
+_go-test-pkgs group="all":
     #!/usr/bin/env bash
     set -euo pipefail
-    go list ./... | grep -Ev '^github.com/NibiruChain/nibiru/v2/(api|lib|bft)/'
+    module=github.com/NibiruChain/nibiru/v2
+    pkgs="$(go list ./... | grep -Ev "^$module/(api|lib|bft)/")"
+    live="$(grep -rlE --include='*_test.go' 'EnsureLocalBlockchain|localnet\.NewCLI' app evm eth x \
+      | xargs -n1 dirname | sort -u | sed "s#^#$module/#")"
+    offline="$(grep -vxF "$live" <<<"$pkgs")"
+    case "{{ group }}" in
+      all) echo "$pkgs" ;;
+      live) grep -xF "$live" <<<"$pkgs" ;;
+      app) grep -E "^$module/app(/|$)" <<<"$offline" ;;
+      evm) grep -E "^$module/(evm|eth)(/|$)" <<<"$offline" ;;
+      x-n-to-z) grep -E "^$module/x/[n-z]" <<<"$offline" ;;
+      rest) grep -vE "^$module/((app|evm|eth)(/|$)|x/[n-z])" <<<"$offline" ;;
+      *) echo "unknown package group: {{ group }}" >&2; exit 1 ;;
+    esac
 
 [private]
 test-sim-nondeterminism:
@@ -341,28 +371,58 @@ test-fast:
     echo "RUN: go test \$GO_TEST_PKGS # includes cache, skips localnet"
     go test $GO_TEST_PKGS
 
-# Run the explicit IBC test suite and allow cached test results
+# Run the explicit IBC test suite. Go does not cache results of tests run with -exec
 test-ibc:
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Running: just test-ibc"
-    echo "RUN: go test ./lib/ibc-go/... # includes cache, skips localnet"
-    go test ./lib/ibc-go/...
+    # The tag matches test-cover, so both use the same compiled packages. Each test
+    # builds new apps: collecting garbage less often saves about a quarter of the CPU.
+    test_cmd=(go test -tags=pebbledb -exec "env GOGC=400" ./lib/ibc-go/...)
+    echo "RUN: ${test_cmd[*]} # skips localnet"
+    "${test_cmd[@]}"
 
-# Run Go tests without cached test results and generate coverage.out
-test-cover:
+# Run Go tests without cached test results and generate coverage.out. Groups: all, live, app, evm, x-n-to-z, rest
+test-cover group="all":
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "Running: just test-cover"
-    just localnet-check
-    GO_TEST_PKGS="$(just _go-test-pkgs)"
-    printf '%s\n' 'RUN: go test -tags=pebbledb -coverprofile=coverage.out -count=1 $GO_TEST_PKGS'
-    go test \
-      -tags=pebbledb \
-      -coverprofile=coverage.out \
-      -count=1 \
-      $GO_TEST_PKGS
-    go tool cover -func=coverage.out
+    echo "Running: just test-cover {{ group }}"
+    case "{{ group }}" in all | live) just localnet-check ;; esac
+    GO_TEST_PKGS="$(just _go-test-pkgs {{ group }})"
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+      printf "%s\n" "$GO_TEST_PKGS" > packages.txt
+      if [[ "{{ group }}" == rest ]]; then just _go-test-pkgs > all-packages.txt; fi
+    fi
+    # -w leaves out debugger data, which halves the link time. Stack traces do not use it.
+    test_cmd=(go test -tags=pebbledb -ldflags=-w -coverprofile=coverage.out -count=1)
+    details=contrib/scripts/ci-go-log.sh
+    if [[ "{{ group }}" == live ]]; then
+      # Live tests skip when the node does not answer. Here that is a failure.
+      mkdir -p logs
+      "$details" "Go tests (live)" "${test_cmd[@]}" -v $GO_TEST_PKGS 2>&1 | tee logs/test-live.txt
+      if grep -E -- '--- SKIP' logs/test-live.txt; then
+        echo "ERROR: the tests above were skipped, but every live test must run" >&2
+        exit 1
+      fi
+      echo "live tests passed: $(grep -cE -- '--- PASS' logs/test-live.txt), skipped: 0"
+    else
+      echo "RUN: ${test_cmd[*]} \$GO_TEST_PKGS"
+      "$details" "Go tests ({{ group }})" "${test_cmd[@]}" $GO_TEST_PKGS
+    fi
+    "$details" "Coverage by function ({{ group }})" go tool cover -func=coverage.out
+
+# Compile what CI builds and tests, without linking or running the tests, so that it can cache the result.
+[private]
+warm-go-cache:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    contrib/scripts/build-nibiru.sh --run --just-build
+    # Every package, not only those CI tests, because lint loads them all.
+    go list -export -deps -test -tags=pebbledb -f '{{{{.ImportPath}}' ./... >/dev/null
+    go list -export -deps -test -tags='ledger test_ledger_mock' -f '{{{{.ImportPath}}' ./lib/cosmos-sdk/... >/dev/null
+    # go test also vets every dependency. One package that imports the whole app fills
+    # those results; `go vet` stores them under other keys.
+    go test -tags=pebbledb -cover -count=1 -run '^$' ./app
 
 # Alias for "test"
 [private]

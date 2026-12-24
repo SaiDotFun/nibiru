@@ -1,4 +1,4 @@
-use cosmwasm_std::StdError;
+use nibiru_std::cw::StdError;
 use thiserror::Error;
 
 #[allow(dead_code)]

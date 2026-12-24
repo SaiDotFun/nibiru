@@ -1,0 +1,21 @@
+[package]
+name = "nibiru-std-derive"
+version.workspace = true
+edition.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Procedural macros for nibiru-std"
+license = "Apache-2.0"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn = { workspace = true, features = ["printing", "extra-traits"] }
+bech32 = "0.9"
+sha2 = "0.10"
+
+[dev-dependencies]
+nibiru-std = { path = "../nibiru-std" }
