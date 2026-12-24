@@ -21,7 +21,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
@@ -157,15 +156,20 @@ func (app *BaseApp) FilterPeerByID(info string) abci.ResponseQuery {
 // BeginBlock implements the ABCI application interface.
 func (app *BaseApp) BeginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
 	res = app.beginBlock(req)
+	if err := app.listenBeginBlock(req, res); err != nil {
+		panic(err)
+	}
+	return res
+}
 
-	// call the hooks with the BeginBlock messages
+// listenBeginBlock calls the hooks with the BeginBlock messages.
+func (app *BaseApp) listenBeginBlock(req sdk.RequestBeginBlock, res sdk.ResponseBeginBlock) error {
 	for _, streamingListener := range app.abciListeners {
 		if err := streamingListener.ListenBeginBlock(app.deliverState.ctx, req, res); err != nil {
-			panic(fmt.Errorf("BeginBlock listening hook failed, height: %d, err: %w", req.Header.Height, err))
+			return fmt.Errorf("BeginBlock listening hook failed, height: %d, err: %w", req.Header.Height, err)
 		}
 	}
-
-	return res
+	return nil
 }
 
 // beginBlock sets up the block's deliver state and runs the BeginBlocker. It
@@ -483,10 +487,7 @@ func (app *BaseApp) Commit() sdk.ResponseCommit {
 	header := app.deliverState.ctx.BlockHeader()
 	retainHeight := app.GetBlockRetentionHeight(header.Height)
 
-	rms, ok := app.cms.(*rootmulti.Store)
-	if ok {
-		rms.SetCommitHeader(header)
-	}
+	app.cms.SetCommitHeader(header)
 
 	// Write the DeliverTx state into branched storage and commit the MultiStore.
 	// The write to the DeliverTx state writes all state transitions to the root
@@ -878,13 +879,11 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 		WithMinGasPrices(app.minGasPrices).
 		WithBlockHeight(height)
 
-	if height != lastBlockHeight {
-		rms, ok := app.cms.(*rootmulti.Store)
-		if ok {
-			cInfo, err := rms.GetCommitInfo(height)
-			if cInfo != nil && err == nil {
-				ctx = ctx.WithBlockTime(cInfo.Timestamp)
-			}
+	// After a restart the check state has no block time until the next block.
+	if height != lastBlockHeight || ctx.BlockTime().IsZero() {
+		cInfo, err := app.cms.GetCommitInfo(height)
+		if cInfo != nil && err == nil {
+			ctx = ctx.WithBlockTime(cInfo.Timestamp)
 		}
 	}
 

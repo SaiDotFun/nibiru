@@ -6,6 +6,8 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	protoio "github.com/cosmos/gogoproto/io"
 
+	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -63,6 +65,14 @@ func (ms multiStore) Commit() storetypes.CommitID {
 }
 
 func (ms multiStore) LastCommitID() storetypes.CommitID {
+	panic("not implemented")
+}
+
+func (ms multiStore) SetCommitHeader(_ cmtproto.Header) {
+	panic("not implemented")
+}
+
+func (ms multiStore) GetCommitInfo(_ int64) (*storetypes.CommitInfo, error) {
 	panic("not implemented")
 }
 

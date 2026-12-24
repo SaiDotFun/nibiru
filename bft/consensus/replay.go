@@ -91,11 +91,20 @@ func (cs *State) readReplayMessage(msg *TimedWALMessage, newStepSub types.Subscr
 
 // Replay only those messages since the last block.  `timeoutRoutine` should
 // run concurrently to read off tickChan.
-func (cs *State) catchupReplay(csHeight int64) error {
+func (cs *State) catchupReplay(csHeight int64) (err error) {
 
 	// Set replayMode to true so we don't log signing errors.
 	cs.replayMode = true
-	defer func() { cs.replayMode = false }()
+	defer func() {
+		cs.replayMode = false
+		if r := recover(); r != nil {
+			stop, ok := r.(restartStop)
+			if !ok {
+				panic(r)
+			}
+			err = stop.error
+		}
+	}()
 
 	// Ensure that #ENDHEIGHT for this height doesn't exist.
 	// NOTE: This is just a sanity check. As far as we know things work fine
@@ -273,7 +282,7 @@ func (h *Handshaker) HandshakeWithContext(ctx context.Context, proxyApp proxy.Ap
 	// Replay blocks up to the latest in the blockstore.
 	appHash, err = h.ReplayBlocksWithContext(ctx, h.initialState, appHash, blockHeight, proxyApp)
 	if err != nil {
-		return fmt.Errorf("error on replay: %v", err)
+		return fmt.Errorf("error on replay: %w", err)
 	}
 
 	// At the first v2 height, the retained v1 consensus state has no wait.
