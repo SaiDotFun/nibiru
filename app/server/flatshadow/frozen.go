@@ -9,6 +9,9 @@ import (
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
+	"github.com/syndtr/goleveldb/leveldb/opt"
+
+	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
 )
 
 // OpenFrozen opens the application.db that the node used before it moved to the
@@ -16,11 +19,23 @@ import (
 // it. The error is os.ErrNotExist if the node no longer has one.
 func OpenFrozen(dataDir string) (dbm.DB, error) {
 	path := filepath.Join(dataDir, "application.db")
-	if _, err := os.Stat(path); err != nil {
+	engine, err := dbdetect.DetectEngine(path)
+	if err != nil {
 		return nil, err
 	}
-	db, err := dbm.NewPebbleDBWithOpts("application", dataDir,
-		&pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
+	var db dbm.DB
+	switch engine {
+	case dbdetect.None:
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+	case dbdetect.GoLevelDB:
+		db, err = dbm.NewGoLevelDBWithOpts("application", dataDir,
+			&opt.Options{ReadOnly: true, ErrorIfMissing: true})
+	case dbdetect.PebbleDB:
+		db, err = dbm.NewPebbleDBWithOpts("application", dataDir,
+			&pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
+	default:
+		return nil, fmt.Errorf("open %s: unsupported engine %q", path, engine)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
