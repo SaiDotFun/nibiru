@@ -11,53 +11,6 @@ const contractArtifact = JSON.parse(
 )
 
 const FUNTOKEN_PRECOMPILE = "0x0000000000000000000000000000000000000800"
-const SENDER_SLOT_LIMIT_ERROR = "EVM mempool sender slot limit reached"
-const SENDER_SLOT_RETRY_ATTEMPTS = 4
-const BLOCK_POLL_INTERVAL_MS = 25
-
-const waitForNextBlock = async (blockNumber: number): Promise<number> => {
-  const startedAt = Date.now()
-  let latestBlock = blockNumber
-
-  while (Date.now() - startedAt < TEST_TIMEOUT) {
-    await new Promise((resolve) => setTimeout(resolve, BLOCK_POLL_INTERVAL_MS))
-    latestBlock = await provider.getBlockNumber()
-    if (latestBlock > blockNumber) {
-      return latestBlock
-    }
-  }
-
-  throw new Error(
-    `timed out waiting for next block after ${blockNumber}; latestBlock=${latestBlock}`,
-  )
-}
-
-const sendWithSenderSlotRetry = async <T>(
-  send: () => Promise<T>,
-  label: string,
-): Promise<T> => {
-  for (let attempt = 1; attempt <= SENDER_SLOT_RETRY_ATTEMPTS; attempt++) {
-    try {
-      return await send()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (
-        !message.includes(SENDER_SLOT_LIMIT_ERROR) ||
-        attempt === SENDER_SLOT_RETRY_ATTEMPTS
-      ) {
-        throw error
-      }
-
-      const blockNumber = await provider.getBlockNumber()
-      console.log(
-        `[senderSlotRetry:${label}] sender slots full; waiting after block ${blockNumber} before attempt ${attempt + 1}/${SENDER_SLOT_RETRY_ATTEMPTS}`,
-      )
-      await waitForNextBlock(blockNumber)
-    }
-  }
-
-  throw new Error(`unreachable sender slot retry state for ${label}`)
-}
 
 describe("StateDB corruption test", () => {
   it(
@@ -131,6 +84,8 @@ describe("StateDB corruption test", () => {
         await Promise.all(promises)
       }
 
+      const { maxFeePerGas, maxPriorityFeePerGas } = await provider.getFeeData()
+
       // Start continuous simulations
       let simulationRunning = true
       const simulationPromise = (async () => {
@@ -149,28 +104,22 @@ describe("StateDB corruption test", () => {
       let rounds = 0
       try {
         while (
+          rounds === 0 ||
           Math.min(succeeded.estimateGas, succeeded.staticCall) <
-          MIN_SIMULATIONS
+            MIN_SIMULATIONS
         ) {
           if (Date.now() - startedAt > DEADLINE_MS) {
             throw new Error(
               `too few successful simulations after ${rounds} rounds: ${JSON.stringify(succeeded)}, want ${MIN_SIMULATIONS} of each`,
             )
           }
-          const currentNonce = await provider.getTransactionCount(
-            account.address,
-            "pending",
-          )
           const transactions = await Promise.all(
-            Array.from({ length: TX_COUNT }, (_, i) =>
-              sendWithSenderSlotRetry(
-                () =>
-                  contract.bankMsgSend(recipient.address, "unibi", TX_AMOUNT, {
-                    gasLimit: 1000000,
-                    nonce: currentNonce + i,
-                  }),
-                `bankMsgSend ${rounds}.${i}`,
-              ),
+            Array.from({ length: TX_COUNT }, () =>
+              contract.bankMsgSend(recipient.address, "unibi", TX_AMOUNT, {
+                gasLimit: 1000000,
+                maxFeePerGas,
+                maxPriorityFeePerGas,
+              }),
             ),
           )
           await Promise.all(

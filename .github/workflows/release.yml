@@ -102,13 +102,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y checksec
-          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibid
+          contrib/scripts/nibid-elf-test.sh --require-checksec --compiler cranelift --bin build/nibid
+
+      - name: Stage Linux build records
+        if: env.OS == 'linux'
+        run: |
+          cp build/wasmvm/checksums.txt "${FINAL_NAME}_wasmvm_checksums.txt"
+          cp build/wasmvm/provenance.txt "${FINAL_NAME}_wasmvm_provenance.txt"
+          cp build/wasmvm/alpine-packages.txt "${FINAL_NAME}_alpine-packages.txt"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.FINAL_NAME }}
-          path: ${{ env.FINAL_NAME }}.tar.gz
+          path: |
+            ${{ env.FINAL_NAME }}.tar.gz
+            ${{ env.FINAL_NAME }}_*.txt
+          if-no-files-found: error
 
   build-darwin-universal:
     name: Build Darwin Universal Binary
@@ -341,6 +351,8 @@ jobs:
           body: ${{ steps.changes.outputs.changes }}
           files: |
             dist/**/*.tar.gz
+            dist/nibid_${{ needs.version.outputs.value }}_linux_*_wasmvm_*.txt
+            dist/nibid_${{ needs.version.outputs.value }}_linux_*_alpine-packages.txt
             dist/nibid_${{ needs.version.outputs.value }}_checksums.txt
 
   publish-npm:

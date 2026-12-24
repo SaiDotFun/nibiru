@@ -1,6 +1,7 @@
 import { config } from "dotenv"
-import { ethers, parseEther, Wallet, type HDNodeWallet } from "ethers"
+import { ethers, Wallet } from "ethers"
 
+import { localnetOptions } from "../passkey-sdk/src/localnet-options"
 import { NonceRetryingSigner } from "../passkey-sdk/src/nonce-retry"
 
 config()
@@ -15,8 +16,7 @@ const RPC_READY_PULSE_MS = 3000
 const RPC_READY_RETRY_MS = 250
 
 /**
- * Poll `eth_blockNumber` until the chain has a block, or throw after timeout.
- * `eth_chainId` answers from the config, also before the first block.
+ * Poll `eth_blockNumber` until EVM JSON-RPC is ready, or throw after timeout.
  *
  * Localnet brings up multiple RPC surfaces with different startup times.
  * In CI benchmarking, the EVM JSON-RPC endpoint (:8545) is typically the last
@@ -105,99 +105,65 @@ const preflight = async (): Promise<void> => {
 }
 
 // Hard-fail early at module load for suites importing testdeps.ts.
+const options = localnetOptions(JSON_RPC_ENDPOINT)
+export const fastLocalnet = options !== undefined
 await preflight()
-
-const provider: ethers.JsonRpcProvider = await (async () => {
-  await preflight()
-  // Ethers polls every 4 s and caches reads for 250 ms by default. Both span
-  // many localnet blocks, so waits would be slow and reads could be stale.
-  return new ethers.JsonRpcProvider(JSON_RPC_ENDPOINT, undefined, {
-    pollingInterval: 25,
-    cacheTimeout: -1,
-  })
-})()
+const provider = new ethers.JsonRpcProvider(
+  JSON_RPC_ENDPOINT,
+  undefined,
+  options,
+)
 
 const TEST_TIMEOUT = Number(process.env.TEST_TIMEOUT) || 15000
 const TX_WAIT_TIMEOUT = Number(process.env.TX_WAIT_TIMEOUT) || 8000
-/** How often to poll the chain for a result that lands with a block. */
-const POLL_INTERVAL_MS = 25
-const LOCALNET_EVM_CHAIN_ID = 6930n
 
-/** Call `read` until `done` accepts its value, or throw after the timeout. */
-const pollUntil = async <T>(
-  label: string,
-  read: () => Promise<T>,
-  done: (value: T) => boolean,
-  timeoutMs = TX_WAIT_TIMEOUT,
-): Promise<T> => {
-  const deadline = Date.now() + timeoutMs
-  while (true) {
-    const value = await read()
-    if (done(value)) return value
-    if (Date.now() >= deadline) {
-      throw new Error(`[pollUntil:${label}] timed out after ${timeoutMs}ms`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
-  }
+async function waitForSenderSlot() {
+  const block = await provider.getBlockNumber()
+  const deadline = performance.now() + TEST_TIMEOUT
+  do {
+    await Bun.sleep(fastLocalnet ? 10 : 250)
+    if ((await provider.getBlockNumber()) > block) return
+  } while (performance.now() < deadline)
+  throw new Error(`Sender slots full, no new block after ${block}`)
 }
 
-/** Rejections that prove the node did not accept the funding transaction. */
-const FUNDING_RACE = /invalid nonce|nonce slot|nonce gap|sender slot limit/i
+const funder = Wallet.fromPhrase(process.env.MNEMONIC!, provider)
 
-/**
- * Create a wallet and fund it from the genesis account of `MNEMONIC`.
- *
- * Test files run in parallel processes that share the genesis account, so two
- * of them can pick the same nonce. The node rejects all but one, and the
- * others read the nonce again.
- */
-const newFundedWallet = async (funder: HDNodeWallet) => {
+// Only parallel workers on a disposable localnet need separate signers.
+async function fileWallet() {
+  if (process.env.NIBIRU_E2E_PARALLEL !== "1") return funder
+  if (!fastLocalnet || (await provider.getNetwork()).chainId !== 6930n) {
+    throw new Error("Parallel E2E requires the fast loopback localnet")
+  }
   const wallet = Wallet.createRandom().connect(provider)
-  const hash = await pollUntil(
-    "fund wallet",
-    async () => {
-      const nonce = await provider.getTransactionCount(funder, "pending")
-      try {
-        const tx = await funder.sendTransaction({
-          to: wallet,
-          value: parseEther("2000"),
-          gasLimit: 50_000n,
-          nonce,
-        })
-        return tx.hash
-      } catch (error) {
-        if (!FUNDING_RACE.test(JSON.stringify(error) + error)) throw error
-        return null
-      }
-    },
-    (hash) => hash !== null,
-    TEST_TIMEOUT,
-  )
-  const receipt = await pollUntil(
-    `funding receipt ${hash}`,
-    () => provider.getTransactionReceipt(hash!),
-    (receipt) => receipt !== null,
-  )
-  if (receipt!.status !== 1) throw new Error(`funding tx ${hash} failed`)
+  const deadline = performance.now() + TEST_TIMEOUT
+  let tx
+  while (!tx) {
+    try {
+      tx = await funder.sendTransaction({
+        to: wallet.address,
+        value: ethers.parseEther("2000"),
+        gasLimit: 50_000n,
+      })
+    } catch (error) {
+      const rejected =
+        /invalid nonce|nonce slot already occupied|sender slot limit reached/i
+      if (performance.now() >= deadline || !rejected.test(String(error)))
+        throw error
+      await Bun.sleep(25)
+    }
+  }
+  const receipt = await tx.wait(1, TX_WAIT_TIMEOUT)
+  if (receipt?.status !== 1) throw new Error(`Funding failed: ${tx.hash}`)
   return wallet
 }
 
-/**
- * `mnemonicWallet` signs for this test file. Every file loads this module in
- * its own process and gets its own wallet, so files never share a nonce. On
- * other networks it is the `MNEMONIC` account itself, so that a run against
- * testnet does not send funds to a throwaway wallet.
- *
- * `x/cli/localnet.sh` funds the `MNEMONIC` account in genesis.
- */
-const mnemonicWallet: HDNodeWallet = await (async () => {
-  const funder = Wallet.fromPhrase(process.env.MNEMONIC!, provider)
-  const { chainId } = await provider.getNetwork()
-  return chainId === LOCALNET_EVM_CHAIN_ID ? newFundedWallet(funder) : funder
-})()
+export const mnemonicWallet = await fileWallet()
+export { JSON_RPC_ENDPOINT }
 
-/** The funded signer of this test file, with nonces assigned locally. */
 const account = new NonceRetryingSigner(mnemonicWallet, {
+  maxAttempts: 4,
+  waitForSenderSlot,
   onRetry: ({ attempt, maxAttempts, rejectedNonce, retryNonce }) => {
     console.log(
       `[nonceRetry:account] rejected nonce ${rejectedNonce}; retrying with ${retryNonce} after attempt ${attempt}/${maxAttempts}`,
@@ -205,13 +171,4 @@ const account = new NonceRetryingSigner(mnemonicWallet, {
   },
 })
 
-export {
-  account,
-  JSON_RPC_ENDPOINT,
-  mnemonicWallet,
-  pollUntil,
-  preflight,
-  provider,
-  TEST_TIMEOUT,
-  TX_WAIT_TIMEOUT,
-}
+export { account, provider, preflight, TEST_TIMEOUT, TX_WAIT_TIMEOUT }

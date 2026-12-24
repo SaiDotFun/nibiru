@@ -39,7 +39,11 @@ test *args:
       just gen-types
     fi
     # Files mostly wait for blocks, so run more of them than there are cores.
-    bun test --parallel=6 {{ args }}
+    if [[ "${NIBIRU_E2E_FAST:-}" == "1" ]]; then
+      NIBIRU_E2E_PARALLEL=1 bun test --parallel=6 {{ args }}
+    else
+      bun test {{ args }}
+    fi
 
 # Runs tx receipt tests. Used for testnet quick check.
 test-basic:

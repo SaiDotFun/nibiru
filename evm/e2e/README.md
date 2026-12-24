@@ -40,15 +40,60 @@ MNEMONIC="guard cream sadness conduct invite crumble clock pudding hole grit lia
 
 The `MNEMONIC` above is the same BIP-39 phrase used by
 `x/cli/localnet.sh` to create the `validator` key on the
-`nibiru-localnet-0` chain. Its EVM account is funded in genesis.
+`nibiru-localnet-0` chain. The `account` used in tests
+(`test/testdeps.ts`) is the EVM signer for that validator/dev account,
+which is funded in genesis and used to deploy contracts, pay gas, and
+fund other test wallets.
 
-Test files run in parallel processes. On localnet, `test/testdeps.ts` creates
-a wallet for each file and funds it from the `MNEMONIC` account, so files never
-share a nonce. Use its `account` to sign. On other networks `account` is the
-`MNEMONIC` account itself.
+### Fast localnet and transaction traces
 
-To use a localnet with its own home and ports, also set `NIBIRU_LOCALNET_HOME`
-and `COMET_RPC_ENDPOINT` (default `http://localhost:26657`).
+CI starts a single validator with a 25 ms commit delay. Only use this mode
+with a disposable localnet. The localnet recipe resets the node home. For a
+local run, use the same temporary home in both terminals so the zero-gas
+CLI helper can find the validator key. Configure the test mnemonic above.
+
+```bash
+# From the repository root
+just install-e2e
+export NIBIRU_LOCALNET_HOME="$(mktemp -d)/.nibid"
+echo "$NIBIRU_LOCALNET_HOME"
+just localnet-fast --log-level error
+```
+
+```bash
+# In another terminal, replace the path with the one printed above
+cd evm/e2e
+trace=$(mktemp)
+HOME=/path/to/temporary/parent NIBIRU_E2E_FAST=1 NIBIRU_E2E_TRACE="$trace" bun test
+jq -s 'sort_by(.elapsedMs) | reverse | .[:5] | map({label,elapsedMs,polls,outcome,block})' "$trace"
+```
+
+Set `HOME` to the directory containing the temporary `.nibid`. Fast mode
+requires a loopback EVM endpoint. It disables the ethers request cache,
+polls receipts every 10 ms and sets the provider polling interval to 25 ms.
+The normal localnet still uses its default commit delay.
+
+The CI artifact `evm-e2e-trace` contains one JSON line per `txWait` call.
+`elapsedMs` measures the receipt wait after submission. It excludes signing,
+compilation and time spent in the passkey subprocesses. Concurrent waits
+overlap. Use Bun's elapsed time for the whole suite. A reverted transaction
+is expected in the infinite-loop gas test.
+
+Run `NIBIRU_E2E_FAST=1 just test` for six parallel files on the disposable
+localnet. Each worker funds a separate wallet with 2,000 local NIBI. Plain
+`bun test` and the default `just test` use the original signer.
+
+### Concurrent sends
+
+Use the shared `account` from `test/testdeps.ts` and leave the nonce unset.
+The signer reads the pending nonce once and queues broadcasts. A full sender
+queue holds its place through the next block. The shared signer allows four
+attempts in total. Unknown broadcast errors propagate without replay.
+Receipts can be awaited together after submission.
+
+The queue belongs to one signer instance in one process. Give independent
+workers separate funded accounts. A CLI or bundler process using the same
+account can advance its nonce outside the queue.
 
 ### Execute
 

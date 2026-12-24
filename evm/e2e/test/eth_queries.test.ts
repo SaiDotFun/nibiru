@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { AbiCoder, ethers, keccak256, parseEther } from "ethers"
 
-import { account, pollUntil, provider, TEST_TIMEOUT } from "./testdeps"
+import { account, fastLocalnet, provider, TEST_TIMEOUT } from "./testdeps"
 import {
   alice,
   deployContractSendNibi,
@@ -12,6 +12,30 @@ import {
   sendTestNibi,
   txWait,
 } from "./utils"
+
+// Filter subscriptions can lag receipts. Deployment logs alone are insufficient.
+async function expectTransferLog(
+  method: string,
+  filter: unknown,
+  hash: string,
+) {
+  const deadline = performance.now() + 9000
+  do {
+    const logs: Array<Record<string, unknown>> = await provider.send(method, [
+      filter,
+    ])
+    const log = logs.find((entry) => entry.transactionHash === hash)
+    if (log) {
+      expect(log.transactionHash).toEqual(hash)
+      expect(log).toHaveProperty("address")
+      expect(log).toHaveProperty("data")
+      expect(log).toHaveProperty("topics")
+      return
+    }
+    await Bun.sleep(fastLocalnet ? 10 : 250)
+  } while (performance.now() < deadline)
+  throw new Error(`${method} did not return a log for ${hash}`)
+}
 
 describe("eth queries", () => {
   it(
@@ -162,24 +186,11 @@ describe("eth queries", () => {
 
       // Execute some contract TX
       const tx = await contract.transfer(alice, parseEther("0.01"))
-      await txWait(tx.hash, {
+      await txWait(tx, {
         label: "eth_getFilterChanges transfer",
       })
 
-      // The Go filter API appends logs from an async SubscribeLogs goroutine
-      // into the filter's in-memory f.logs queue. The receipt proves the tx
-      // mined, but the queue can still be empty.
-      const changes = await pollUntil(
-        "eth_getFilterChanges",
-        () => provider.send("eth_getFilterChanges", [filterId]),
-        (changes) => changes.length > 0,
-      )
-
-      // Assert logs
-      expect(changes.length).toBeGreaterThan(0)
-      expect(changes[0]).toHaveProperty("address")
-      expect(changes[0]).toHaveProperty("data")
-      expect(changes[0]).toHaveProperty("topics")
+      await expectTransferLog("eth_getFilterChanges", filterId, tx.hash)
 
       const success = await provider.send("eth_uninstallFilter", [filterId])
       expect(success).toBeTruthy()
@@ -200,7 +211,7 @@ describe("eth queries", () => {
       }
       // Execute some contract TX
       const tx = await contract.transfer(alice, parseEther("0.01"))
-      await txWait(tx.hash, {
+      await txWait(tx, {
         label: "eth_getFilterLogs transfer",
       })
 
@@ -208,16 +219,7 @@ describe("eth queries", () => {
       const filterId = await provider.send("eth_newFilter", [filter])
       expect(filterId).toBeDefined()
 
-      // Assert logs
-      const changes = await pollUntil(
-        "eth_getFilterLogs",
-        () => provider.send("eth_getFilterLogs", [filterId]),
-        (changes) => changes.length > 0,
-      )
-      expect(changes.length).toBeGreaterThan(0)
-      expect(changes[0]).toHaveProperty("address")
-      expect(changes[0]).toHaveProperty("data")
-      expect(changes[0]).toHaveProperty("topics")
+      await expectTransferLog("eth_getFilterLogs", filterId, tx.hash)
     },
     TEST_TIMEOUT * 2,
   )
@@ -235,18 +237,9 @@ describe("eth queries", () => {
       }
       // Execute some contract TX
       const tx = await contract.transfer(alice, parseEther("0.01"))
-      await txWait(tx.hash, { label: "eth_getLogs transfer" })
+      await txWait(tx, { label: "eth_getLogs transfer" })
 
-      // Assert logs
-      const changes = await pollUntil(
-        "eth_getLogs",
-        () => provider.send("eth_getLogs", [filter]),
-        (changes) => changes.length > 0,
-      )
-      expect(changes.length).toBeGreaterThan(0)
-      expect(changes[0]).toHaveProperty("address")
-      expect(changes[0]).toHaveProperty("data")
-      expect(changes[0]).toHaveProperty("topics")
+      await expectTransferLog("eth_getLogs", filter, tx.hash)
     },
     TEST_TIMEOUT * 2,
   )

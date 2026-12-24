@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { pollUntil } from "./testdeps"
 
 type TxEvent = {
   type: string
@@ -26,11 +25,8 @@ const CONFIG = {
   sudoFromKey: "validator",
 }
 
-// NIBIRU_LOCALNET_HOME is the variable x/cli/localnet.sh reads.
-const HOME_FLAG = process.env.NIBIRU_LOCALNET_HOME
-  ? ` --home ${process.env.NIBIRU_LOCALNET_HOME}`
-  : ""
-const CLI_FLAGS = `--node ${CONFIG.node}${HOME_FLAG}`
+const home = process.env.NIBIRU_LOCALNET_HOME
+const CLI_FLAGS = `--node ${Bun.$.escape(CONFIG.node)}${home ? " --home " + Bun.$.escape(home) : ""}`
 const TX_FLAGS = `--fees ${CONFIG.fees} --gas ${CONFIG.gas} --yes --keyring-backend ${CONFIG.keyringBackend} --chain-id ${CONFIG.chainId} ${CLI_FLAGS}`
 
 export async function execCommand(
@@ -56,21 +52,23 @@ export async function execCommand(
 }
 
 export async function waitForTx(txhash: string): Promise<TxResRaw> {
-  const query = `nibid q tx ${txhash} ${CLI_FLAGS}`
-  const stdout = await pollUntil(
-    query,
-    () =>
-      execCommand(query).then(
-        ({ stdout }) => stdout,
-        (error) => {
-          // The tx index lags the broadcast until the next block commits.
-          if (/not found/i.test(String(error))) return null
-          throw error
-        },
-      ),
-    (stdout) => stdout !== null,
-  )
-  return JSON.parse(stdout!) as TxResRaw
+  if (!/^[a-f0-9]{64}$/i.test(txhash))
+    throw new Error("Invalid transaction hash")
+  const deadline = performance.now() + 8000
+  while (true) {
+    try {
+      const { stdout } = await execCommand(`nibid q tx ${txhash} ${CLI_FLAGS}`)
+      return JSON.parse(stdout) as TxResRaw
+    } catch (error) {
+      if (
+        !String(error).includes(`tx (${txhash.toUpperCase()}) not found`) ||
+        performance.now() >= deadline
+      ) {
+        throw error
+      }
+      await Bun.sleep(100)
+    }
+  }
 }
 
 export function ensureTxOk(result: TxResRaw): void {
@@ -94,11 +92,11 @@ export async function addZeroGasContract(evmAddr: string): Promise<void> {
     always_zero_gas_contracts: [evmAddr],
   })
 
-  const cmd = `nibid tx sudo edit-zero-gas '${actors}' --from ${CONFIG.sudoFromKey} ${TX_FLAGS}`
+  const cmd = `nibid tx sudo edit-zero-gas ${Bun.$.escape(actors)} --from ${CONFIG.sudoFromKey} ${TX_FLAGS}`
 
   const { stdout } = await execCommand(cmd)
-  const txhash = JSON.parse(stdout).txhash as string
-
-  const txRes = await waitForTx(txhash)
+  const broadcast = JSON.parse(stdout) as TxResRaw
+  ensureTxOk(broadcast)
+  const txRes = await waitForTx(broadcast.txhash)
   ensureTxOk(txRes)
 }
