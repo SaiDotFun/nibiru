@@ -176,7 +176,7 @@ func TestSwitchWithAnImportOfTheLastBlock(t *testing.T) {
 			require.True(t, flat)
 			// "comparing" comes between them if the node stopped before it was done.
 			steps = slices.DeleteFunc(steps, func(step string) bool { return step == "comparing" })
-			require.Equal(t, []string{"finishing", "finished"}, steps)
+			require.Equal(t, []string{"finishing", "verified", "finished"}, steps)
 			require.Equal(t, want, n.runFlat())
 		})
 	}
@@ -232,6 +232,7 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 		flat    bool // after the kill
 	}{
 		{step: "finishing"},
+		{step: "verified"},
 		{step: "finished", flat: true},
 		{step: "released", flat: true},
 		{step: "discarding", rebuild: true},
