@@ -9,6 +9,8 @@ import csv
 import json
 import re
 import signal
+import shutil
+import tomllib
 import time
 from pathlib import Path
 
@@ -36,12 +38,7 @@ def prepare(nets):
     code = first.query("wasm", "list-code")["code_infos"][-1]["code_id"]
     first.tx("wasm", "instantiate", code, '{"count":0}', "--label", "c", "--no-admin")
     contract = first.query("wasm", "list-contract-by-code", code)["contracts"][-1]
-    queries = lab.OldBlocks(evm, [], contract).ask
-    # The bytes of both responses include the order of the returned records.
-    queries.requests.update({
-        "supply": ("/cosmos.bank.v1beta1.Query/TotalSupply", b""),
-        "contract state": ("/cosmwasm.wasm.v1.Query/AllContractState", message(contract)),
-    })
+    queries = requests(evm, contract)
     heights = []
     for target in (25, 62, 106):
         first.wait(target)
@@ -59,6 +56,66 @@ def prepare(nets):
         raise lab.Failed("IAVL reference failed")
     first.wait(115)
     return queries, heights
+
+
+def requests(evm, contract):
+    queries = lab.OldBlocks(evm, [], contract).ask
+    # The bytes of both responses include the order of the returned records.
+    queries.requests.update({
+        "supply": ("/cosmos.bank.v1beta1.Query/TotalSupply", b""),
+        "contract state": ("/cosmwasm.wasm.v1.Query/AllContractState", message(contract)),
+    })
+    return queries
+
+
+def restart(options):
+    """Restart copies. Only the validators that completed backfill omit IAVL."""
+    source = Path(options.restart_from)
+    known = json.loads((source / "answers.json").read_text())
+    heights = sorted(int(h.split()[1]) for h in known)
+    nets = []
+    Path(options.home).mkdir(mode=0o700)
+    for i in range(4):
+        old = source / f"node{i}"
+        if json.loads((old / "config/genesis.json").read_text())["chain_id"] != lab.CHAIN_ID:
+            raise lab.Failed("not a localnet history fixture")
+        peer = tomllib.loads((old / "config/config.toml").read_text())["p2p"]
+        if peer["seeds"] or not all(re.fullmatch(r"[0-9a-f]+@127\.0\.0\.5[1-4]:27656", p)
+                                    for p in peer["persistent_peers"].split(",")):
+            raise lab.Failed("expected the four loopback peers")
+        net = lab.Localnet(options.next_nibid, f"{options.home}/node{i}", f"127.0.0.{51+i}", f"node{i}")
+        net.flags = ["--json-rpc.enable", "--json-rpc.enable-indexer", "--grpc.enable"]
+        omit = i in (0, 3)
+        shutil.copytree(old, net.home, ignore=shutil.ignore_patterns("application.db") if omit else None)
+        if omit:
+            print("IAVL bytes omitted", i, lab.run("du", "-sB1", str(old / "data/application.db")))
+        nets.append(net)
+    try:
+        for net in nets:
+            net.start_node(env={"NIBIRU_BACKFILL_MODE": "disabled"})
+        lab.wait_all(nets, 1)
+        h = max(n.height() for n in nets)
+        lab.wait_all(nets, h + 5)
+        first = nets[0]
+        code = first.query("wasm", "list-code")["code_infos"][-1]["code_id"]
+        contract = first.query("wasm", "list-contract-by-code", code)["contracts"][-1]
+        evm = lab.Evm(f"http://{first.host}:8545", None)
+        evm.token = lab.run("cast", "compute-address", evm.addr, "--nonce", "0").split()[-1]
+        evm.slots = {"balance": lab.run("cast", "index", "address", evm.addr, "3")}
+        ask = requests(evm, contract)
+        ask.known = known
+        for net in nets:
+            ask.same(net, heights + [h + 4])
+        for k in range(h, h + 6):
+            lab.same([lab.returned(net, k) for net in nets], f"app hash {k}")
+        lab.wait_all_sign(nets)
+        for i, net in enumerate(nets):
+            net.stop()
+            lab.check(Path(net.home, "data/application.db").exists() == (i in (1, 2)),
+                      f"V{i} retained the expected databases")
+    finally:
+        lab.kill(nets)
+    lab.finish()
 
 
 def publications(net):
@@ -134,11 +191,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", required=True)
     parser.add_argument("--observe", type=int, help="sample ABCI latency in another process at this height and latest")
+    parser.add_argument("--restart-from", help="copy a stopped trial and omit IAVL for V0 and V3")
     parser.add_argument("--nibid")
     parser.add_argument("--next-nibid")
     options = parser.parse_args()
     if options.observe:
         return observe(options.home, options.observe)
+    if options.restart_from and options.next_nibid:
+        return restart(options)
     if not options.nibid or not options.next_nibid:
         parser.error("supply --nibid and --next-nibid")
     options.paired_flat = None
