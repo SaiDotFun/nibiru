@@ -59,7 +59,7 @@ EVM_ACCOUNT = "nibi1ltez0kkshywzm675rkh8rj2eaf8et78cqjqrhc"
 BULK_ACCOUNT = "nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq92n9mqdq"  # Nobody has its key.
 
 
-def create(nibid, out, bulk=0):
+def create(nibid, out, bulk=0, first_ip=11, mixed=False):
     """Write four homes with one genesis. `nibid testnet` panics on app.toml.
 
     bulk adds that many coins to an unused account, three records each, so that an
@@ -67,7 +67,7 @@ def create(nibid, out, bulk=0):
     """
     nets = []
     for i in range(COUNT):
-        net = Localnet(nibid, f"{out}/node{i}", f"127.0.0.{11 + i}", f"node{i}")
+        net = Localnet(nibid, f"{out}/node{i}", f"127.0.0.{first_ip + i}", f"node{i}")
         os.makedirs(net.home)
         net.flags = ["--json-rpc.enable", "--json-rpc.enable-indexer", "--grpc.enable"]
         cli = ["--home", net.home]
@@ -122,7 +122,8 @@ def create(nibid, out, bulk=0):
             "addr_book_strict": "false",
             "timeout_commit": '"1s"',
         })
-        edit(f"{net.home}/config/app.toml", net.host, {})
+        edit(f"{net.home}/config/app.toml", net.host,
+             {"app-db-backend": '"goleveldb"'} if mixed and i >= 2 else {})
     return nets
 
 
@@ -828,7 +829,7 @@ def rollback(nets, *flags):
          f"{what}: block {height + 1} and its app hash again")
 
 
-def upgrade(nets, next_nibid):
+def upgrade(nets, next_nibid, scheduled=None):
     """Pass a height-based upgrade, halt every node there, go on with next_nibid."""
     first = nets[0]
     account = first.query("auth", "module-account", "gov")
@@ -846,6 +847,9 @@ def upgrade(nets, next_nibid):
     for net in nets:
         attempt(net.tx, "gov", "vote", "1", "yes")
 
+    if scheduled:
+        wait_all(nets, U - 1)
+        print(f"last IAVL height {U-1} observed at {time.monotonic_ns()}", flush=True)
     end = time.time() + 180
     halted = f'UPGRADE "{UPGRADE}" NEEDED at'
     waiting = list(nets)
@@ -864,9 +868,38 @@ def upgrade(nets, next_nibid):
             net.node.kill()
         net.node.wait()
 
-    for net in nets:
+    if scheduled:
+        print(f"predecessors exited at {time.monotonic_ns()}", flush=True)
+        if scheduled.paired_flat:
+            for net in nets:
+                shutil.copytree(net.home, net.home + "-handoff")
+    result = resume_upgrade(nets, U, next_nibid, scheduled and scheduled.scheduled, scheduled)
+    if scheduled and scheduled.paired_flat:
+        for net in nets:
+            net.stop()
+            os.rename(net.home, net.home + "-control")
+            shutil.copytree(net.home + "-handoff", net.home)
+        if FAILED:
+            raise Failed("control failed")
+        trial = resume_upgrade(nets, U, scheduled.paired_flat, "flat", scheduled)
+        equal(trial, result, "same decided upgrade block and execution results")
+    return U
+
+
+def resume_upgrade(nets, U, next_nibid, mode, options):
+    for i, net in enumerate(nets):
         net.nibid = next_nibid
-        net.start_flat()
+        if mode:
+            print(f"{mode} start {net.signer} at {time.monotonic_ns()}", flush=True)
+            net.start_node(env={"NIBIRU_BACKFILL_MODE": options.backfill_modes[i]})
+        else:
+            net.start_flat()
+    if mode:
+        for net in nets:
+            net.wait(U, evm=False)
+            print(f"{mode} observed {net.signer} at {time.monotonic_ns()}", flush=True)
+            equal(os.path.isfile(f"{net.home}/data/flat-store.used"), mode == "flat",
+                  f"{net.signer} flat ownership")
     wait_all(nets, U + 5)
     for net in nets:
         attempt(net.recovered, f"{net.signer} with the next binary")
@@ -878,9 +911,15 @@ def upgrade(nets, next_nibid):
     done = same([returned(net, U) for net in nets], "app hash of the upgrade block")
     check(same([net.app_hash(U + 1) for net in nets], "header U+1") == done, "header U+1 carries it")
     print(f"U = {U}")
+    if mode:
+        for net in nets:
+            equal(net.app_info(), (U-1, last), f"{net.signer} initial ABCI identity")
+        results = nets[0].rpc(f"block_results?height={U}")
+        del results["app_hash"]
+        return block_id(nets[0], U), hashlib.sha256(json.dumps(results, sort_keys=True).encode()).hexdigest()
 
 
-def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, old_heights, behind):
+def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, old_heights, behind, scheduled=None):
     with open(f"{REPO}/x/cli/localnet.sh") as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
     key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
@@ -951,8 +990,22 @@ def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, old_height
         return agreed
 
     traffic(0)
-    traffic(1)
+    if len(nets) > 1:
+        traffic(1)
     before = agree("IAVL")
+    if scheduled:
+        U = upgrade(nets, next_nibid, scheduled)
+        traffic(0)
+        agree("after the scheduled upgrade")
+        evm_agree("after the scheduled upgrade")
+        wait_all(nets, U + (6 if scheduled.single else 50))
+        top = min(net.height() for net in nets)
+        for h in range(U, top+1):
+            same([(block_id(n,h), returned(n,h)) for n in nets], f"block and app hash {h}")
+        wait_all_sign(nets)
+        for net in nets:
+            net.stop()
+        return
     for net in nets:
         net.stop()
 
@@ -1079,7 +1132,12 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nibid", required=True)
     ap.add_argument("--next-nibid", required=True, help="binary with the upgrade handler")
-    ap.add_argument("--flat-import", required=True)
+    ap.add_argument("--flat-import")
+    ap.add_argument("--scheduled", choices=["control", "flat"], help="upgrade directly from IAVL")
+    ap.add_argument("--mixed", action="store_true", help="start two application stores on GoLevelDB")
+    ap.add_argument("--single", action="store_true", help="one validator for the scheduled upgrade")
+    ap.add_argument("--paired-flat", help="repeat control from its stopped checkpoint with this successor")
+    ap.add_argument("--backfill-modes", type=lambda s: s.split(","), default=[""] * COUNT)
     ap.add_argument("--live-switch", action="store_true",
                     help="use --flat-shadow and --flat-switch-height, not halt and import")
     ap.add_argument("--bulk", type=int, default=0, help="coins to add to the genesis state")
@@ -1094,21 +1152,34 @@ def main():
     ap.add_argument("--status-nibid", help="binary with flat-status, to ask the running nodes")
     ap.add_argument("--home", required=True, help="new directory for the four nodes")
     a = ap.parse_args()
+    if not a.scheduled and (not a.flat_import or a.mixed or a.single or a.paired_flat):
+        ap.error("provide --flat-import or select a scheduled upgrade")
+    if a.scheduled and (a.live_switch or a.late_node or a.old_heights or a.two_behind or a.kills):
+        ap.error("scheduled upgrade cannot run manual switch scenarios")
+    if a.paired_flat and a.scheduled != "control":
+        ap.error("--paired-flat requires --scheduled control")
+    if a.single and a.mixed:
+        ap.error("--mixed requires four validators")
+    if a.single:
+        globals()["COUNT"] = 1
+    if len(a.backfill_modes) < COUNT:
+        ap.error("provide a backfill mode per validator")
     if a.kills and a.live_switch and not a.bulk:
         ap.error("--kills with --live-switch needs --bulk")
     if a.old_heights and not (a.live_switch or a.late_node):
         ap.error("--old-heights needs --live-switch or --late-node")
     if os.path.exists(a.home):
         sys.exit(f"{a.home} exists")
-    nets = create(os.path.abspath(a.nibid), os.path.abspath(a.home), a.bulk)
+    nets = create(os.path.abspath(a.nibid), os.path.abspath(a.home), a.bulk,
+                  41 if a.single else 31 if a.scheduled else 11, a.mixed)
     for net in nets:
         net.asker = a.status_nibid and os.path.abspath(a.status_nibid)
     if a.old_heights:
         for net in nets:
             net.flags += ["--json-rpc.api", "eth,net,web3,debug"]
     try:
-        attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid),
-                a.live_switch, a.late_node, a.bulk, a.kills, a.old_heights, a.two_behind)
+        attempt(milestone, nets, a.flat_import and os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid),
+                a.live_switch, a.late_node, a.bulk, a.kills, a.old_heights, a.two_behind, a if a.scheduled else None)
     finally:
         for net in nets:
             if net.node is not None and net.node.poll() is None:

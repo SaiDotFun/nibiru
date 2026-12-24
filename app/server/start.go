@@ -299,9 +299,26 @@ func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 	dataDir := filepath.Join(ctx.Viper.GetString(flags.FlagHome), "data")
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	flat, err := flatshadow.ChooseStore(stopCtx, dataDir, height, ctx.Viper.GetBool(flatshadow.CompareFlag), func() (dbm.DB, error) {
+	openApp := func() (dbm.DB, error) {
 		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
-	}, ctx.Logger)
+	}
+	var flat bool
+	var err error
+	if flatshadow.ScheduledEnabled() {
+		if !embedded || ctx.Viper.GetString(flags.FlagChainID) != "nibiru-localnet-0" || height != 0 || ctx.Viper.GetBool(flatshadow.StoreFlag) || ctx.Viper.GetBool(flatshadow.Flag) {
+			return fmt.Errorf("scheduled flat upgrade requires embedded nibiru-localnet-0 without manual flat storage flags")
+		}
+		flat, err = flatshadow.ChooseScheduled(stopCtx, dataDir, ctx.Viper.GetIntSlice(sdkserver.FlagUnsafeSkipUpgrades), openApp, ctx.Logger)
+		if flat && err == nil {
+			_, statErr := os.Stat(filepath.Join(dataDir, "application.db"))
+			if statErr != nil && !os.IsNotExist(statErr) {
+				return statErr
+			}
+			ctx.Viper.Set(flatshadow.OldHeightsFlag, statErr == nil)
+		}
+	} else {
+		flat, err = flatshadow.ChooseStore(stopCtx, dataDir, height, ctx.Viper.GetBool(flatshadow.CompareFlag), openApp, ctx.Logger)
+	}
 	if err != nil {
 		return err
 	}
@@ -336,7 +353,11 @@ func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 	if err != nil || !ctx.Viper.GetBool(flatshadow.OldHeightsFlag) {
 		return db, err
 	}
-	both, err := flatshadow.WithOldHeights(db, dataDir)
+	attach := flatshadow.WithOldHeights
+	if flatshadow.ScheduledEnabled() {
+		attach = flatshadow.WithRetainedHistory
+	}
+	both, err := attach(db, dataDir)
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}

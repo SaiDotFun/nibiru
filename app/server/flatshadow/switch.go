@@ -37,6 +37,18 @@ func (s *Shadow) noRecoverySource() error {
 		"to build it from: %s", s.path(damagedName), joinAgain)
 }
 
+// Only the experimental successor registers a scheduled transition.
+var scheduled func(string, stoppedApp, []int) (int64, error)
+
+func ScheduledEnabled() bool { return scheduled != nil }
+
+func ChooseScheduled(ctx context.Context, dataDir string, skipped []int, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
+	if !ScheduledEnabled() {
+		return false, errors.New("scheduled flat upgrade disabled")
+	}
+	return chooseStore(ctx, dataDir, 0, true, openApp, logger, &skipped)
+}
+
 // ChooseStore decides which store the node starts on and finishes a switch that
 // is due. Call it at every start, before the application opens its database.
 // height is the configured switch height or 0. With compare, the copy is compared
@@ -48,6 +60,10 @@ func ChooseStore(
 	ctx context.Context, dataDir string, height int64, compare bool,
 	openApp func() (dbm.DB, error), logger log.Logger,
 ) (flat bool, err error) {
+	return chooseStore(ctx, dataDir, height, compare, openApp, logger, nil)
+}
+
+func chooseStore(ctx context.Context, dataDir string, height int64, compare bool, openApp func() (dbm.DB, error), logger log.Logger, skipped *[]int) (flat bool, err error) {
 	s := &Shadow{dataDir: dataDir, logger: logger.With("module", "flatswitch")}
 	if err := os.RemoveAll(s.path(discardedName)); err != nil {
 		return false, err
@@ -66,7 +82,7 @@ func ChooseStore(
 		return false, err
 	}
 	recovering, err := s.recovering()
-	if err != nil || recorded == 0 && height == 0 && !recovering {
+	if err != nil || recorded == 0 && height == 0 && !recovering && skipped == nil {
 		return false, err
 	}
 	if recovering {
@@ -108,12 +124,26 @@ func ChooseStore(
 		return false, fmt.Errorf("%s exists, so the flat store is being replaced: start the node with --%s=%d, "+
 			"the height after the last one in application.db", s.path(damagedName), SwitchFlag, source.last.Version+1)
 	}
+	if skipped != nil && recorded == 0 {
+		height, err = scheduled(dataDir, source, *skipped)
+		if err != nil {
+			return false, err
+		}
+		if height != 0 {
+			s.logger.Info("authorized scheduled flat upgrade", "height", height, "iavl_hash", fmt.Sprintf("%X", source.last.Hash))
+		}
+	}
 	side, err := flatswitch.Choose(recorded, height, source.last.Version)
 	if err != nil || side != flatswitch.Pending {
 		return side == flatswitch.Flat, err
 	}
 
-	if err := errors.Join(s.refuseUpgrade(appDB, height), s.refuseDiffers()); err != nil {
+	if skipped == nil {
+		if err := s.refuseUpgrade(appDB, height); err != nil {
+			return false, err
+		}
+	}
+	if err := s.refuseDiffers(); err != nil {
 		return false, err
 	}
 	s.compareAtSwitch = compare
@@ -247,7 +277,11 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 		DB: raw, Store: store, Journal: j, Keys: s.keys,
 		Imported: types.CommitID{Version: imported.Height, Hash: imported.AppHash},
 		Check: func(ctx context.Context, height int64) error {
-			return s.compareStopped(ctx, source.db, raw, imported.Height, height)
+			if err := s.compareStopped(ctx, source.db, raw, imported.Height, height); err != nil {
+				return err
+			}
+			atStep("verified")
+			return nil
 		},
 	}, source, height)
 	return importAfter(err)
