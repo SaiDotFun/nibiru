@@ -115,7 +115,7 @@ func (s *historyStore) run(ctx context.Context) error {
 		source.pauseAt = last
 	}
 	return backfill.Run(ctx, backfill.Config{
-		Dest: s.db.raw, Source: source, Workers: 1, Limiter: rate.NewLimiter(5000, 100),
+		Dest: s.db.raw, Source: source, Workers: 1, Limiter: rate.NewLimiter(500, 100),
 		OnPublish: func(p backfill.Progress) {
 			snap := s.db.raw.NewSnapshot()
 			defer snap.Close()
