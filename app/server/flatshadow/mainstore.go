@@ -341,7 +341,7 @@ func CheckJoin(store types.CommitMultiStore) error {
 	return nil
 }
 
-// SnapshotHeader passes the verified BFT header to the flat store.
+// SnapshotHeader passes verified block time to the store restoring the snapshot.
 func SnapshotHeader(cms types.CommitMultiStore) func(int64, []byte, time.Time) {
 	store, ok := cms.(interface {
 		SetSnapshotHeader(int64, []byte, time.Time)

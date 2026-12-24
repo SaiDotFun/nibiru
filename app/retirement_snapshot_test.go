@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -123,9 +124,9 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 	require.NoError(t, err)
 	offer := dst.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: &wire, AppHash: commit.Hash})
 	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
-	dst.CommitMultiStore().(interface {
-		SetSnapshotHeader(int64, []byte, time.Time)
-	}).SetSnapshotHeader(commit.Version, commit.Hash, header.Time)
+	onHeader := flatshadow.SnapshotHeader(dst.CommitMultiStore())
+	require.NotNil(t, onHeader)
+	onHeader(commit.Version, commit.Hash, header.Time)
 	for i := uint32(0); i < snapshot.Chunks; i++ {
 		chunk, err := src.SnapshotManager().LoadChunk(snapshot.Height, snapshot.Format, i)
 		require.NoError(t, err)

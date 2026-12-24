@@ -143,7 +143,6 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	require.NoError(t, flatshadow.CheckJoin(join.CommitMultiStore()))
 	onHeader := flatshadow.SnapshotHeader(join.CommitMultiStore())
 	require.NotNil(t, onHeader)
-	require.Nil(t, flatshadow.SnapshotHeader(control.CommitMultiStore()))
 	onHeader(h.Height, trusted.Hash, h.Time)
 	for i := range snap.Chunks {
 		chunk, err := flat.SnapshotManager().LoadChunk(snap.Height, snap.Format, i)
