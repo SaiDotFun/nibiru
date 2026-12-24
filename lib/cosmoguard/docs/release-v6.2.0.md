@@ -41,8 +41,15 @@ per replica in addition to the shared rate.
 ## Moving From v3.0.0
 
 ```text
-v3 policy + Sentinel -> migrate-config -> reviewed v6 policy + Olric
+v3 rules -> optional syntax conversion -> v6 rules
+Sentinel -> manual replacement        -> cache.cluster
 ```
+
+Work on a copy. Remove the Redis settings and configure Olric discovery,
+the pod IP, and the encryption key manually. The command
+`cosmoguard migrate-config` only rewrites legacy node and rule syntax.
+With the deployment environment populated, run
+`cosmoguard validate -config v6.yml` on each rendered file.
 
 [Upstream changes](https://github.com/voluzi/cosmoguard/compare/v3.0.0...v6.1.2)
 replace Redis with embedded Olric in v4. Review rule order, default actions,
@@ -64,7 +71,7 @@ service. Recheck limits, subscriptions, and peer counts.
 1. Verify [tag protection](https://github.com/SaiDotFun/nibiru/issues/3262)
    and identify the reviewed commit on main. Run the CosmoGuard workflow
    manually there and check both long storage jobs.
-2. Inspect the GHCR index for the main build's `sha-<seven digits or letters>`
+2. Inspect the GHCR index for the main build's `sha-<first seven commit characters>`
    tag. Match both Linux architectures and the build commit. Pin the index
    digest on testnet and record the rollout and rollback evidence.
 3. After approval, tag that same commit `lib/cosmoguard/v6.2.0`. The workflow
