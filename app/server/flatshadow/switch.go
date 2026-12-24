@@ -32,6 +32,11 @@ const SwitchFlag = "flat-switch-height"
 // atStep is a hook for tests that kill the process between two steps.
 var atStep = func(string) {}
 
+func (s *Shadow) noRecoverySource() error {
+	return fmt.Errorf("%s exists, so the flat store is being replaced, but application.db has no state "+
+		"to build it from: %s", s.path(damagedName), joinAgain)
+}
+
 // ChooseStore decides which store the node starts on and finishes a switch that
 // is due. Call it at every start, before the application opens its database.
 // height is the configured switch height or 0. With compare, the copy is compared
@@ -72,6 +77,19 @@ func ChooseStore(
 	} else if used && recorded == 0 {
 		return false, fmt.Errorf("--%s: this node already runs on %s", SwitchFlag, s.path(flatName))
 	}
+	// Opening a missing application.db creates a new empty one. After a
+	// switch the operator may have removed it deliberately.
+	if recorded != 0 || recovering {
+		if ok, err := exists(s.path("application")); err != nil {
+			return false, err
+		} else if !ok {
+			if recovering {
+				return false, s.noRecoverySource()
+			}
+			side, err := flatswitch.Choose(recorded, height, 0)
+			return side == flatswitch.Flat, err
+		}
+	}
 	appDB, err := openApp()
 	if err != nil {
 		return false, err
@@ -82,8 +100,7 @@ func ChooseStore(
 		return false, err
 	}
 	if recovering && source.last.Version == 0 {
-		return false, fmt.Errorf("%s exists, so the flat store is being replaced, but application.db has no state "+
-			"to build it from: %s", s.path(damagedName), joinAgain)
+		return false, s.noRecoverySource()
 	}
 	if recovering && height != source.last.Version+1 {
 		// Any other height would run blocks on application.db that this node has
