@@ -26,7 +26,10 @@ func OpenFrozen(dataDir string) (dbm.DB, error) {
 	var db dbm.DB
 	switch engine {
 	case dbdetect.None:
-		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+		if _, err := os.Stat(path); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w in %s", dbdetect.ErrUnrecognized, path)
 	case dbdetect.GoLevelDB:
 		db, err = dbm.NewGoLevelDBWithOpts("application", dataDir,
 			&opt.Options{ReadOnly: true, ErrorIfMissing: true})
