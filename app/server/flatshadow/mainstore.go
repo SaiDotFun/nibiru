@@ -273,11 +273,15 @@ type withFrozen struct {
 	database
 	raw    *pebble.DB
 	frozen dbm.DB
+	worker *historyWorker
 }
 
 func (db withFrozen) DB() *pebble.DB { return db.raw }
 
-func (db withFrozen) Close() error { return errors.Join(db.database.Close(), db.frozen.Close()) }
+func (db withFrozen) Close() error {
+	db.worker.stop()
+	return errors.Join(db.database.Close(), db.frozen.Close())
+}
 
 // WithOldHeights adds the node's application.db, read-only, to a database from
 // OpenStore. StoreOption then answers heights before the switch from it. Do not
@@ -291,7 +295,7 @@ func WithOldHeights(db dbm.DB, dataDir string) (dbm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--%s: the node's old application.db: %w", OldHeightsFlag, err)
 	}
-	return withFrozen{db, backed.DB(), frozen}, nil
+	return withFrozen{database: db, raw: backed.DB(), frozen: frozen}, nil
 }
 
 // StoreOption makes a BaseApp use the flat store on a database from OpenStore.
@@ -306,6 +310,17 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 		routed, err := router.NewStore(store, old.raw, old.frozen, logger)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("--%s: %w", OldHeightsFlag, err), store.Close())
+		}
+		if old.worker != nil {
+			active, err := old.Get(multi.ActiveKey())
+			if err != nil {
+				return nil, errors.Join(err, store.Close())
+			}
+			indexed := &historyStore{Store: routed, db: old, logger: logger}
+			if active != nil {
+				indexed.start()
+			}
+			return func(app *baseapp.BaseApp) { app.SetCMS(indexed) }, nil
 		}
 		return func(app *baseapp.BaseApp) { app.SetCMS(routed) }, nil
 	}
