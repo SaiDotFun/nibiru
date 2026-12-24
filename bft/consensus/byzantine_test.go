@@ -682,20 +682,12 @@ func TestRejectOversizedProposals(t *testing.T) {
 	})
 	require.True(t, success)
 
-	select {
-	case e := <-css[1].peerMsgQueue:
-		// if we receive a message here, the peer incorrectly accepted the
-		// oversized proposal
-		if _, receivedProposal := e.Msg.(*ProposalMessage); receivedProposal {
-			assert.Fail(t, "peer incorrectly accepted oversized proposal")
-			return
-		}
-		// invalid state, we received some other unexpected message type, fail
-		// the test
-		assert.Fail(t, "received unexpected message type on peer msg queue, expected *ProposalMessage")
-	case <-ctx.Done():
-	case <-time.After(500 * time.Millisecond):
-		// timeout after 500ms if nothing has happened and assume peer rejected
-		// the proposal
+	// The peer drops the sender. The other node also sends ordinary messages, so
+	// look for this proposal and not for any message.
+	require.Eventually(t, func() bool {
+		return switches[1].Peers().Size() == 0
+	}, 10*time.Second, 5*time.Millisecond, "the sender of an oversized proposal is dropped")
+	if kept := css[1].GetRoundState().Proposal; kept != nil {
+		require.NotEqual(t, proposal.BlockID, kept.BlockID, "the oversized proposal is not kept")
 	}
 }
