@@ -12,6 +12,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
@@ -34,7 +35,8 @@ import (
 // message routing, and proposal persistence. Routing an authorized parameter
 // update through the app also proves the service uses the app's keeper.
 func TestExplicitGovernanceWiring(t *testing.T) {
-	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	deps := evmtest.SharedTestDeps()
+	nibiru, ctx := deps.App, deps.Ctx()
 	keeper := nibiru.GovKeeper
 	authority := authtypes.NewModuleAddress(govtypes.ModuleName).String()
 	require.Equal(t, authority, keeper.GetAuthority())

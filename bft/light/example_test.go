@@ -21,9 +21,6 @@ import (
 
 // Automatically getting new headers and verifying them.
 func ExampleClient_Update() {
-	// give CometBFT time to generate some blocks
-	time.Sleep(5 * time.Second)
-
 	dbDir, err := os.MkdirTemp("", "light-client-example")
 	if err != nil {
 		stdlog.Fatal(err)
@@ -36,6 +33,9 @@ func ExampleClient_Update() {
 	if err != nil {
 		stdlog.Fatal(err)
 	}
+
+	// give CometBFT time to generate some blocks
+	waitForHeight(primary, 3)
 
 	block, err := primary.LightBlock(context.Background(), 2)
 	if err != nil {
@@ -69,8 +69,6 @@ func ExampleClient_Update() {
 		}
 	}()
 
-	time.Sleep(2 * time.Second)
-
 	h, err := c.Update(context.Background(), time.Now())
 	if err != nil {
 		stdlog.Fatal(err)
@@ -86,9 +84,6 @@ func ExampleClient_Update() {
 
 // Manually getting light blocks and verifying them.
 func ExampleClient_VerifyLightBlockAtHeight() {
-	// give CometBFT time to generate some blocks
-	time.Sleep(5 * time.Second)
-
 	dbDir, err := os.MkdirTemp("", "light-client-example")
 	if err != nil {
 		stdlog.Fatal(err)
@@ -101,6 +96,9 @@ func ExampleClient_VerifyLightBlockAtHeight() {
 	if err != nil {
 		stdlog.Fatal(err)
 	}
+
+	// give CometBFT time to generate some blocks
+	waitForHeight(primary, 3)
 
 	block, err := primary.LightBlock(context.Background(), 2)
 	if err != nil {
@@ -146,6 +144,21 @@ func ExampleClient_VerifyLightBlockAtHeight() {
 
 	fmt.Println("got header", h.Height)
 	// Output: got header 3
+}
+
+// waitForHeight returns when the provider has a light block at height.
+func waitForHeight(p provider.Provider, height int64) {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		_, err := p.LightBlock(context.Background(), height)
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			stdlog.Fatalf("no light block at height %d: %v", height, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func TestMain(m *testing.M) {

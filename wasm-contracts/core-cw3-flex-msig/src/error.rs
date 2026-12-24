@@ -1,6 +1,6 @@
-use cosmwasm_std::StdError;
 use cw3::DepositError;
-use cw_utils::{PaymentError, ThresholdError};
+use nibiru_std::cw::StdError;
+use nibiru_std::cw_utils::{PaymentError, ThresholdError};
 
 use thiserror::Error;
 
@@ -14,6 +14,30 @@ pub enum ContractError {
 
     #[error("A no threshold is required for this yes threshold")]
     MissingRejectThreshold {},
+
+    #[error("Unsupported migration from version {version}")]
+    UnsupportedMigration { version: String },
+
+    #[error("Proposal description exceeds 4096 bytes")]
+    DescriptionTooLong {},
+
+    #[error("Migration limit must be positive")]
+    ZeroMigrationLimit {},
+
+    #[error("Only a proposal rejected by expiry can be restarted")]
+    CannotRepropose {},
+
+    #[error("Proposal already restarted as {proposal_id}")]
+    AlreadyReproposed { proposal_id: u64 },
+
+    #[error("At least one voting member must remain")]
+    NoVotingMembers {},
+
+    #[error("Voting period must be at least 3600 seconds or 1800 blocks and fit in an expiration")]
+    InvalidVotingPeriod {},
+
+    #[error("Fixed executor must be a group member")]
+    ExecutorNotMember {},
 
     #[error("Group contract invalid address '{addr}'")]
     InvalidGroup { addr: String },

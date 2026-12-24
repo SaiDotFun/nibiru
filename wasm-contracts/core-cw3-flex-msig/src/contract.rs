@@ -1,31 +1,42 @@
 use std::cmp::Ordering;
 
 #[cfg(not(feature = "library"))]
-use cosmwasm_std::entry_point;
-use cosmwasm_std::{
+use nibiru_std::cw::entry_point;
+use nibiru_std::cw::{
     to_json_binary, Addr, Binary, BlockInfo, CosmosMsg, Deps, DepsMut, Empty,
     Env, MessageInfo, Order, Response, StdResult,
 };
 
-use cw2::set_contract_version;
+use nibiru_std::cw2::set_contract_version;
 
 use cw3::{
-    Ballot, Proposal, ProposalListResponse, ProposalResponse, Status, Vote,
-    VoteInfo, VoteListResponse, VoteResponse, VoterDetail, VoterListResponse,
-    VoterResponse, Votes,
+    Vote, VoteInfo, VoteListResponse, VoteResponse, VoterDetail,
+    VoterListResponse, VoterResponse, Votes,
 };
-use cw3_fixed_multisig::state::{next_id, BALLOTS, PROPOSALS};
+use cw3_fixed_multisig::state::{next_id, PROPOSAL_COUNT};
 use cw4::{Cw4Contract, MemberChangedHookMsg, MemberDiff};
-use cw_storage_plus::Bound;
-use cw_utils::migrate::ensure_older_version;
-use cw_utils::{maybe_addr, Expiration, Threshold, ThresholdResponse};
+use nibiru_std::cw_utils::migrate::ensure_older_version;
+use nibiru_std::cw_utils::{
+    maybe_addr, Expiration, Threshold, ThresholdResponse,
+};
 use nibiru_std::events::{
     EventAttributeKey, EventAttributeValue, EventAttributes,
 };
 
 use crate::error::ContractError;
-use crate::msg::{ExecuteMsg, InstantiateMsg, MigrateMsg, QueryMsg};
-use crate::state::{Config, CONFIG, PENDING_REFUNDS, REJECT_THRESHOLD};
+use crate::msg::{
+    ConfigUpdate, ExecuteMsg, InstantiateMsg, MigrateMsg, ProposalListResponse,
+    ProposalResponse, QueryMsg,
+};
+use crate::proposal_storage::{
+    load_body, load_state, mark_refund_pending, migrate_proposals, save_state,
+    store_new_proposal,
+};
+use crate::state::{
+    Config, Created, Executor, FinalOutcome, ProposalBallot, ProposalBody,
+    ProposalState, ProposalStatus as Status, CONFIG, LEGACY_MIGRATED_AT,
+    MIGRATION_CURSOR, OPEN_IDS, PENDING_REFUNDS,
+};
 
 // version info for migration info
 pub(crate) const CONTRACT_NAME: &str = "crates.io:cw3-flex-multisig";
@@ -65,13 +76,14 @@ pub fn instantiate(
 
     let cfg = Config {
         threshold: msg.threshold,
+        reject_threshold,
         max_voting_period: msg.max_voting_period,
         group_addr,
         executor: msg.executor,
         proposal_deposit,
     };
     CONFIG.save(deps.storage, &cfg)?;
-    REJECT_THRESHOLD.save(deps.storage, &reject_threshold)?;
+    OPEN_IDS.save(deps.storage, &vec![])?;
 
     Ok(Response::default())
 }
@@ -84,36 +96,23 @@ pub fn migrate(
 ) -> Result<Response, ContractError> {
     let from_version =
         ensure_older_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
-    let cfg = CONFIG.load(deps.storage)?;
+    if !matches!(from_version.to_string().as_str(), "1.0.1" | "2.1.0") {
+        return Err(ContractError::UnsupportedMigration {
+            version: from_version.to_string(),
+        });
+    }
+    let mut cfg = CONFIG.load(deps.storage)?;
     let total_weight = cfg.group_addr.total_weight(&deps.querier)?;
     Threshold::AbsoluteCount {
         weight: msg.reject_threshold,
     }
     .validate(total_weight)?;
 
-    if cfg
-        .proposal_deposit
-        .as_ref()
-        .is_some_and(|deposit| deposit.refund_failed_proposals)
-    {
-        let pending = PROPOSALS
-            .range(deps.storage, None, None, Order::Ascending)
-            .filter_map(|entry| match entry {
-                Ok((id, proposal))
-                    if legacy_refund_is_unpaid(&proposal, &env.block) =>
-                {
-                    Some(Ok(id))
-                }
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .collect::<StdResult<Vec<_>>>()?;
-        for id in pending {
-            PENDING_REFUNDS.save(deps.storage, id, &())?;
-        }
-    }
-
-    REJECT_THRESHOLD.save(deps.storage, &msg.reject_threshold)?;
+    cfg.reject_threshold = msg.reject_threshold;
+    CONFIG.save(deps.storage, &cfg)?;
+    OPEN_IDS.save(deps.storage, &vec![])?;
+    MIGRATION_CURSOR.save(deps.storage, &1)?;
+    LEGACY_MIGRATED_AT.save(deps.storage, &env.block)?;
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
     let mut attrs = EventAttributes::new();
     set_attribute(&mut attrs, "action", "migrate")?;
@@ -153,6 +152,15 @@ pub fn execute(
         ExecuteMsg::ClaimRefund { proposal_id } => {
             exec_claim_refund(deps, info, proposal_id)
         }
+        ExecuteMsg::MigrateProposals { limit } => {
+            migrate_proposals(deps, env, limit)
+        }
+        ExecuteMsg::UpdateConfig(update) => {
+            update_config(deps, env, info, update)
+        }
+        ExecuteMsg::Repropose { proposal_id } => {
+            repropose(deps, env, info, proposal_id)
+        }
         ExecuteMsg::MemberChangedHook(MemberChangedHookMsg { diffs }) => {
             exec_membership_hook(deps, env, info, diffs)
         }
@@ -169,13 +177,10 @@ pub fn exec_propose(
     // we ignore earliest
     latest: Option<Expiration>,
 ) -> Result<Response<Empty>, ContractError> {
-    // only members of the multisig can create a proposal
-    let cfg = CONFIG.load(deps.storage)?;
-
-    // Check that the native deposit was paid (as needed).
-    if let Some(deposit) = cfg.proposal_deposit.as_ref() {
-        deposit.check_native_deposit_paid(&info)?;
+    if description.len() > 4096 {
+        return Err(ContractError::DescriptionTooLong {});
     }
+    let cfg = CONFIG.load(deps.storage)?;
 
     // Only members of the multisig can create a proposal
     // Non-voting members are special - they are allowed to create a proposal and
@@ -197,51 +202,135 @@ pub fn exec_propose(
         return Err(ContractError::WrongExpiration {});
     }
 
-    // Take the cw20 token deposit, if required. We do this before
-    // creating the proposal struct below so that we can avoid a clone
-    // and move the loaded deposit info into it.
-    let take_deposit_msg =
-        if let Some(deposit_info) = cfg.proposal_deposit.as_ref() {
-            deposit_info
-                .get_take_deposit_messages(&info.sender, &env.contract.address)?
-        } else {
-            vec![]
-        };
-
-    // create a proposal
-    let mut prop = Proposal {
+    let take_deposit_msg = take_proposal_deposit(&cfg, &info, &env)?;
+    let relative_total_weight = relative_total_weight(&cfg, deps.as_ref())?;
+    let id = next_id(deps.storage)?;
+    let mut prop = ProposalState {
         title,
         description,
-        start_height: env.block.height,
-        expires,
-        msgs,
-        status: Status::Open,
-        votes: Votes::yes(vote_power),
-        threshold: cfg.threshold,
-        total_weight: cfg.group_addr.total_weight(&deps.querier)?,
         proposer: info.sender.clone(),
-        deposit: cfg.proposal_deposit,
+        created: Created {
+            height: env.block.height,
+            time: Some(env.block.time),
+        },
+        expires,
+        votes: Votes::yes(vote_power),
+        ballots: vec![ProposalBallot {
+            voter: info.sender.clone(),
+            vote: Vote::Yes,
+            weight: vote_power,
+        }],
+        message_count: msgs.len() as u32,
+        final_outcome: None,
+        rejected_by_expiry: false,
+        body_id: id,
+        restarts: None,
+        restarted_as: None,
+        deposit: cfg.proposal_deposit.clone(),
+        relative_total_weight,
     };
-    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
-    prop.update_status(&env.block, Some(reject_threshold));
-    let id = next_id(deps.storage)?;
-    PROPOSALS.save(deps.storage, id, &prop)?;
-    if prop.status == Status::Rejected {
-        mark_refund_pending(deps.storage, id, &prop)?;
+    let status =
+        record_rejection(deps.storage, id, &mut prop, &env.block, &cfg)?;
+    store_new_proposal(deps.storage, id, &prop, Some(&ProposalBody { msgs }))?;
+
+    Ok(proposal_attributes("propose", &info.sender, id, status)?
+        .into_response()
+        .add_messages(take_deposit_msg))
+}
+
+fn relative_total_weight(cfg: &Config, deps: Deps) -> StdResult<Option<u64>> {
+    match cfg.threshold {
+        Threshold::AbsoluteCount { .. } => Ok(None),
+        _ => cfg.group_addr.total_weight(&deps.querier).map(Some),
     }
+}
 
-    // add the first yes vote from voter
-    let ballot = Ballot {
-        weight: vote_power,
-        vote: Vote::Yes,
+fn take_proposal_deposit(
+    cfg: &Config,
+    info: &MessageInfo,
+    env: &Env,
+) -> Result<Vec<CosmosMsg>, ContractError> {
+    let Some(deposit) = &cfg.proposal_deposit else {
+        return Ok(vec![]);
     };
-    BALLOTS.save(deps.storage, (id, &info.sender), &ballot)?;
-
+    deposit.check_native_deposit_paid(info)?;
     Ok(
-        proposal_attributes("propose", &info.sender, id, prop.status)?
-            .into_response()
-            .add_messages(take_deposit_msg),
+        deposit
+            .get_take_deposit_messages(&info.sender, &env.contract.address)?,
     )
+}
+
+fn record_rejection(
+    storage: &mut dyn nibiru_std::cw::Storage,
+    id: u64,
+    state: &mut ProposalState,
+    block: &BlockInfo,
+    cfg: &Config,
+) -> StdResult<Status> {
+    let status = state.status(block, cfg);
+    if matches!(status, Status::Expired | Status::Rejected) {
+        state.rejected_by_expiry = status == Status::Expired;
+        state.final_outcome = Some(FinalOutcome::Rejected);
+        mark_refund_pending(storage, id, state)?;
+        return Ok(Status::Rejected);
+    }
+    Ok(status)
+}
+
+fn repropose(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    proposal_id: u64,
+) -> Result<Response, ContractError> {
+    let cfg = CONFIG.load(deps.storage)?;
+    cfg.group_addr
+        .is_member(&deps.querier, &info.sender, None)?
+        .ok_or(ContractError::Unauthorized {})?;
+
+    let mut old = load_state(deps.storage, proposal_id)?;
+    if let Some(proposal_id) = old.restarted_as {
+        return Err(ContractError::AlreadyReproposed { proposal_id });
+    }
+    let status = old.status(&env.block, &cfg);
+    if status != Status::Expired && !old.rejected_by_expiry {
+        return Err(ContractError::CannotRepropose {});
+    }
+    let take_deposit_msg = take_proposal_deposit(&cfg, &info, &env)?;
+    let relative_total_weight = relative_total_weight(&cfg, deps.as_ref())?;
+    let id = next_id(deps.storage)?;
+    let state = ProposalState {
+        title: old.title.clone(),
+        description: old.description.clone(),
+        proposer: info.sender.clone(),
+        created: Created {
+            height: env.block.height,
+            time: Some(env.block.time),
+        },
+        expires: cfg.max_voting_period.after(&env.block),
+        votes: Votes::yes(0),
+        ballots: vec![],
+        message_count: old.message_count,
+        final_outcome: None,
+        rejected_by_expiry: false,
+        body_id: old.body_id,
+        restarts: Some(proposal_id),
+        restarted_as: None,
+        deposit: cfg.proposal_deposit.clone(),
+        relative_total_weight,
+    };
+    if status == Status::Expired {
+        record_rejection(deps.storage, proposal_id, &mut old, &env.block, &cfg)?;
+    }
+    old.restarted_as = Some(id);
+    save_state(deps.storage, proposal_id, &old)?;
+    store_new_proposal(deps.storage, id, &state, None)?;
+    let attrs =
+        proposal_attributes("repropose", &info.sender, id, Status::Open)?;
+    Ok(attrs
+        .into_response()
+        .add_attribute("restarts", proposal_id.to_string())
+        .add_messages(take_deposit_msg))
 }
 
 pub fn exec_vote(
@@ -254,12 +343,11 @@ pub fn exec_vote(
     // only members of the multisig can vote
     let cfg = CONFIG.load(deps.storage)?;
 
-    let mut prop = PROPOSALS.load(deps.storage, proposal_id)?;
-    if matches!(prop.status, Status::Executed | Status::Rejected) {
+    let mut prop = load_state(deps.storage, proposal_id)?;
+    if prop.final_outcome.is_some() {
         return Err(ContractError::NotOpen {});
     }
-    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
-    let status = prop.current_status(&env.block, Some(reject_threshold));
+    let status = prop.status(&env.block, &cfg);
     if prop.expires.is_expired(&env.block) {
         if status != Status::Passed || vote != Vote::No {
             return Err(ContractError::Expired {});
@@ -268,33 +356,48 @@ pub fn exec_vote(
         return Err(ContractError::NotOpen {});
     }
 
-    // Only voting members of the multisig can vote
-    // Additional check if weight >= 1
-    // use a snapshot of "start of proposal"
     let vote_power = cfg
         .group_addr
-        .is_voting_member(&deps.querier, &info.sender, prop.start_height)?
+        .is_member(&deps.querier, &info.sender, None)?
+        .filter(|weight| *weight > 0)
         .ok_or(ContractError::Unauthorized {})?;
 
-    let previous_ballot =
-        BALLOTS.may_load(deps.storage, (proposal_id, &info.sender))?;
-    if let Some(ballot) = previous_ballot.as_ref() {
-        subtract_vote(&mut prop.votes, ballot.vote, ballot.weight);
-    }
-
-    let ballot = Ballot {
+    let ballot = ProposalBallot {
+        voter: info.sender.clone(),
         weight: vote_power,
         vote,
     };
-    BALLOTS.save(deps.storage, (proposal_id, &info.sender), &ballot)?;
-
-    // update vote tally
+    let previous_ballot = match prop
+        .ballots
+        .binary_search_by(|old| old.voter.cmp(&info.sender))
+    {
+        Ok(index) => {
+            let previous = std::mem::replace(&mut prop.ballots[index], ballot);
+            subtract_vote(&mut prop.votes, previous.vote, previous.weight);
+            Some(previous)
+        }
+        Err(index) => {
+            prop.ballots.insert(index, ballot);
+            None
+        }
+    };
+    // Frozen ballots can outlive their membership. Keep the sum representable
+    // even if more than one generation of weighted voters participates.
+    prop.votes.total().checked_add(vote_power).ok_or_else(|| {
+        nibiru_std::cw::StdError::generic_err("Total ballot weight exceeds u64")
+    })?;
     prop.votes.add_vote(vote, vote_power);
-    prop.update_status(&env.block, Some(reject_threshold));
-    PROPOSALS.save(deps.storage, proposal_id, &prop)?;
+    let status = record_rejection(
+        deps.storage,
+        proposal_id,
+        &mut prop,
+        &env.block,
+        &cfg,
+    )?;
+    save_state(deps.storage, proposal_id, &prop)?;
 
     let mut attrs =
-        proposal_attributes("vote", &info.sender, proposal_id, prop.status)?;
+        proposal_attributes("vote", &info.sender, proposal_id, status)?;
     set_attribute(&mut attrs, "vote", format!("{vote:?}").to_ascii_lowercase())?;
     if let Some(previous) =
         previous_ballot.filter(|previous| previous.vote != vote)
@@ -308,11 +411,8 @@ pub fn exec_vote(
     set_attribute(&mut attrs, "weight", vote_power.to_string())?;
     set_attribute(&mut attrs, "yes_weight", prop.votes.yes.to_string())?;
     set_attribute(&mut attrs, "no_weight", prop.votes.no.to_string())?;
-    if prop.status == Status::Rejected {
-        if prop.votes.no >= reject_threshold {
-            set_attribute(&mut attrs, "rejected_by", "no_threshold")?;
-        }
-        mark_refund_pending(deps.storage, proposal_id, &prop)?;
+    if status == Status::Rejected && !prop.rejected_by_expiry {
+        set_attribute(&mut attrs, "rejected_by", "no_threshold")?;
     }
     Ok(attrs.into_response())
 }
@@ -333,29 +433,29 @@ pub fn exec_execute(
     info: MessageInfo,
     proposal_id: u64,
 ) -> Result<Response, ContractError> {
-    let mut prop = PROPOSALS.load(deps.storage, proposal_id)?;
-    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
-    prop.update_status(&env.block, Some(reject_threshold));
-    if prop.status != Status::Passed {
+    let cfg = CONFIG.load(deps.storage)?;
+    let mut prop = load_state(deps.storage, proposal_id)?;
+    if prop.status(&env.block, &cfg) != Status::Passed {
         return Err(ContractError::WrongExecuteStatus {});
     }
-
-    let cfg = CONFIG.load(deps.storage)?;
     cfg.authorize(&deps.querier, &info.sender)?;
 
-    // set it to executed
-    prop.status = Status::Executed;
-    PROPOSALS.save(deps.storage, proposal_id, &prop)?;
+    let body = load_body(deps.storage, proposal_id)?;
+    prop.final_outcome = Some(FinalOutcome::Executed);
+    save_state(deps.storage, proposal_id, &prop)?;
 
-    // Unconditionally refund here.
-    let mut response =
-        proposal_attributes("execute", &info.sender, proposal_id, prop.status)?
-            .into_response();
+    let mut response = proposal_attributes(
+        "execute",
+        &info.sender,
+        proposal_id,
+        Status::Executed,
+    )?
+    .into_response();
     if let Some(deposit) = prop.deposit {
         response = response
             .add_message(deposit.get_return_deposit_message(&prop.proposer)?);
     }
-    Ok(response.add_messages(prop.msgs))
+    Ok(response.add_messages(body.msgs))
 }
 
 pub fn exec_close(
@@ -364,13 +464,10 @@ pub fn exec_close(
     info: MessageInfo,
     proposal_id: u64,
 ) -> Result<Response<Empty>, ContractError> {
-    let mut prop = PROPOSALS.load(deps.storage, proposal_id)?;
-    if matches!(prop.status, Status::Executed | Status::Rejected) {
-        return Err(ContractError::WrongCloseStatus {});
-    }
-    // Expiry or migration can change the effective status without updating storage.
-    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
-    if prop.current_status(&env.block, Some(reject_threshold)) == Status::Passed
+    let cfg = CONFIG.load(deps.storage)?;
+    let mut prop = load_state(deps.storage, proposal_id)?;
+    if prop.final_outcome.is_some()
+        || prop.status(&env.block, &cfg) == Status::Passed
     {
         return Err(ContractError::WrongCloseStatus {});
     }
@@ -378,13 +475,14 @@ pub fn exec_close(
         return Err(ContractError::NotExpired {});
     }
 
-    // set it to failed
-    prop.status = Status::Rejected;
-    PROPOSALS.save(deps.storage, proposal_id, &prop)?;
-
-    let attrs =
-        proposal_attributes("close", &info.sender, proposal_id, prop.status)?;
-    mark_refund_pending(deps.storage, proposal_id, &prop)?;
+    record_rejection(deps.storage, proposal_id, &mut prop, &env.block, &cfg)?;
+    save_state(deps.storage, proposal_id, &prop)?;
+    let attrs = proposal_attributes(
+        "close",
+        &info.sender,
+        proposal_id,
+        Status::Rejected,
+    )?;
     Ok(attrs.into_response())
 }
 
@@ -396,7 +494,7 @@ fn exec_claim_refund(
     if !PENDING_REFUNDS.has(deps.storage, proposal_id) {
         return Err(ContractError::NoPendingRefund { proposal_id });
     }
-    let prop = PROPOSALS.load(deps.storage, proposal_id)?;
+    let prop = load_state(deps.storage, proposal_id)?;
     let deposit = prop
         .deposit
         .ok_or(ContractError::NoPendingRefund { proposal_id })?;
@@ -407,7 +505,7 @@ fn exec_claim_refund(
         "claim_refund",
         &info.sender,
         proposal_id,
-        prop.status,
+        Status::Rejected,
     )?;
     Ok(attrs.into_response().add_message(refund))
 }
@@ -438,62 +536,56 @@ fn set_attribute(
     Ok(())
 }
 
-fn legacy_refund_is_unpaid(prop: &Proposal, block: &BlockInfo) -> bool {
-    if prop.status != Status::Rejected
-        || !prop
-            .deposit
-            .as_ref()
-            .is_some_and(|deposit| deposit.refund_failed_proposals)
-    {
-        return false;
-    }
-    // Legacy Close could pay only after expiry, and refused a stored Rejected status.
-    if !prop.expires.is_expired(block)
-        || matches!(prop.expires, Expiration::AtHeight(height) if height <= prop.start_height)
-    {
-        return true;
-    }
-    // A tally that failed before expiry must already have been Rejected before Close.
-    if matches!(prop.threshold, Threshold::AbsoluteCount { weight } if weight > prop.total_weight)
-        || prop.votes.abstain > prop.total_weight
-    {
-        return false;
-    }
-    let mut before_expiry = prop.clone();
-    before_expiry.expires = Expiration::Never {};
-    before_expiry.status = Status::Open;
-    before_expiry.current_status(block, None) == Status::Rejected
-}
-
-fn mark_refund_pending(
-    storage: &mut dyn cosmwasm_std::Storage,
-    proposal_id: u64,
-    prop: &Proposal,
-) -> StdResult<()> {
-    if prop
-        .deposit
-        .as_ref()
-        .is_some_and(|deposit| deposit.refund_failed_proposals)
-    {
-        PENDING_REFUNDS.save(storage, proposal_id, &())?;
-    }
-    Ok(())
-}
-
 pub fn exec_membership_hook(
     deps: DepsMut,
-    _env: Env,
+    env: Env,
     info: MessageInfo,
     _diffs: Vec<MemberDiff>,
 ) -> Result<Response<Empty>, ContractError> {
-    // This is now a no-op
-    // But we leave the authorization check as a demo
     let cfg = CONFIG.load(deps.storage)?;
     if info.sender != cfg.group_addr.0 {
         return Err(ContractError::Unauthorized {});
     }
 
+    cfg.validate(&deps.querier, &env.block)?;
     Ok(Response::default())
+}
+
+fn update_config(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    update: ConfigUpdate,
+) -> Result<Response, ContractError> {
+    if info.sender != env.contract.address {
+        return Err(ContractError::Unauthorized {});
+    }
+    let mut cfg = CONFIG.load(deps.storage)?;
+    if let Some(weight) = update.threshold {
+        cfg.threshold = Threshold::AbsoluteCount { weight };
+    }
+    if let Some(weight) = update.reject_threshold {
+        cfg.reject_threshold = weight;
+    }
+    if let Some(period) = update.max_voting_period {
+        cfg.max_voting_period = period;
+    }
+    if let Some(executor) = update.executor {
+        cfg.executor = match executor {
+            Some(Executor::Only(addr)) => {
+                Some(Executor::Only(deps.api.addr_validate(addr.as_str())?))
+            }
+            other => other,
+        };
+    }
+    if let Some(deposit) = update.proposal_deposit {
+        cfg.proposal_deposit = deposit
+            .map(|deposit| deposit.into_checked(deps.as_ref()))
+            .transpose()?;
+    }
+    cfg.validate(&deps.querier, &env.block)?;
+    CONFIG.save(deps.storage, &cfg)?;
+    Ok(Response::new().add_attribute("action", "update_config"))
 }
 
 #[cfg_attr(not(feature = "library"), entry_point)]
@@ -501,21 +593,30 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
         QueryMsg::Threshold {} => to_json_binary(&query_threshold(deps)?),
         QueryMsg::RejectThreshold {} => {
-            to_json_binary(&REJECT_THRESHOLD.load(deps.storage)?)
+            to_json_binary(&CONFIG.load(deps.storage)?.reject_threshold)
         }
         QueryMsg::Proposal { proposal_id } => {
             to_json_binary(&query_proposal(deps, env, proposal_id)?)
         }
+        QueryMsg::ProposalBody { proposal_id } => {
+            to_json_binary(&load_body(deps.storage, proposal_id)?)
+        }
         QueryMsg::Vote { proposal_id, voter } => {
             to_json_binary(&query_vote(deps, proposal_id, voter)?)
         }
-        QueryMsg::ListProposals { start_after, limit } => {
-            to_json_binary(&list_proposals(deps, env, start_after, limit)?)
-        }
+        QueryMsg::ListProposals { start_after, limit } => to_json_binary(
+            &list_proposals(deps, env, start_after, limit, Order::Ascending)?,
+        ),
         QueryMsg::ReverseProposals {
             start_before,
             limit,
-        } => to_json_binary(&reverse_proposals(deps, env, start_before, limit)?),
+        } => to_json_binary(&list_proposals(
+            deps,
+            env,
+            start_before,
+            limit,
+            Order::Descending,
+        )?),
         QueryMsg::ListVotes {
             proposal_id,
             start_after,
@@ -538,83 +639,75 @@ fn query_threshold(deps: Deps) -> StdResult<ThresholdResponse> {
 }
 
 fn query_proposal(deps: Deps, env: Env, id: u64) -> StdResult<ProposalResponse> {
-    let prop = PROPOSALS.load(deps.storage, id)?;
-    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
-    let status = prop.current_status(&env.block, Some(reject_threshold));
-    let threshold = prop.threshold.to_response(prop.total_weight);
-    Ok(ProposalResponse {
-        id,
-        title: prop.title,
-        description: prop.description,
-        msgs: prop.msgs,
-        status,
-        expires: prop.expires,
-        proposer: prop.proposer,
-        deposit: prop.deposit,
-        threshold,
-    })
+    let cfg = CONFIG.load(deps.storage)?;
+    proposal_response(deps, &env.block, id, &cfg)
 }
 
-// settings for pagination
-const MAX_LIMIT: u32 = 30;
+const MAX_PROPOSAL_LIMIT: u32 = 50;
+const MAX_VOTE_LIMIT: u32 = 30;
 const DEFAULT_LIMIT: u32 = 10;
 
 fn list_proposals(
     deps: Deps,
     env: Env,
-    start_after: Option<u64>,
+    cursor: Option<u64>,
     limit: Option<u32>,
+    order: Order,
 ) -> StdResult<ProposalListResponse> {
-    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
-    let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT) as usize;
-    let start = start_after.map(Bound::exclusive);
-    let proposals = PROPOSALS
-        .range(deps.storage, start, None, Order::Ascending)
-        .take(limit)
-        .map(|p| map_proposal(&env.block, reject_threshold, p))
-        .collect::<StdResult<_>>()?;
-
-    Ok(ProposalListResponse { proposals })
-}
-
-fn reverse_proposals(
-    deps: Deps,
-    env: Env,
-    start_before: Option<u64>,
-    limit: Option<u32>,
-) -> StdResult<ProposalListResponse> {
-    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
-    let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT) as usize;
-    let end = start_before.map(Bound::exclusive);
-    let props: StdResult<Vec<_>> = PROPOSALS
-        .range(deps.storage, None, end, Order::Descending)
-        .take(limit)
-        .map(|p| map_proposal(&env.block, reject_threshold, p))
-        .collect();
-
-    Ok(ProposalListResponse { proposals: props? })
-}
-
-fn map_proposal(
-    block: &BlockInfo,
-    reject_threshold: u64,
-    item: StdResult<(u64, Proposal)>,
-) -> StdResult<ProposalResponse> {
-    item.map(|(id, prop)| {
-        let status = prop.current_status(block, Some(reject_threshold));
-        let threshold = prop.threshold.to_response(prop.total_weight);
-        ProposalResponse {
-            id,
-            title: prop.title,
-            description: prop.description,
-            msgs: prop.msgs,
-            status,
-            expires: prop.expires,
-            deposit: prop.deposit,
-            proposer: prop.proposer,
-            threshold,
+    let cfg = CONFIG.load(deps.storage)?;
+    let proposal_count =
+        PROPOSAL_COUNT.may_load(deps.storage)?.unwrap_or_default();
+    let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_PROPOSAL_LIMIT) as usize;
+    let ids = match order {
+        Order::Ascending => {
+            cursor.unwrap_or_default().saturating_add(1)..=proposal_count
         }
+        Order::Descending => {
+            1..=cursor.map_or(proposal_count, |id| {
+                id.saturating_sub(1).min(proposal_count)
+            })
+        }
+    };
+    let response = |id| proposal_response(deps, &env.block, id, &cfg);
+    let proposals = match order {
+        Order::Ascending => {
+            ids.take(limit).map(response).collect::<StdResult<_>>()?
+        }
+        Order::Descending => ids
+            .rev()
+            .take(limit)
+            .map(response)
+            .collect::<StdResult<_>>()?,
+    };
+
+    Ok(ProposalListResponse {
+        proposals,
+        proposal_count,
     })
+}
+
+fn proposal_response(
+    deps: Deps,
+    block: &BlockInfo,
+    id: u64,
+    cfg: &Config,
+) -> StdResult<ProposalResponse> {
+    let state = load_state(deps.storage, id)?;
+    let mut status = state.status(block, cfg);
+    // Preserve the historical smart-query result before and after conversion.
+    if status == Status::Expired && state.created.time.is_none() {
+        status = Status::Rejected;
+    }
+    Ok(ProposalResponse { id, status, state })
+}
+
+fn vote_info(proposal_id: u64, ballot: ProposalBallot) -> VoteInfo {
+    VoteInfo {
+        proposal_id,
+        voter: ballot.voter.into(),
+        vote: ballot.vote,
+        weight: ballot.weight,
+    }
 }
 
 fn query_vote(
@@ -622,15 +715,15 @@ fn query_vote(
     proposal_id: u64,
     voter: String,
 ) -> StdResult<VoteResponse> {
-    let voter_addr = deps.api.addr_validate(&voter)?;
-    let prop = BALLOTS.may_load(deps.storage, (proposal_id, &voter_addr))?;
-    let vote = prop.map(|b| VoteInfo {
-        proposal_id,
-        voter,
-        vote: b.vote,
-        weight: b.weight,
-    });
-    Ok(VoteResponse { vote })
+    let voter = deps.api.addr_validate(&voter)?;
+    let votes =
+        crate::proposal_storage::load_ballots(deps.storage, proposal_id)?;
+    Ok(VoteResponse {
+        vote: votes
+            .into_iter()
+            .find(|ballot| ballot.voter == voter)
+            .map(|ballot| vote_info(proposal_id, ballot)),
+    })
 }
 
 fn list_votes(
@@ -639,24 +732,17 @@ fn list_votes(
     start_after: Option<String>,
     limit: Option<u32>,
 ) -> StdResult<VoteListResponse> {
-    let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT) as usize;
-    let addr = maybe_addr(deps.api, start_after)?;
-    let start = addr.as_ref().map(Bound::exclusive);
-
-    let votes = BALLOTS
-        .prefix(proposal_id)
-        .range(deps.storage, start, None, Order::Ascending)
-        .take(limit)
-        .map(|item| {
-            item.map(|(addr, ballot)| VoteInfo {
-                proposal_id,
-                voter: addr.into(),
-                vote: ballot.vote,
-                weight: ballot.weight,
+    let start = maybe_addr(deps.api, start_after)?;
+    let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_VOTE_LIMIT) as usize;
+    let votes =
+        crate::proposal_storage::load_ballots(deps.storage, proposal_id)?
+            .into_iter()
+            .filter(|ballot| {
+                start.as_ref().is_none_or(|addr| ballot.voter > *addr)
             })
-        })
-        .collect::<StdResult<_>>()?;
-
+            .take(limit)
+            .map(|ballot| vote_info(proposal_id, ballot))
+            .collect();
     Ok(VoteListResponse { votes })
 }
 

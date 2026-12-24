@@ -1,5 +1,14 @@
 # CW3 Flexible Multisig Changelog
 
+## 3.0.0
+
+- Store immutable proposal messages separately from state and inline ballots.
+- List proposal state without messages and fetch messages with `proposal_body`.
+- Migrate from 1.0.1 or 2.1.0, then convert legacy proposals in permissionless batches.
+- Allow self-proposals to update config. Registered CW4 hooks reject membership changes that would disable voting or execution.
+- Apply the current absolute thresholds, current voting membership, and weights recorded when each ballot was cast.
+- Restart expired proposals with fresh voting and links to the original body.
+
 ## 2.1.0
 
 - An absolute no threshold makes a proposal permanently Rejected, even when the yes threshold is met. For absolute-count yes thresholds, new instances default to the same weight for no. Other threshold kinds require an explicit no threshold.

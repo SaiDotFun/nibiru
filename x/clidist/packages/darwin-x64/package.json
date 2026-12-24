@@ -5,12 +5,12 @@
   "license": "BSD-2-Clause",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/NibiruChain/nibiru.git",
-    "directory": "x/clidist"
+    "url": "git+https://github.com/SaiDotFun/nibiru.git",
+    "directory": "x/clidist/packages/darwin-x64"
   },
   "homepage": "https://nibiru.fi/docs/dev/cli",
   "bugs": {
-    "url": "https://github.com/NibiruChain/nibiru/issues"
+    "url": "https://github.com/SaiDotFun/nibiru/issues"
   },
   "os": [
     "darwin"

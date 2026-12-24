@@ -1,10 +1,11 @@
-use cosmwasm_schema::{cw_serde, QueryResponses};
-use cosmwasm_std::{CosmosMsg, Empty};
 use cw3::{UncheckedDepositInfo, Vote};
 use cw4::MemberChangedHookMsg;
-use cw_utils::{Duration, Expiration, Threshold};
+use nibiru_std::cw::{CosmosMsg, Empty};
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
+use nibiru_std::cw_utils::{Duration, Expiration, Threshold};
+use serde::{Deserialize, Deserializer};
 
-use crate::state::Executor;
+use crate::state::{Executor, ProposalState, ProposalStatus};
 
 #[cw_serde]
 pub struct InstantiateMsg {
@@ -26,6 +27,38 @@ pub struct InstantiateMsg {
 pub struct MigrateMsg {
     /// Absolute no weight required to reject a proposal.
     pub reject_threshold: u64,
+}
+
+#[cw_serde]
+#[derive(Default)]
+pub struct ConfigUpdate {
+    pub threshold: Option<u64>,
+    pub reject_threshold: Option<u64>,
+    pub max_voting_period: Option<Duration>,
+    /// Omit to keep the executor. Use null to allow any sender.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_update",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub executor: Option<Option<Executor>>,
+    /// Omit to keep the deposit policy. Use null to remove the deposit.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_update",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub proposal_deposit: Option<Option<UncheckedDepositInfo>>,
+}
+
+fn deserialize_update<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
 }
 
 // TODO: add some T variants? Maybe good enough as fixed Empty for now
@@ -52,6 +85,16 @@ pub enum ExecuteMsg {
     ClaimRefund {
         proposal_id: u64,
     },
+    /// Convert up to `limit` proposal IDs, starting at the migration cursor.
+    MigrateProposals {
+        limit: u32,
+    },
+    /// Changes config through a passed self-call.
+    UpdateConfig(ConfigUpdate),
+    /// Start a new vote on the same messages after expiry.
+    Repropose {
+        proposal_id: u64,
+    },
     /// Handles update hook messages from the group contract
     MemberChangedHook(MemberChangedHookMsg),
 }
@@ -60,18 +103,20 @@ pub enum ExecuteMsg {
 #[cw_serde]
 #[derive(QueryResponses)]
 pub enum QueryMsg {
-    #[returns(cw_utils::ThresholdResponse)]
+    #[returns(nibiru_std::cw_utils::ThresholdResponse)]
     Threshold {},
     #[returns(u64)]
     RejectThreshold {},
-    #[returns(cw3::ProposalResponse)]
+    #[returns(ProposalResponse)]
     Proposal { proposal_id: u64 },
-    #[returns(cw3::ProposalListResponse)]
+    #[returns(crate::state::ProposalBody)]
+    ProposalBody { proposal_id: u64 },
+    #[returns(ProposalListResponse)]
     ListProposals {
         start_after: Option<u64>,
         limit: Option<u32>,
     },
-    #[returns(cw3::ProposalListResponse)]
+    #[returns(ProposalListResponse)]
     ReverseProposals {
         start_before: Option<u64>,
         limit: Option<u32>,
@@ -94,4 +139,17 @@ pub enum QueryMsg {
     /// Gets the current configuration.
     #[returns(crate::state::Config)]
     Config {},
+}
+
+#[cw_serde]
+pub struct ProposalResponse {
+    pub id: u64,
+    pub status: ProposalStatus,
+    pub state: ProposalState,
+}
+
+#[cw_serde]
+pub struct ProposalListResponse {
+    pub proposals: Vec<ProposalResponse>,
+    pub proposal_count: u64,
 }

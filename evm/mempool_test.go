@@ -58,7 +58,7 @@ func newTestMempoolTx(
 // mutating returned [evm.MempoolTx.TxBytes] does not change pool state, and
 // original outer bytes and priorities are preserved.
 func TestMempoolInsertAndSnapshot(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	mp := evm.NewMempool(2)
 	tx0 := newTestMempoolTx(t, &deps, 0, 7)
 	tx1 := newTestMempoolTx(t, &deps, 1, 9)
@@ -84,7 +84,7 @@ func TestMempoolInsertAndSnapshot(t *testing.T) {
 // [cmttypes.TxKey] twice is a no-op. CometBFT may call CheckTxType_New again
 // after transaction-cache eviction while the application entry is still live.
 func TestMempoolExactRetransmissionIsIdempotent(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	mp := evm.NewMempool(1)
 	tx := newTestMempoolTx(t, &deps, 0, 1)
 
@@ -99,7 +99,7 @@ func TestMempoolExactRetransmissionIsIdempotent(t *testing.T) {
 // [evm.ErrMempoolNonceCollision], and a third distinct slot fails with
 // [evm.ErrMempoolSenderLimit] when the limit is 2.
 func TestMempoolRejectsCollisionAndSenderLimit(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	mp := evm.NewMempool(2)
 	tx0 := newTestMempoolTx(t, &deps, 0, 1)
 	collision := newTestMempoolTx(t, &deps, 0, 2)
@@ -123,7 +123,7 @@ func TestMempoolRejectsCollisionAndSenderLimit(t *testing.T) {
 // ([evm.ErrMempoolNonceGap]), and rejects a [cmttypes.TxKey] that does not own
 // the claimed slot ([evm.ErrMempoolTxMismatch]).
 func TestMempoolCheckRecheck(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	mp := evm.NewMempool(4)
 	tx10 := newTestMempoolTx(t, &deps, 10, 1)
 	tx11 := newTestMempoolTx(t, &deps, 11, 1)
@@ -148,7 +148,7 @@ func TestMempoolCheckRecheck(t *testing.T) {
 // TestMempoolRemoveByTxKey proves [evm.Mempool.RemoveByTxKey] removes by outer
 // [cmttypes.TxKey] and is idempotent for failed-recheck and DeliverTx cleanup.
 func TestMempoolRemoveByTxKey(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	mp := evm.NewMempool(2)
 	tx := newTestMempoolTx(t, &deps, 0, 1)
 	require.NoError(t, mp.Insert(tx.ctx, tx.tx))
@@ -163,7 +163,7 @@ func TestMempoolRemoveByTxKey(t *testing.T) {
 // the lowest live slot after out-of-order insertion and removals, not the
 // committed state nonce, and that the sender entry is deleted when empty.
 func TestMempoolTracksMinimumLiveNonce(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	mp := evm.NewMempool(4)
 	tx10 := newTestMempoolTx(t, &deps, 10, 1)
 	tx11 := newTestMempoolTx(t, &deps, 11, 1)
@@ -188,7 +188,7 @@ func TestMempoolTracksMinimumLiveNonce(t *testing.T) {
 // [evm.Mempool.Remove] are no-ops for non-EVM transactions; PrepareProposal
 // obtains non-EVM candidates from RequestPrepareProposal.Txs.
 func TestMempoolIgnoresNonEVMTransactions(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	mp := evm.NewMempool(1)
 	tx := deps.App.GetTxConfig().NewTxBuilder().GetTx()
 

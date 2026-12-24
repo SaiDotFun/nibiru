@@ -17,7 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Command } from "commander";
 
-export const GITHUB_REPOSITORY = "NibiruChain/nibiru";
+export const GITHUB_REPOSITORY = "SaiDotFun/nibiru";
 
 /**
  * npm needs one leaf package per supported operating-system and CPU pair. The
@@ -70,9 +70,9 @@ const distRoot = join(root, "dist");
 const templatePackages = join(root, "packages");
 const repositoryRoot = join(root, "..", "..");
 const licensePath = join(repositoryRoot, "LICENSE.md");
-const packageRepository = "git+https://github.com/NibiruChain/nibiru.git";
+const packageRepository = `git+https://github.com/${GITHUB_REPOSITORY}.git`;
 const packageHomepage = "https://nibiru.fi/docs/dev/cli";
-const packageBugsUrl = "https://github.com/NibiruChain/nibiru/issues";
+const packageBugsUrl = `https://github.com/${GITHUB_REPOSITORY}/issues`;
 
 export const runCommand: CommandRunner = async (program, args, cwd) => {
   const child = Bun.spawn([program, ...args], {
@@ -135,8 +135,9 @@ function releaseTagFromUrl(input: string): string | undefined {
   try {
     const url = new URL(input);
     const prefix = `/${GITHUB_REPOSITORY}/releases/tag/`;
-    if (url.hostname !== "github.com" || !url.pathname.startsWith(prefix)) return undefined;
-    return decodeURIComponent(url.pathname.slice(prefix.length));
+    if (url.hostname !== "github.com" || !url.pathname.toLowerCase().startsWith(prefix.toLowerCase())) return undefined;
+    const tag = url.pathname.slice(prefix.length);
+    return tag ? decodeURIComponent(tag) : undefined;
   } catch {
     return undefined;
   }
@@ -186,17 +187,20 @@ export async function resolveRelease(
   // GitHub tags and visible release versions are different namespaces here.
   // Resolve a friendly version only when it maps to one release. Otherwise a
   // human must choose the source explicitly with a tag or release URL.
-  const list = await mustRun(runner, "gh", [
-    "release",
-    "list",
-    "--repo",
-    GITHUB_REPOSITORY,
-    "--limit",
-    "1000",
-    "--json",
-    "tagName,name,isDraft",
-  ]);
-  const tag = selectReleaseTag(input, parseReleaseSummaries(list));
+  let tag = releaseTagFromUrl(input);
+  if (!tag) {
+    const list = await mustRun(runner, "gh", [
+      "release",
+      "list",
+      "--repo",
+      GITHUB_REPOSITORY,
+      "--limit",
+      "1000",
+      "--json",
+      "tagName,name,isDraft",
+    ]);
+    tag = selectReleaseTag(input, parseReleaseSummaries(list));
+  }
   const output = await mustRun(runner, "gh", [
     "release",
     "view",
@@ -499,10 +503,12 @@ async function addPackageLicenses(workspace: string): Promise<void> {
 
 async function verifyPackageDocuments(directory: string, manifest: Record<string, unknown>): Promise<void> {
   if (manifest.license !== "BSD-2-Clause") throw new Error(`${directory} package license is invalid`);
-  const repository = manifest.repository as { url?: string } | undefined;
-  if (repository?.url !== packageRepository || manifest.homepage !== packageHomepage) {
-    throw new Error(`${directory} package repository metadata is invalid`);
+  const repository = manifest.repository as { url?: string; directory?: string } | undefined;
+  const packageDirectory = `x/clidist/packages/${basename(directory)}`;
+  if (repository?.url !== packageRepository || repository.directory !== packageDirectory) {
+    throw new Error(`${directory} must declare repository.url ${packageRepository} and repository.directory ${packageDirectory}`);
   }
+  if (manifest.homepage !== packageHomepage) throw new Error(`${directory} package homepage is invalid`);
   const bugs = manifest.bugs as { url?: string } | undefined;
   if (bugs?.url !== packageBugsUrl) throw new Error(`${directory} package issue tracker is invalid`);
   await access(join(directory, "README.md"), constants.R_OK);

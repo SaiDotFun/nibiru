@@ -73,7 +73,7 @@ func cleanupDir(dir string) error {
 		return err
 	}
 	err = docker.Exec(context.Background(), "run", "--rm", "--entrypoint", "", "-v", fmt.Sprintf("%v:/network", absDir),
-		"cometbft/e2e-node", "sh", "-c", "rm -rf /network/*/")
+		e2e.LocalVersion, "sh", "-c", "rm -rf /network/*/")
 	if err != nil {
 		return err
 	}
