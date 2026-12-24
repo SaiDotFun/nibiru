@@ -118,10 +118,8 @@ func (g *guard) options() *pebble.Options {
 func (g *guard) check(err error) error {
 	if err != nil && !errors.Is(err, os.ErrClosed) {
 		if errors.Is(err, syscall.ENOSPC) {
-			// The database never closes, so its deleted files keep their space.
-			// Do not truncate them: tables of the import's source are hard links
-			// to those of application.db.
-			err = fmt.Errorf("%w; restart the node to free the space of the copy", err)
+			// Never truncate checkpoint files. They can share an inode with application.db.
+			err = fmt.Errorf("%w; restart the node before cleaning up the copy", err)
 		}
 		g.fail(err)
 		select {}
@@ -409,6 +407,9 @@ func (s *Shadow) checkFree(need uint64) error {
 
 // free deletes the files of a copy that was given up.
 func (s *Shadow) free() error {
+	if s.closeErr != nil {
+		return fmt.Errorf("leaving the copy in place because its databases may still be open: %w", s.closeErr)
+	}
 	if err := s.discard(); err != nil {
 		return err
 	}

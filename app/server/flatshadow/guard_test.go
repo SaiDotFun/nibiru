@@ -515,8 +515,11 @@ func TestTheDiskFillsDuringTheImport(t *testing.T) {
 	<-s.guard.failed
 	n.blocks(3)
 	require.ErrorContains(t, s.Stop(), "did not stop")
-	l.requireOne(t, "no space left on device; restart the node to free the space")
-	n.requireNoCopy()
+	require.Len(t, l.errors, 2)
+	require.Contains(t, l.errors[0], "no space left on device; restart the node before cleaning up the copy")
+	require.Contains(t, l.errors[1], "databases may still be open")
+	require.DirExists(t, s.path(flatName))
+	require.DirExists(t, s.path(checkpointName))
 	n.requireStateSurvives()
 }
 
@@ -614,4 +617,46 @@ func TestStopWhileDatabaseIsBusy(t *testing.T) {
 			require.NoError(t, n.db.Close())
 		})
 	}
+}
+
+// A failed diagnostic must prevent adoption even when an active writer keeps
+// the supervisor from deleting the copy.
+func TestFailedMarkerWhileJournalBusy(t *testing.T) {
+	setTime(t, &stopLimit, 500*time.Millisecond)
+	n := newNode(t)
+	n.blocks(2)
+	s, _ := n.startFollowing()
+	reached, release := holdAt(t, "journal")
+	defer release()
+	setTime(t, &commitLimit, 10*time.Millisecond)
+	s.sink.append = func(e journal.Entry) error {
+		atStep("journal")
+		return s.journal.Append(e)
+	}
+	n.blocks(1)
+	<-reached
+	s.guard.fail(s.keepRefusal(syscall.ENOSPC))
+	require.ErrorContains(t, s.Stop(), "did not stop")
+	require.DirExists(t, s.path(flatName))
+	require.DirExists(t, filepath.Join(n.dir, journalDir))
+	require.ErrorContains(t, s.refuseDiffers(), differsFile)
+
+	release()
+	require.True(t, s.sink.idle(time.After(time.Minute)))
+	require.NoError(t, s.journal.Close())
+	require.NoError(t, n.db.Close())
+	flat, err := choose(n.dir, n.height+1)
+	require.ErrorContains(t, err, differsFile)
+	require.False(t, flat)
+	_, err = OpenStore(n.dir, false, log.NewNopLogger())
+	require.ErrorContains(t, err, differsFile)
+}
+
+func TestUnreadableRefusalMarker(t *testing.T) {
+	s := &Shadow{dataDir: t.TempDir()}
+	require.NoError(t, s.claim())
+	// The directory entry exists but its target is on a missing volume.
+	require.NoError(t, os.Symlink("missing/marker", filepath.Join(s.dataDir, differsFile)))
+	require.Error(t, s.markDiffers(errors.New("mismatch")))
+	require.ErrorContains(t, s.refuseDiffers(), differsFile)
 }
