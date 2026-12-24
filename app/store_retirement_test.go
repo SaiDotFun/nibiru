@@ -31,7 +31,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	plan := upgrades.Upgrade2_27_0
 	names := plan.StoreUpgrades.Deleted
-	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc"}, names)
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant"}, names)
 	previous := app.Upgrades
 	defer func() { app.Upgrades = previous }()
 	// Copying this plan's keys into an unrelated upgrade must not authorize detachment.
@@ -50,7 +50,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	}
 	require.NoError(t, before.LoadLatestVersion())
 	key := []byte{1}
-	for _, name := range []string{"authz", "devgas", "bank"} {
+	for _, name := range []string{"authz", "devgas", "feegrant", "bank"} {
 		ms.GetStoreByName(name).(storetypes.KVStore).Set(key, []byte("fixture"))
 	}
 	first := ms.Commit()
@@ -126,7 +126,7 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 		want        string
 	}{
 		{"all stores absent", nil, false, "incomplete store retirement layout"},
-		{"missing store", []string{"authz", "devgas"}, false, "incomplete store retirement layout"},
+		{"missing store", []string{"authz", "devgas", "feeibc"}, false, "incomplete store retirement layout"},
 		{"extra store", append(retirement.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
 		{"unexpected fee state", retirement.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
 	} {

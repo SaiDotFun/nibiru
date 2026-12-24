@@ -23,7 +23,7 @@ var Upgrade2_27_0 = Upgrade{
 type Handler_v2_27 struct{}
 
 // Handler removes only the version records reviewed for this upgrade.
-// Each of these three module names happens to equal its store name.
+// Each of these module names happens to equal its store name.
 func (h Handler_v2_27) Handler(mm *module.Manager, cfg module.Configurator, k *keepers.PublicKeepers) upgradetypes.UpgradeHandler {
 	return func(ctx sdk.Context, _ upgradetypes.Plan, from module.VersionMap) (module.VersionMap, error) {
 		versions, err := mm.RunMigrations(ctx, cfg, from)
@@ -48,5 +48,5 @@ func (h Handler_v2_27) Handler(mm *module.Manager, cfg module.Configurator, k *k
 // RetiredStoreNames returns a fresh slice so plan edits cannot change the
 // expected layout. Old databases may still contain these prefixes.
 func (Handler_v2_27) RetiredStoreNames() []string {
-	return []string{"authz", "devgas", "feeibc"}
+	return []string{"authz", "devgas", "feeibc", "feegrant"}
 }
