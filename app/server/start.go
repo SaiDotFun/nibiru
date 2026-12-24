@@ -308,7 +308,7 @@ func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 		if !embedded || ctx.Viper.GetString(flags.FlagChainID) != "nibiru-localnet-0" || height != 0 || ctx.Viper.GetBool(flatshadow.StoreFlag) || ctx.Viper.GetBool(flatshadow.Flag) {
 			return fmt.Errorf("scheduled flat upgrade requires embedded nibiru-localnet-0 without manual flat storage flags")
 		}
-		flat, err = flatshadow.ChooseScheduled(stopCtx, dataDir, ctx.Viper.GetIntSlice(sdkserver.FlagUnsafeSkipUpgrades), openApp, ctx.Logger)
+		flat, err = flatshadow.ChooseScheduled(stopCtx, dataDir, ctx.Config.StateSync.Enable, ctx.Viper.GetIntSlice(sdkserver.FlagUnsafeSkipUpgrades), openApp, ctx.Logger)
 		if flat && err == nil {
 			ctx.Viper.Set(flatshadow.OldHeightsFlag, true)
 		}

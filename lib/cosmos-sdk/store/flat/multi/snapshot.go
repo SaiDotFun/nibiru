@@ -96,7 +96,11 @@ func (s *Store) snapshotRecords(info types.CommitInfo) ([]snapshot.Record, error
 		return nil, fmt.Errorf("missing or inconsistent verified header at snapshot height %d", info.Version)
 	}
 	info.Timestamp = header.timestamp
-	return commitRecords(info)
+	records, err := commitRecords(info)
+	if err != nil {
+		return nil, err
+	}
+	return append(records, snapshot.Record{Key: RestoredKey(), Value: encodeHeight(info.Version)}), nil
 }
 
 // RestoreVerified installs a snapshot in an empty database and loads it, so

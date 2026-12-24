@@ -44,7 +44,7 @@ func TestScheduled(t *testing.T) {
 	n.blocks(1)
 	require.NoError(t, n.db.Close())
 	start := func(skipped ...int) (bool, error) {
-		return ChooseScheduled(t.Context(), n.dir, skipped, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger())
+		return ChooseScheduled(t.Context(), n.dir, false, skipped, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger())
 	}
 	require.NoError(t, os.Remove(filepath.Join(n.dir, upgradetypes.UpgradeInfoFilename)))
 	_, err = start()
@@ -76,4 +76,21 @@ func TestScheduled(t *testing.T) {
 	require.NoError(t, os.Rename(filepath.Join(n.dir, "flat.db"), filepath.Join(n.dir, "missing")))
 	_, err = start()
 	require.ErrorContains(t, err, "missing")
+}
+
+func TestScheduledJoin(t *testing.T) {
+	dir := t.TempDir()
+	join, err := snapshotJoin(dir, true)
+	require.NoError(t, err)
+	require.True(t, join)
+	join, err = snapshotJoin(dir, false)
+	require.NoError(t, err)
+	require.False(t, join)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "state.db"), 0700))
+	_, err = snapshotJoin(dir, true)
+	require.ErrorContains(t, err, "state.db")
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "application.db"), 0700))
+	join, err = snapshotJoin(dir, true)
+	require.NoError(t, err)
+	require.False(t, join)
 }

@@ -44,11 +44,60 @@ var scheduled func(string, stoppedApp, []int) (int64, error)
 
 func ScheduledEnabled() bool { return scheduled != nil }
 
-func ChooseScheduled(ctx context.Context, dataDir string, skipped []int, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
+func ChooseScheduled(ctx context.Context, dataDir string, stateSync bool, skipped []int, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
 	if !ScheduledEnabled() {
 		return false, errors.New("scheduled flat upgrade disabled")
 	}
+	if join, err := snapshotJoin(dataDir, stateSync); join || err != nil {
+		return join, err
+	}
 	return chooseStore(ctx, dataDir, 0, true, openApp, logger, &skipped)
+}
+
+// A new state-sync peer has no IAVL upgrade to execute. Never mistake a
+// partial import, a missing disk or an old validator home for a fresh peer.
+func snapshotJoin(dir string, enabled bool) (bool, error) {
+	if found, err := exists(filepath.Join(dir, "application.db")); err != nil || found {
+		return false, err
+	}
+	used, err := exists(filepath.Join(dir, usedFile))
+	if err != nil {
+		return false, err
+	}
+	found, err := exists(filepath.Join(dir, "flat.db"))
+	if err != nil {
+		return false, err
+	}
+	if !found && !used && enabled {
+		for _, file := range []string{"state.db", "blockstore.db", damagedName + ".db"} {
+			if present, err := exists(filepath.Join(dir, file)); present || err != nil {
+				return false, fmt.Errorf("cannot start empty state sync over %s", file)
+			}
+		}
+		return true, nil
+	}
+	if !used || !found {
+		return false, nil
+	}
+	if openPebble == nil {
+		return false, errors.New("state sync needs Pebble")
+	}
+	db, err := openPebble(flatName, dir, &pebble.Options{ReadOnly: true})
+	if err != nil {
+		return false, err
+	}
+	restored, getErr := db.Get(multi.RestoredKey())
+	latest, readErr := latestHeight(db)
+	if err := errors.Join(getErr, readErr, db.Close()); err != nil {
+		return false, err
+	}
+	if restored == nil {
+		return enabled && latest == 0, nil
+	}
+	if len(restored) != 8 || binary.BigEndian.Uint64(restored) == 0 || binary.BigEndian.Uint64(restored) > uint64(latest) {
+		return false, errors.New("inconsistent verified snapshot height")
+	}
+	return true, nil
 }
 
 // ChooseStore decides which store the node starts on and finishes a switch that
