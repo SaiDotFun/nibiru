@@ -15,7 +15,7 @@ import (
 	abcicli "github.com/NibiruChain/nibiru/v2/bft/abci/client"
 	"github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
+	cmtnet "github.com/NibiruChain/nibiru/v2/bft/libs/net"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 )
 
@@ -126,12 +126,12 @@ func setupClientServer(t *testing.T, app types.Application) (
 ) {
 	t.Helper()
 
-	// some port between 20k and 30k
-	port := 20000 + cmtrand.Int32()%10000
+	port, err := cmtnet.GetFreePort()
+	require.NoError(t, err)
 	addr := fmt.Sprintf("localhost:%d", port)
 
 	s := server.NewSocketServer(addr, app)
-	err := s.Start()
+	err = s.Start()
 	require.NoError(t, err)
 
 	t.Cleanup(func() {

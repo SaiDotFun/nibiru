@@ -19,24 +19,36 @@
 ARG src=base
 
 # ----- Stage "build-base" ----------
-FROM golang:1.27 AS build-base
+FROM rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2 AS rust
+# Empty by default, so the build compiles the WasmVM library. CI can replace this
+# stage with a folder that holds a finished one: --build-context wasmvm-library=DIR
+FROM scratch AS wasmvm-library
+FROM golang:1.27-alpine AS build-base
 
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG TARGETARCH
+ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
+ENV PATH="/usr/local/cargo/bin:$PATH"
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+
+RUN apk add --no-cache bash build-base git jq linux-headers perl \
+    clang-dev clang-static llvm-dev llvm-static \
+    && ln -s /usr/lib/llvm*/bin/llvm-config /usr/local/bin/llvm-config
 
 WORKDIR /nibiru
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    jq liblz4-dev libsnappy-dev zlib1g-dev libbz2-dev libzstd-dev
-
-# COPY go.mod go.sum ./
 COPY ["go.mod", "go.sum", "./"]
 RUN go mod download
 
 COPY . .
+# The build script checks the inputs and the checksum of what this copies.
+COPY --from=wasmvm-library / /nibiru/temp/
 
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    --mount=type=cache,target=/nibiru/temp \
+    --mount=type=cache,id=wasmvm-registry,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=nibid-wasmvm-${TARGETARCH},sharing=locked,target=/nibiru/lib/wasmvm/libwasmvm/target \
+    NIBIRU_WASMVM_NATIVE=true NIBID_STATIC_PIE=true \
     bash contrib/scripts/build-nibiru.sh --run --just-build && cp build/nibid /root/
 
 # ----- Stage "build-external" 
