@@ -320,10 +320,20 @@ func (b *Backend) EthMsgsFromTendermintBlock(
 	resBlock *tmrpctypes.ResultBlock,
 	blockRes *tmrpctypes.ResultBlockResults,
 ) []*evm.MsgEthereumTx {
+	return b.ethMsgsBeforeTx(resBlock, blockRes, len(resBlock.Block.Txs))
+}
+
+// ethMsgsBeforeTx is EthMsgsFromTendermintBlock for the first numTxs
+// transactions of the block.
+func (b *Backend) ethMsgsBeforeTx(
+	resBlock *tmrpctypes.ResultBlock,
+	blockRes *tmrpctypes.ResultBlockResults,
+	numTxs int,
+) []*evm.MsgEthereumTx {
 	var result []*evm.MsgEthereumTx
 	block := resBlock.Block
 
-	for i, tx := range block.Txs {
+	for i, tx := range block.Txs[:numTxs] {
 		// Check if tx exists on EVM by cross checking with blockResults:
 		//  - Include unsuccessful tx that exceeds block gas limit
 		//  - Include unsuccessful tx that failed when committing changes to stateDB
