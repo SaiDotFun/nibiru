@@ -234,7 +234,11 @@ jobs:
 
   merge:
     name: multi-arch image
-    needs: [build]
+    needs: [build, bounded-l2]
+    # Main skips the storage matrix. Release tags must pass both architectures.
+    if: |
+      !cancelled() && needs.build.result == 'success' &&
+      (github.ref == 'refs/heads/main' || needs.bounded-l2.result == 'success')
     permissions:
       contents: read
       packages: write
