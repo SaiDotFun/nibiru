@@ -2,7 +2,12 @@ package types
 
 import (
 	"bytes"
+	"encoding/binary"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	protoio "github.com/cosmos/gogoproto/io"
@@ -155,4 +160,115 @@ func TestRetiredStoreLayoutBoundary(t *testing.T) {
 	ms.Commit()
 	require.NoError(t, ms.RollbackToVersion(2))
 	require.Equal(t, second, ms.LastCommitID())
+}
+
+// Pure store experiment. The app still needs IBC until its hooks, module
+// accounts and external obligations have been dealt with independently.
+func TestDetachRetiredStores(t *testing.T) {
+	live := []string{"acc", "bank", "consensus", "crisis", "distribution", "epochs", "evidence", "evm", "feegrant", "gov", "inflation", "oracle", "params", "slashing", "staking", "sudo", "tokenfactory", "upgrade", "wasm"}
+	retired := []string{"08-wasm", "authz", "capability", "devgas", "feeibc", "ibc", "icacontroller", "icahost", "transfer"}
+	open := func(dir string) dbm.DB {
+		db, err := dbm.NewGoLevelDB("application", dir)
+		require.NoError(t, err)
+		return db
+	}
+	mount := func(db dbm.DB, legacy bool) *rootmulti.Store {
+		ms := rootmulti.NewStore(db, log.NewNopLogger())
+		names := live
+		if legacy {
+			names = append(names, retired...)
+		}
+		for _, name := range names {
+			ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+		}
+		return ms
+	}
+	size := func(dir string) int64 {
+		var n int64
+		require.NoError(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			stat, err := d.Info()
+			if err == nil {
+				n += stat.Size()
+			}
+			return err
+		}))
+		return n
+	}
+	var reference []storetypes.CommitID
+	for _, mode := range []string{"delete", "detach", "replay"} {
+		dir := t.TempDir()
+		db := open(dir)
+		ms := mount(db, true)
+		require.NoError(t, ms.LoadLatestVersion())
+		counts := map[string]uint64{"bank": 1, "ibc": 10000, "authz": 1, "capability": 1, "devgas": 1, "icahost": 1, "transfer": 1}
+		if os.Getenv("NIBIRU_RETIREMENT_FULL") == "1" {
+			// Mainnet at 52,995,955. Only the retiring key counts are real.
+			counts["ibc"], counts["authz"], counts["capability"], counts["transfer"] = 138856, 409, 15, 16
+		}
+		for name, count := range counts {
+			store := ms.GetKVStore(ms.StoreKeysByName()[name])
+			for i := uint64(0); i < count; i++ {
+				store.Set(binary.BigEndian.AppendUint64(nil, i), bytes.Repeat([]byte{byte(i)}, 128))
+			}
+		}
+		first := ms.Commit()
+		require.NoError(t, db.Close())
+		db = open(dir)
+		loader := UpgradeStoreLoader(2, &storetypes.StoreUpgrades{Deleted: retired})
+		start := time.Now()
+		ms = mount(db, mode == "delete")
+		require.NoError(t, loader(ms))
+		require.Equal(t, first, ms.LastCommitID())
+		bank := ms.StoreKeysByName()["bank"]
+		ms.GetKVStore(bank).Set([]byte("key"), []byte("paid"))
+		if mode == "replay" {
+			// Interrupt after the bank saved H but before the global commit.
+			ms.GetCommitKVStore(bank).Commit()
+			require.NoError(t, db.Close())
+			db = open(dir)
+			ms = mount(db, false)
+			require.NoError(t, loader(ms))
+			require.Equal(t, first, ms.LastCommitID())
+			ms.GetKVStore(ms.StoreKeysByName()["bank"]).Set([]byte("key"), []byte("paid"))
+		}
+		expected := ms.WorkingHash()
+		second := ms.Commit()
+		elapsed := time.Since(start)
+		require.Equal(t, expected, second.Hash)
+		info, err := ms.GetCommitInfo(2)
+		require.NoError(t, err)
+		require.Len(t, info.StoreInfos, len(live))
+		for _, name := range retired {
+			require.Nil(t, ms.GetStoreByName(name))
+		}
+		var buf bytes.Buffer
+		require.NoError(t, ms.Snapshot(2, protoio.NewDelimitedWriter(&buf)))
+		cleanDir := t.TempDir()
+		clean := open(cleanDir)
+		restored := mount(clean, false)
+		require.NoError(t, restored.LoadLatestVersion())
+		_, err = restored.Restore(2, snapshottypes.CurrentFormat, protoio.NewDelimitedReader(&buf, 1<<20))
+		require.NoError(t, err)
+		require.Equal(t, second, restored.LastCommitID())
+		for _, name := range retired {
+			it, err := dbm.NewPrefixDB(clean, []byte("s/k:"+name+"/")).Iterator(nil, nil)
+			require.NoError(t, err)
+			require.False(t, it.Valid(), name)
+			require.NoError(t, it.Error())
+			require.NoError(t, it.Close())
+		}
+		third := ms.Commit()
+		require.Equal(t, third, restored.Commit())
+		require.NoError(t, db.Close())
+		require.NoError(t, clean.Close())
+		t.Logf("%s: load through H commit %s, database %d bytes, clean restore %d bytes", mode, elapsed, size(dir), size(cleanDir))
+		ids := []storetypes.CommitID{first, second, third}
+		if reference == nil {
+			reference = ids
+		}
+		require.Equal(t, reference, ids)
+	}
 }
