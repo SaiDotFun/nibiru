@@ -375,7 +375,7 @@ fn height(
 ) -> Result<i64, Failure> {
     let given = args.int("height", "int64").map_err(Failure::Params)?;
     let known = node.heights()?;
-    let latest = match state && !node.status()?.catching_up {
+    let latest = match state && !node.catching_up()? {
         true => known.latest + 1,
         false => known.latest,
     };

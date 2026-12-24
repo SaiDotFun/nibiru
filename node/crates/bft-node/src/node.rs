@@ -1,18 +1,18 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
+use nibiru_bft::EvidencePool;
 use nibiru_bft_crypto::{NodeKey, PrivateKey};
-use nibiru_bft_mempool::Pool;
+use nibiru_bft_mempool::{self as mempool, Pool};
 use nibiru_bft_p2p::{NodeId, NodeInfo, Switch, SwitchBuilder};
 use nibiru_bft_pex::Pex;
-use nibiru_bft_state::{handshake, Executor, Genesis, Store};
-use nibiru_bft_types::proto::abci::ExecTxResult;
-use nibiru_bft_types::{Bytes, Evidence, State, Vote};
+use nibiru_bft_state::{handshake, tx_limits, Executor, Genesis, Store};
+use nibiru_bft_types::{Evidence, State, Vote};
 use nibiru_node_abci::Application;
 use tokio::sync::oneshot;
 use tokio::task::{spawn_blocking, JoinHandle};
 
+use crate::metrics::Metrics;
 use crate::validator::{
     check_mainnet, refuse_mainnet, refuse_mainnet_application, Validator,
 };
@@ -33,10 +33,9 @@ pub struct Node {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub switch: Switch,
-    /// Takes transactions and passes them on. `None` for a follower.
-    /// Whoever calls `check_tx` must stop the node on `Rejected::App`: the
-    /// application has failed, and the pool cannot stop the node itself.
-    pub txs: Option<Arc<Pool>>,
+    /// Takes transactions and passes them on to peers. The node stops if the
+    /// application fails to check one.
+    pub txs: Arc<Pool>,
     /// `None` once `wait` has returned its result.
     work: Option<JoinHandle<Result<()>>>,
 }
@@ -51,16 +50,23 @@ impl Node {
         let path = config.genesis_file();
         let json = std::fs::read(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let genesis = Genesis::from_json(&json)?;
+        let genesis = Genesis::from_json(&json)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if role == Role::Validator {
             refuse_mainnet(&genesis.state.chain_id)?;
             refuse_mainnet_application(&app).await?;
         }
         let database = config.database();
-        if let Some(dir) = database.parent() {
-            std::fs::create_dir_all(dir)?;
+        let mut store = Store::open(&database).map_err(|e| {
+            format!(
+                "{}: {e} (if another node runs in this home, stop it first)",
+                database.display()
+            )
+        })?;
+        if config.storage.discard_abci_responses {
+            store = store.discard_results();
         }
-        let store = Arc::new(Store::open(&database)?);
+        let store = Arc::new(store);
         if role == Role::Validator {
             if let Some(state) = store.state()? {
                 refuse_mainnet(&state.chain_id)?;
@@ -68,9 +74,18 @@ impl Node {
             check_mainnet(&genesis.state.chain_id, &app).await?;
         }
         let key = NodeKey::load_or_generate(&config.node_key_file())?.0;
+        let settings = &config.instrumentation;
+        let metrics = Arc::new(Metrics::new(
+            &settings.namespace,
+            &genesis.state.chain_id,
+        )?);
+        // Early, because a restore or a replay can take long. Every return
+        // drops it, and that ends it.
+        let mut server = metrics.clone().serve(settings).await;
 
         if config.statesync.enable && store.state()?.is_none() {
-            statesync::restore(config, &genesis, &key, &app, &store).await?;
+            statesync::restore(config, &genesis, &key, &app, &store, &metrics)
+                .await?;
         }
 
         // Replaying blocks can take a while, and all of it blocks.
@@ -83,33 +98,42 @@ impl Node {
                 if let Some(ours) = store.state()?.map(|state| state.chain_id) {
                     if ours != *file {
                         return Err(format!(
-                            "database is of chain {ours:?}, genesis of {file:?}"
+                            "the database is of chain {ours:?}, but {} is of \
+                             {file:?}. Use the genesis file of {ours:?}, or \
+                             another home",
+                            config.genesis_file().display()
                         )
                         .into());
                     }
                 }
                 let state = handshake(&*app, &store, &genesis)?;
+                let txs = Arc::new(Pool::new(
+                    app,
+                    config.mempool.pool(),
+                    state.last_block_height,
+                    tx_limits(&state)?,
+                ));
                 let validator = match role {
                     Role::Follower => None,
                     Role::Validator => {
-                        Some(Validator::open(&config, &app, &store, &state)?)
+                        Some(Validator::open(&config, &store, txs.clone())?)
                     }
                 };
-                crate::Result::Ok((state, validator))
+                crate::Result::Ok((state, txs, validator))
             })
         };
-        let (state, mut validator) = opened.await??;
+        let (state, txs, mut validator) = opened.await??;
+        metrics.start_at(&state);
 
-        let (txs, evidence): (Arc<dyn TxPool>, Arc<dyn EvidencePool>) =
-            match &validator {
-                Some(validator) => validator.pools(),
-                None => (Arc::new(NoTxs), Arc::new(NoEvidence)),
-            };
+        let evidence: Arc<dyn EvidencePool> = match &validator {
+            Some(validator) => validator.evidence(),
+            None => Arc::new(NoEvidence),
+        };
         let tolerance = Some(config.consensus.block_time_tolerance);
         let executor = Arc::new(Executor::new(
             app.clone(),
             store.clone(),
-            txs,
+            txs.clone(),
             evidence,
             tolerance,
         ));
@@ -117,13 +141,27 @@ impl Node {
         let (mut builder, pex) = switch_builder(config, key, &state).await?;
         statesync::serve(config, &mut builder, app)?;
         let events = builder.register(&[nibiru_bft_blocksync::CHANNEL], 100)?;
+        let channel = mempool::channel(&config.mempool.pool());
+        let tx_events = builder.register(&[channel], 100)?;
         if let Some(validator) = &mut validator {
             validator.register(&mut builder)?;
         }
-        let (switch, _) = builder.start(config.listen()?).await?;
+        let started = builder.start(config.listen()?).await;
+        let (switch, _) = started.map_err(|e| match e {
+            nibiru_bft_p2p::Error::Io(e) => {
+                format!("cannot listen on p2p.laddr {}: {e}", config.p2p.laddr)
+                    .into()
+            }
+            e => crate::BoxError::from(e),
+        })?;
         let pex = tokio::spawn(find_peers(pex, switch.clone()));
 
-        let pool = validator.as_ref().map(Validator::txs);
+        metrics.read_from(&switch, Some(txs.clone()));
+        if settings.prometheus {
+            let blocks = executor.subscribe_runs();
+            switch.spawn(metrics.clone().watch_blocks(blocks, store.clone()));
+        }
+        let passing = tokio::spawn(mempool::gossip(tx_events, txs.clone()));
         let work = match validator {
             None => {
                 let sync = tokio::spawn(nibiru_bft_blocksync::follow(
@@ -132,6 +170,7 @@ impl Node {
                     store.clone(),
                     executor.clone(),
                     state,
+                    metrics.block_syncing(),
                 ));
                 let switch = switch.clone();
                 tokio::spawn(async move {
@@ -154,6 +193,7 @@ impl Node {
                     store.clone(),
                     executor.clone(),
                     synced,
+                    metrics,
                 );
                 tokio::spawn(run_both(switch.clone(), sync, consensus))
             }
@@ -161,14 +201,16 @@ impl Node {
         let stop = switch.clone();
         let work = tokio::spawn(async move {
             let pex = or_stop(&stop, async { Ok(pex.await?) });
-            let (work, pex) = tokio::join!(work, pex);
-            work?.and(pex)
+            let passing = or_stop(&stop, async { passing.await? });
+            let (work, pex, passing) = tokio::join!(work, pex, passing);
+            server.shutdown().await;
+            work?.and(pex).and(passing)
         });
         Ok(Self {
             store,
             executor,
             switch,
-            txs: pool,
+            txs,
             work: Some(work),
         })
     }
@@ -255,31 +297,6 @@ pub(crate) async fn switch_builder(
         None => None,
     };
     Ok((builder, pex))
-}
-
-/// This node takes no transactions and proposes no blocks.
-struct NoTxs;
-
-impl TxPool for NoTxs {
-    fn lock(&self) -> Box<dyn TxPoolGuard + '_> {
-        Box::new(NoTxs)
-    }
-
-    fn reap(&self, _: i64, _: i64) -> Vec<Bytes> {
-        vec![]
-    }
-}
-
-impl TxPoolGuard for NoTxs {
-    fn update(
-        &mut self,
-        _: i64,
-        _: &[Bytes],
-        _: &[ExecTxResult],
-        _: TxLimits,
-    ) -> nibiru_bft::Result<()> {
-        Ok(())
-    }
 }
 
 /// Accepts all evidence. That is safe only for blocks that validators have
@@ -379,8 +396,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn refuses_the_database_of_another_chain_before_any_replay() {
+    /// A home with the genesis file of a test chain.
+    fn home() -> (tempfile::TempDir, Config) {
         let home = tempfile::tempdir().unwrap();
         for dir in ["config", "data"] {
             std::fs::create_dir(home.path().join(dir)).unwrap();
@@ -389,15 +406,43 @@ mod tests {
         let config = Config::load(home.path()).unwrap();
         let json = include_bytes!("../../bft/testdata/chain/genesis.json");
         std::fs::write(config.genesis_file(), json).unwrap();
-        let mut state = Genesis::from_json(json).unwrap().state;
+        (home, config)
+    }
+
+    /// Why a follower does not start.
+    async fn refusal(config: &Config) -> String {
+        let app = Arc::new(Untouched);
+        let started = Node::start(config, app, Role::Follower).await;
+        started.err().expect("it does not start").to_string()
+    }
+
+    #[tokio::test]
+    async fn says_which_file_stops_it() {
+        let (_home, config) = home();
+        let running = Store::open(&config.database()).unwrap();
+        let reason = refusal(&config).await;
+        assert!(reason.contains("bft.redb"), "{reason}");
+        assert!(reason.contains("stop it first"), "{reason}");
+        drop(running);
+        crate::test_locks::released();
+
+        std::fs::write(config.genesis_file(), "{}").unwrap();
+        let reason = refusal(&config).await;
+        assert!(reason.contains("genesis.json"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn refuses_the_database_of_another_chain_before_any_replay() {
+        let (_home, config) = home();
+        let json = std::fs::read(config.genesis_file()).unwrap();
+        let mut state = Genesis::from_json(&json).unwrap().state;
         state.chain_id = "other".into();
         let store = Store::open(&config.database()).unwrap();
         store.save_state(&state).unwrap();
         drop(store);
+        crate::test_locks::released();
 
-        let app = Arc::new(Untouched);
-        let started = Node::start(&config, app, Role::Follower).await;
-        let reason = started.err().expect("another chain").to_string();
+        let reason = refusal(&config).await;
         assert!(reason.contains("database is of chain"), "{reason}");
     }
 }

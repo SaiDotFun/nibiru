@@ -168,7 +168,7 @@ func (k Keeper) SlashWithInfractionReason(ctx sdk.Context, consAddr sdk.ConsAddr
 func (k Keeper) Jail(ctx sdk.Context, consAddr sdk.ConsAddress) {
 	if addr, active := k.contractAddr(ctx); active {
 		// The contract only jails together with a slash, so this one takes nothing.
-		k.contractSlash(ctx, addr, consAddr, ctx.BlockHeight(), 0, sdk.ZeroDec(), true)
+		k.contractSlash(ctx.WithValue(jailOnlyKey{}, true), addr, consAddr, ctx.BlockHeight(), 0, sdk.ZeroDec(), true)
 		return
 	}
 	validator := k.mustGetValidatorByConsAddr(ctx, consAddr)

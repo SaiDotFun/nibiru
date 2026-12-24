@@ -9,13 +9,15 @@ use tokio::net::TcpListener;
 use tonic::{Code, Status};
 use tower_http::cors::{Any, CorsLayer};
 
+use crate::from_json::from_json;
 use crate::json::to_json;
 use crate::methods::{by_route, Native};
-use crate::request::{from_body, from_query};
+use crate::request::from_query;
 use crate::service::Service;
 use crate::HEIGHT_HEADER;
 
-/// Serves REST until `stop` resolves. Requests that are running then finish.
+/// Serves REST until `stop` resolves, then gives the running requests
+/// `client_time` to finish, and returns once every connection is closed.
 /// `cors` is Go's `enabled-unsafe-cors`: every website can read the responses.
 pub async fn serve_rest(
     service: Service,
@@ -32,10 +34,7 @@ pub async fn serve_rest(
             .allow_headers([header::CONTENT_TYPE]);
         router = router.layer(cors);
     }
-    tokio::select! {
-        () = transport::serve(listener, router, limits) => {}
-        () = stop => {}
-    }
+    transport::serve_until(listener, router, limits, stop).await
 }
 
 async fn answer(State(service): State<Service>, request: Request) -> Response {
@@ -83,7 +82,12 @@ async fn respond(
         .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
     let input = method.descriptor.input();
     let request = if post {
-        body.and_then(|body| from_body(input, &body))
+        body.and_then(|body| match std::str::from_utf8(&body) {
+            // Go reads an empty body as an empty request.
+            Ok("") => Ok(Vec::new()),
+            Ok(text) => from_json(&input, text),
+            Err(e) => Err(e.to_string()),
+        })
     } else {
         from_query(input, &fields, head.uri().query().unwrap_or_default())
     };

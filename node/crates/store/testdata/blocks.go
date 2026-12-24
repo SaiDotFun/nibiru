@@ -3,30 +3,46 @@
 // the same seeds (src/go_blocks_test.rs), so the file holds only results. It
 // needs lib/cosmos-sdk/store/flat/multi. From the repo root:
 //
-//	go run ./node/crates/store/testdata/blocks.go SEED CASES BLOCKS > FILE
+//	go run ./node/crates/store/testdata/blocks.go SEED CASES BLOCKS [DIR] > FILE
+//	go run ./node/crates/store/testdata/blocks.go restore DIR
+//
+// With DIR it also writes snapshots there, for Rust to restore. Rust answers
+// with its own, and restore installs those in a Go store.
 //
 // A case has several stores with binary names, deletes, rewrites of the same
-// value, empty and large values, restarts, and upgrades that add and remove
-// stores.
+// value, empty and large values, restarts, upgrades that add and remove stores,
+// pruning, and reads and snapshots of old heights.
 package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
+	protoio "github.com/cosmos/gogoproto/io"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
+	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -36,6 +52,10 @@ type result struct {
 	Seed   uint64   `json:"seed"`
 	First  int64    `json:"first"`
 	Hashes []string `json:"hashes"`
+	// Reads has one SHA-256 per height read, over everything the reads returned.
+	Reads []string `json:"reads"`
+	// Streams has the SHA-256 of the uncompressed snapshot of some of them.
+	Streams []string `json:"streams"`
 	// Records is the SHA-256 of every live, history and changed-key record and
 	// of the summaries of the mounted stores after the last block.
 	Records string `json:"records"`
@@ -126,7 +146,7 @@ func (n *node) open(names []string) {
 	check(n.store.LoadLatestVersionAndUpgrade(upgrades))
 }
 
-func run(seed uint64, blocks int) result {
+func run(seed uint64, blocks int, dir string) result {
 	r := rng(seed)
 	db, err := pebble.Open("", &pebble.Options{FS: vfs.NewMem()})
 	check(err)
@@ -140,6 +160,7 @@ func run(seed uint64, blocks int) result {
 	n.open(names)
 
 	out := result{Seed: seed, First: n.first}
+	oldest := n.first
 	for i := range blocks {
 		if i > 0 {
 			switch r.below(12) {
@@ -172,6 +193,32 @@ func run(seed uint64, blocks int) result {
 			}
 		}
 		out.Hashes = append(out.Hashes, hex.EncodeToString(n.store.Commit().Hash))
+
+		tip := n.first + int64(i)
+		if r.below(10) == 0 {
+			if keep := int64(r.below(15)); tip-keep >= n.first {
+				pruneTo(db, tip, keep)
+				oldest = max(oldest, tip-keep)
+			}
+		}
+		if r.below(6) == 0 || i == blocks-1 {
+			refused(db, oldest-1, flat.ErrPruned)
+			refused(db, tip+1, flat.ErrFutureHeight)
+			for k := range 3 {
+				height := oldest + int64(r.below(int(tip-oldest+1)))
+				out.Reads = append(out.Reads, readAt(db, height, &r))
+				if k > 0 {
+					continue
+				}
+				sum := sha256.New()
+				check(n.store.Snapshot(uint64(height), protoio.NewDelimitedWriter(sum)))
+				out.Streams = append(out.Streams, hex.EncodeToString(sum.Sum(nil)))
+				if dir != "" {
+					name := fmt.Sprintf("%d-%d-%s.go", seed, height, out.Hashes[height-n.first])
+					check(os.WriteFile(filepath.Join(dir, name), n.snapshot(height), 0o600))
+				}
+			}
+		}
 	}
 	out.Records = n.records()
 	check(n.store.Close())
@@ -179,12 +226,172 @@ func run(seed uint64, blocks int) result {
 	return out
 }
 
+// pruneTo keeps tip and the keep heights below it.
+func pruneTo(db *pebble.DB, tip, keep int64) {
+	p, err := prune.New(db, pruningtypes.NewCustomPruningOptions(uint64(keep), 10), 0)
+	check(err)
+	_, err = p.Prune(context.Background(), tip)
+	check(err)
+	p.Close()
+}
+
+func refused(db *pebble.DB, height int64, want error) {
+	if _, err := history.NewReader(db, height); !errors.Is(err, want) {
+		check(fmt.Errorf("height %d gave %v, want %v", height, err, want))
+	}
+}
+
+// readAt scans every store of the pool, also those not mounted now, and reads
+// single keys.
+func readAt(db *pebble.DB, height int64, r *rng) string {
+	reader, err := history.NewReader(db, height)
+	check(err)
+	sum := sha256.New()
+	scan := func(store string, start, end []byte, reverse bool) {
+		it, err := reader.Iterator(store, start, end, reverse)
+		check(err)
+		count := uint32(0)
+		for ; it.Valid(); it.Next() {
+			add(sum, it.Key())
+			add(sum, it.Value())
+			count++
+		}
+		check(it.Error())
+		check(it.Close())
+		add(sum, binary.BigEndian.AppendUint32(nil, count))
+	}
+	for _, store := range pool {
+		scan(store, nil, nil, false)
+		scan(store, nil, nil, true)
+		a, b := r.key(), r.key()
+		scan(store, a, b, false)
+		scan(store, a, b, true)
+		scan(store, a, nil, true)
+		scan(store, nil, b, false)
+		for range 4 {
+			value, err := reader.Get(store, r.key())
+			check(err)
+			add(sum, flat.EncodeValue(value))
+		}
+	}
+	check(reader.Close())
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// snapshot is a whole snapshot with an extension after the records.
+func (n *node) snapshot(height int64) []byte {
+	ch := make(chan io.ReadCloser, 1)
+	go func() {
+		w := snapshots.NewStreamWriter(ch)
+		check(n.store.Snapshot(uint64(height), w))
+		if codes := codesAt(height); len(codes) > 0 {
+			check(w.WriteMsg(&snapshottypes.SnapshotItem{Item: &snapshottypes.SnapshotItem_Extension{
+				Extension: &snapshottypes.SnapshotExtensionMeta{Name: "wasm", Format: 1},
+			}}))
+			for _, code := range codes {
+				check(snapshottypes.WriteExtensionPayload(w, code))
+			}
+		}
+		check(w.Close())
+	}()
+	out, err := io.ReadAll(snapshots.NewChunkReader(ch))
+	check(err)
+	return out
+}
+
+// codesAt stands for the contract code that goes with a height, from none to
+// three pieces.
+func codesAt(height int64) (codes [][]byte) {
+	for i := range height % 4 {
+		codes = append(codes, bytes.Repeat([]byte{byte(i)}, int(7*height)))
+	}
+	return codes
+}
+
+func openStream(file string) *snapshots.StreamReader {
+	bz, err := os.ReadFile(file)
+	check(err)
+	ch := make(chan io.ReadCloser, 1)
+	ch <- io.NopCloser(bytes.NewReader(bz))
+	close(ch)
+	r, err := snapshots.NewStreamReader(ch)
+	check(err)
+	return r
+}
+
+// restore installs a snapshot written by Rust in an empty Go store and commits
+// the next block. The file name has the app hashes of both.
+func restore(file string) {
+	parts := strings.Split(strings.TrimSuffix(filepath.Base(file), ".rust"), "-")
+	height, err := strconv.ParseInt(parts[1], 10, 64)
+	check(err)
+	hash, err := hex.DecodeString(parts[2])
+	check(err)
+
+	var names []string
+	for r := openStream(file); ; {
+		var item snapshottypes.SnapshotItem
+		if err := r.ReadMsg(&item); err == io.EOF {
+			break
+		} else {
+			check(err)
+		}
+		if store := item.GetStore(); store != nil {
+			names = append(names, store.Name)
+		}
+	}
+	dir, err := os.MkdirTemp("", "restore")
+	check(err)
+	defer os.RemoveAll(dir)
+	db, err := pebble.Open(filepath.Join(dir, "db"), &pebble.Options{})
+	check(err)
+	n := &node{db: db}
+	n.open(names)
+
+	r := openStream(file)
+	next, err := n.store.RestoreVerified(uint64(height), hash, filepath.Join(dir, "staging"), r)
+	check(err)
+	codes := codesAt(height)
+	if (next.GetExtension() != nil) != (len(codes) > 0) {
+		check(fmt.Errorf("%s: extension %v, want %d codes", file, next.GetExtension(), len(codes)))
+	}
+	for i := 0; ; i++ {
+		var item snapshottypes.SnapshotItem
+		if err := r.ReadMsg(&item); err == io.EOF {
+			if i != len(codes) {
+				check(fmt.Errorf("%s: %d codes, want %d", file, i, len(codes)))
+			}
+			break
+		} else {
+			check(err)
+		}
+		if i >= len(codes) || !bytes.Equal(item.GetExtensionPayload().GetPayload(), codes[i]) {
+			check(fmt.Errorf("%s: code %d differs", file, i))
+		}
+	}
+	check(n.store.FinishRestore())
+	if got := n.store.LastCommitID().Hash; !bytes.Equal(got, hash) {
+		check(fmt.Errorf("%s: restored to %x", file, got))
+	}
+	for i, name := range names {
+		kv := n.store.GetCommitKVStore(n.keys[name])
+		kv.Set([]byte{0x10, byte(i)}, []byte(name))
+		kv.Delete([]byte{0x10, byte(i + 1)})
+	}
+	if got := hex.EncodeToString(n.store.Commit().Hash); got != parts[3] {
+		check(fmt.Errorf("%s: next block gives %s", file, got))
+	}
+	check(n.store.Close())
+	check(db.Close())
+}
+
+func add(sum hash.Hash, b []byte) {
+	sum.Write(binary.BigEndian.AppendUint32(nil, uint32(len(b))))
+	sum.Write(b)
+}
+
 func (n *node) records() string {
 	sum := sha256.New()
-	add := func(b []byte) {
-		sum.Write(binary.BigEndian.AppendUint32(nil, uint32(len(b))))
-		sum.Write(b)
-	}
 	first := binary.BigEndian.AppendUint64(nil, uint64(n.first))
 	it, err := n.db.NewIter(&pebble.IterOptions{
 		LowerBound: []byte{flat.NSLive}, UpperBound: []byte{flat.NSSummary},
@@ -197,8 +404,8 @@ func (n *node) records() string {
 			key[0] == flat.NSChanged && bytes.HasPrefix(key[1:], first) {
 			continue
 		}
-		add(key)
-		add(it.Value())
+		add(sum, key)
+		add(sum, it.Value())
 	}
 	check(it.Error())
 	check(it.Close())
@@ -211,15 +418,27 @@ func (n *node) records() string {
 			value = slices.Clone(value)
 			check(closer.Close())
 		}
-		add([]byte(name))
-		add(value)
+		add(sum, []byte(name))
+		add(sum, value)
 	}
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
 func main() {
-	if len(os.Args) != 4 {
-		check(fmt.Errorf("usage: blocks.go SEED CASES BLOCKS"))
+	if len(os.Args) == 3 && os.Args[1] == "restore" {
+		files, err := filepath.Glob(filepath.Join(os.Args[2], "*.rust"))
+		check(err)
+		for _, file := range files {
+			restore(file)
+		}
+		fmt.Println(len(files), "Rust snapshots restored in Go")
+		return
+	}
+	dir := ""
+	if len(os.Args) == 5 {
+		dir = os.Args[4]
+	} else if len(os.Args) != 4 {
+		check(errors.New("usage: blocks.go SEED CASES BLOCKS [DIR], or restore DIR"))
 	}
 	var args [3]int
 	for i := range args {
@@ -229,7 +448,7 @@ func main() {
 	}
 	var out []result
 	for i := range args[1] {
-		out = append(out, run(uint64(args[0]+i), args[2]))
+		out = append(out, run(uint64(args[0]+i), args[2], dir))
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", " ")

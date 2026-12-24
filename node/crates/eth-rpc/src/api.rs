@@ -311,8 +311,7 @@ impl EthApi {
             }
             "eth_syncing" => {
                 args(0)?;
-                let status = self.read(|n| n.status()).await?;
-                if !status.catching_up {
+                if !self.read(|n| n.catching_up()).await? {
                     return Ok(json!(false));
                 }
                 let heights = self.read(|n| n.heights()).await?;

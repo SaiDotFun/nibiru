@@ -2,20 +2,21 @@ use std::env::consts::{ARCH, OS};
 use std::fs::{File, TryLockError};
 use std::future::pending;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nibiru_bft::{EvidencePool, Signer, TxPool};
+use nibiru_bft::Signer;
 use nibiru_bft_blocksync::Synced;
-use nibiru_bft_consensus::{Input, RoundState};
+use nibiru_bft_consensus::{Event, Input, RoundState};
 use nibiru_bft_mempool as mempool;
 use nibiru_bft_p2p::{PeerEvent, Switch, SwitchBuilder};
 use nibiru_bft_reactor::{
     Driver, GossipConfig, Inbox, Parts, Reactor, CHANNELS, EVENT_QUEUE,
 };
-use nibiru_bft_state::{tx_limits, Executor, Store};
+use nibiru_bft_state::{Executor, Store};
 use nibiru_bft_types::proto::abci::{RequestQuery, ResponseQuery};
-use nibiru_bft_types::{Address, BlockIdFlag, State};
+use nibiru_bft_types::{Address, BlockIdFlag, Proposal, PublicKey, State, Vote};
 use nibiru_bft_wal::{FileSigner, RemoteSigner};
 use nibiru_node_abci::Application;
 use rustix::fs::{fcntl_lock, FlockOperation};
@@ -27,7 +28,9 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::timeout;
 
 use crate::config::duration;
+use crate::metrics::Metrics;
 use crate::node::or_stop;
+use crate::rounds::Rounds;
 use crate::{Config, Result};
 
 const MAINNET: &str = "cataclysm-1";
@@ -135,6 +138,13 @@ pub struct Mempool {
     #[serde(rename = "keep-invalid-txs-in-cache")]
     pub keep_invalid_txs_in_cache: bool,
     pub max_tx_bytes: usize,
+    /// How many peers get our transactions at a time. 0 is no limit.
+    #[serde(rename = "experimental_max_gossip_connections_to_persistent_peers")]
+    pub max_gossip_persistent: usize,
+    #[serde(
+        rename = "experimental_max_gossip_connections_to_non_persistent_peers"
+    )]
+    pub max_gossip_others: usize,
 }
 
 impl Default for Mempool {
@@ -149,12 +159,14 @@ impl Default for Mempool {
             cache_size: pool.cache_size,
             keep_invalid_txs_in_cache: pool.keep_invalid_txs_in_cache,
             max_tx_bytes: pool.max_tx_bytes,
+            max_gossip_persistent: pool.max_gossip_persistent,
+            max_gossip_others: pool.max_gossip_others,
         }
     }
 }
 
 impl Mempool {
-    fn pool(&self) -> mempool::Config {
+    pub fn pool(&self) -> mempool::Config {
         mempool::Config {
             recheck: self.recheck,
             recheck_timeout: self.recheck_timeout,
@@ -164,6 +176,8 @@ impl Mempool {
             cache_size: self.cache_size,
             keep_invalid_txs_in_cache: self.keep_invalid_txs_in_cache,
             max_tx_bytes: self.max_tx_bytes,
+            max_gossip_persistent: self.max_gossip_persistent,
+            max_gossip_others: self.max_gossip_others,
         }
     }
 }
@@ -313,15 +327,17 @@ fn check_recent_commits(
 
 struct Queues {
     consensus: mpsc::Receiver<PeerEvent>,
-    txs: mpsc::Receiver<PeerEvent>,
     evidence: mpsc::Receiver<PeerEvent>,
 }
 
-/// What a node has beyond a follower: both pools, the signer, and consensus.
+/// What a node has beyond a follower: evidence, the signer, and consensus.
 /// The methods are called once each, in this order.
 pub(crate) struct Validator {
     config: Config,
     address: Option<Address>,
+    /// Holds the lock of the key from the start on, so that no other process can
+    /// take it while this node syncs. `None` if another process has the key.
+    signer: Option<FileSigner>,
     txs: Arc<mempool::Pool>,
     evidence: Arc<nibiru_bft_evidence::Pool>,
     queues: Option<Queues>,
@@ -330,54 +346,42 @@ pub(crate) struct Validator {
 }
 
 impl Validator {
-    /// Opens the files. `state` is the one after the last block in `store`.
-    /// May block.
+    /// Opens the files. `store` must hold a state. May block.
     pub fn open(
         config: &Config,
-        app: &Arc<dyn Application>,
         store: &Arc<Store>,
-        state: &State,
+        txs: Arc<mempool::Pool>,
     ) -> Result<Self> {
         let database = config.database();
         let dir = database.parent().unwrap_or(&config.home);
         let go_lock = lock_out_go(dir, &config.base.db_backend)?;
-        // Fails now and not after hours of block sync if a file is missing.
-        // Consensus loads its own signer when it starts. The key in another
-        // process is not known yet.
-        let address = if config.base.priv_validator_laddr.is_empty() {
-            let key = file_signer(config)?.public_key()?;
-            Some(Address::copy_from_slice(&key.address()))
+        // Fails now and not after hours of block sync if a file is missing. The
+        // key in another process is not known yet.
+        let (address, signer) = if config.base.priv_validator_laddr.is_empty() {
+            let mut signer = file_signer(config)?;
+            let address = signer.public_key()?.address();
+            (Some(Address::copy_from_slice(&address)), Some(signer))
         } else {
-            None
+            (None, None)
         };
         let evidence = nibiru_bft_evidence::Pool::open(
             &database.with_file_name("evidence.redb"),
             store.clone(),
         )?;
-        let txs = mempool::Pool::new(
-            app.clone(),
-            config.mempool.pool(),
-            state.last_block_height,
-            tx_limits(state)?,
-        );
         Ok(Self {
             config: config.clone(),
-            txs: Arc::new(txs),
+            txs,
             evidence: Arc::new(evidence),
             address,
+            signer,
             queues: None,
             go_lock: Arc::new(go_lock),
         })
     }
 
-    /// The pools for the block executor.
-    pub fn pools(&self) -> (Arc<dyn TxPool>, Arc<dyn EvidencePool>) {
-        (self.txs.clone(), self.evidence.clone())
-    }
-
-    /// The transactions that wait for a block.
-    pub fn txs(&self) -> Arc<mempool::Pool> {
-        self.txs.clone()
+    /// For the block executor.
+    pub fn evidence(&self) -> Arc<nibiru_bft_evidence::Pool> {
+        self.evidence.clone()
     }
 
     /// Who this validator is, if its key is in a file.
@@ -385,13 +389,11 @@ impl Validator {
         self.address.clone()
     }
 
-    /// Registers every channel except the one of block sync. The switch starts
-    /// right after this.
+    /// Registers the channels of consensus and evidence. The switch starts right
+    /// after this.
     pub fn register(&mut self, builder: &mut SwitchBuilder) -> Result<()> {
-        let txs = mempool::channel(&self.config.mempool.pool());
         self.queues = Some(Queues {
             consensus: builder.register(&CHANNELS, EVENT_QUEUE)?,
-            txs: builder.register(&[txs], QUEUE)?,
             evidence: builder
                 .register(&[nibiru_bft_evidence::CHANNEL], QUEUE)?,
         });
@@ -408,6 +410,7 @@ impl Validator {
         store: Arc<Store>,
         executor: Arc<Executor>,
         synced: oneshot::Receiver<Synced>,
+        metrics: Arc<Metrics>,
     ) -> Result<()> {
         let queues = self.queues.take().ok_or("no channels registered")?;
         let settings = &self.config.consensus;
@@ -423,7 +426,6 @@ impl Validator {
             Reactor::new(gossip, initial_height, switch.clone(), store.clone());
         let (begin, start) = oneshot::channel();
         let peers = tokio::spawn(reactor.clone().run(queues.consensus, start));
-        let txs = tokio::spawn(mempool::gossip(queues.txs, self.txs.clone()));
         let evidence = tokio::spawn(nibiru_bft_evidence::gossip(
             queues.evidence,
             self.evidence.clone(),
@@ -432,39 +434,58 @@ impl Validator {
             let Ok(Synced { state, .. }) = synced.await else {
                 return Ok(());
             };
-            self.decide(state, store, executor, &reactor, begin).await
+            metrics.block_syncing().store(false, Ordering::Relaxed);
+            self.decide(state, store, executor, &reactor, begin, metrics)
+                .await
         };
         // Waits for all of them even if one fails, so that nothing signs any
         // more once this returns. The others end when their queues close.
         let ended = tokio::join!(
             or_stop(&switch, consensus),
             or_stop(&switch, async { Ok(peers.await?) }),
-            or_stop(&switch, async { txs.await? }),
             or_stop(&switch, async { Ok(evidence.await?) }),
         );
-        ended.0.and(ended.1).and(ended.2).and(ended.3)
+        ended.0.and(ended.1).and(ended.2)
     }
 
-    /// Runs consensus after the last block of `state`. The signer is loaded
-    /// here, so nothing can sign while the node still syncs.
+    /// Runs consensus after the last block of `state`. Nothing else uses the
+    /// signer, so nothing can sign while the node still syncs.
     async fn decide(
-        &self,
+        &mut self,
         state: State,
         store: Arc<Store>,
         executor: Arc<Executor>,
         reactor: &Reactor,
         begin: oneshot::Sender<Inbox>,
+        metrics: Arc<Metrics>,
     ) -> Result<()> {
         let height = state.last_block_height;
         tracing::info!(height, "block sync is done, consensus starts");
         let config = self.config.clone();
         let evidence = self.evidence.clone();
-        let listener = reactor.listener();
+        let mut tell_peers = reactor.listener();
+        let mut rounds = Rounds::new(metrics.clone());
+        let listener = Box::new(move |state: &RoundState, event: &Event| {
+            tell_peers(state, event);
+            rounds.hear(state, event);
+        });
         // Replaying the log blocks.
         let go_lock = self.go_lock.clone();
+        let known = metrics.clone();
+        let signer = self.signer.take();
         let opened = spawn_blocking(move || -> Result<_> {
             let _go_lock = go_lock;
-            let mut signer = signer(&config, &state.chain_id)?;
+            let signer: Box<dyn Signer> = match signer {
+                Some(signer) => Box::new(signer),
+                None => {
+                    let addr = &config.base.priv_validator_laddr;
+                    Box::new(RemoteSigner::listen(addr, &state.chain_id)?)
+                }
+            };
+            let mut signer = Box::new(KnownSigner {
+                signer,
+                metrics: known,
+            });
             let depth = config.consensus.double_sign_check_height;
             if depth != 0 {
                 let me = signer.public_key()?.address();
@@ -504,22 +525,54 @@ impl Validator {
     }
 }
 
-fn file_signer(config: &Config) -> Result<FileSigner> {
+pub(crate) fn file_signer(config: &Config) -> Result<FileSigner> {
     let base = &config.base;
-    // Never makes a new key. A lost state file is an error too, because it says
-    // what the key has signed.
-    Ok(FileSigner::load(
-        &config.home.join(&base.priv_validator_key_file),
-        &config.home.join(&base.priv_validator_state_file),
-    )?)
+    let state = config.home.join(&base.priv_validator_state_file);
+    if !state.try_exists()? {
+        return Err(format!(
+            "{} is missing. Only the file from this validator's last run will \
+             do: an older copy could make it sign twice. Without that file, do \
+             not use the key again until its owner is sure at which height it \
+             last signed",
+            state.display()
+        )
+        .into());
+    }
+    // Never makes a new key.
+    let key = config.home.join(&base.priv_validator_key_file);
+    Ok(FileSigner::load(&key, &state)?)
 }
 
-fn signer(config: &Config, chain_id: &str) -> Result<Box<dyn Signer>> {
-    let addr = &config.base.priv_validator_laddr;
-    if addr.is_empty() {
-        return Ok(Box::new(file_signer(config)?));
+/// Tells the metrics whose key it is, each time the driver asks: at the start
+/// and after each block. A remote signer can come later than that, or come back
+/// with another key.
+struct KnownSigner {
+    signer: Box<dyn Signer>,
+    metrics: Arc<Metrics>,
+}
+
+impl Signer for KnownSigner {
+    fn public_key(&mut self) -> nibiru_bft::Result<PublicKey> {
+        let key = self.signer.public_key()?;
+        self.metrics.set_validator(&key.address());
+        Ok(key)
     }
-    Ok(Box::new(RemoteSigner::listen(addr, chain_id)?))
+
+    fn sign_vote(
+        &mut self,
+        chain_id: &str,
+        vote: &mut Vote,
+    ) -> nibiru_bft::Result<()> {
+        self.signer.sign_vote(chain_id, vote)
+    }
+
+    fn sign_proposal(
+        &mut self,
+        chain_id: &str,
+        proposal: &mut Proposal,
+    ) -> nibiru_bft::Result<()> {
+        self.signer.sign_proposal(chain_id, proposal)
+    }
 }
 
 /// Tells consensus once per height that there are transactions. Returns when
@@ -553,6 +606,7 @@ mod tests {
     use nibiru_bft_types::{BlockId, Commit, CommitSig, PartSetHeader, Time};
 
     use super::*;
+    use crate::test_locks::{released, spawn};
 
     #[test]
     fn reads_the_settings_that_go_writes() {
@@ -563,6 +617,8 @@ mod tests {
             size = 7
             keep-invalid-txs-in-cache = true
             recheck_timeout = "1s"
+            experimental_max_gossip_connections_to_persistent_peers = 4
+            experimental_max_gossip_connections_to_non_persistent_peers = 5
             [consensus]
             wal_file = "data/other/wal"
             timeout_commit = "1.5s"
@@ -580,6 +636,8 @@ mod tests {
         assert_eq!(config.mempool.size, 7);
         assert!(config.mempool.keep_invalid_txs_in_cache);
         assert_eq!(config.mempool.cache_size, 10_000, "Go's default");
+        let pool = config.mempool.pool();
+        assert_eq!((pool.max_gossip_persistent, pool.max_gossip_others), (4, 5));
         assert_eq!(config.consensus.timeout_commit, Duration::from_millis(1500));
         assert_eq!(
             config.consensus.block_time_tolerance,
@@ -651,6 +709,23 @@ mod tests {
     }
 
     #[test]
+    fn does_not_sign_without_the_record_of_its_signatures() {
+        let home = tempfile::tempdir().unwrap();
+        let config = Config {
+            home: home.path().into(),
+            ..Default::default()
+        };
+        let reason = file_signer(&config).err().unwrap().to_string();
+        assert!(reason.contains("priv_validator_state.json"), "{reason}");
+        assert!(
+            reason.contains("from this validator's last run"),
+            "{reason}"
+        );
+        assert!(reason.contains("older copy could"), "{reason}");
+        assert!(reason.contains("do not use the key again"), "{reason}");
+    }
+
+    #[test]
     fn needs_a_backend_whose_lock_it_knows() {
         let backend = |text| toml::from_str::<Config>(text).unwrap().base;
         for (text, good) in [
@@ -669,15 +744,15 @@ mod tests {
     /// Runs Go's database on `dir` until the returned process is dropped, and
     /// returns what it says first.
     fn go_opens(dir: &Path, backend: &str) -> (Child, String) {
-        let mut go = Command::new("go")
+        let mut command = Command::new("go");
+        command
             .args(["run", "-tags", "pebbledb"])
             .args(["./node/crates/bft-node/testdata/golock", backend])
             .arg(dir)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::piped());
+        let mut go = spawn(&mut command).unwrap();
         let mut line = String::new();
         let out = go.stdout.take().unwrap();
         BufReader::new(out).read_line(&mut line).unwrap();
@@ -694,7 +769,9 @@ mod tests {
             go.wait().unwrap();
             assert!(said.contains("temporarily unavailable"), "{said}");
             drop(ours);
+            released();
             drop(lock().expect("we can start again"));
+            released();
 
             let (mut go, said) = go_opens(dir.path(), backend);
             assert_eq!(said, "open", "{backend}");

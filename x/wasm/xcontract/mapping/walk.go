@@ -56,6 +56,7 @@ func Inventory() map[string][]Prefix {
 		"distribution": (&distrMapper{}).prefixes(),
 		"gov":          (&govMapper{}).prefixes(),
 		"tokenfactory": (&tfMapper{}).prefixes(),
+		"evidence":     evidencePrefixes(nil),
 	}
 }
 

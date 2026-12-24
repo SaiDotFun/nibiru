@@ -12,4 +12,5 @@ nibiru-node-types.workspace = true
 prost.workspace = true
 
 [dev-dependencies]
+nibiru-node-store = { path = "../store", features = ["testdisk"] }
 tempfile = "3"

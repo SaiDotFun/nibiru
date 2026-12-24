@@ -150,6 +150,15 @@ fn follows_adjacent_ranges() {
     assert!(s.caught_up(now), "block 11 has no successor");
 }
 
+#[test]
+fn a_node_that_gets_no_blocks_hands_over_but_is_not_synced() {
+    let mut s = new(1);
+    assert!(!s.synced(), "no peers");
+    s.status(secs(0), "a", 1, 1000);
+    assert!(s.caught_up(secs(100)));
+    assert!(!s.synced());
+}
+
 /// Go's `TestBlockPoolWaitsForFallbackWithOnlyPrunedPeers`,
 /// `...HandsOffAtGenesisWithHeightZeroPeer` and `...BaseGreaterThanHeight`.
 #[test]
@@ -312,9 +321,15 @@ fn returning_peers_cannot_keep_a_height() {
 
 #[test]
 fn syncs_past_faulty_peers() {
-    for seed in 0..200 {
-        sync(seed);
-    }
+    // A panic shows the name of its thread.
+    std::thread::scope(|scope| {
+        for seed in 0..200 {
+            std::thread::Builder::new()
+                .name(format!("seed {seed}"))
+                .spawn_scoped(scope, move || sync(seed))
+                .unwrap();
+        }
+    });
 }
 
 #[test]

@@ -145,6 +145,7 @@ async fn restores_from_a_go_localnet_and_follows_it() {
     let value = app.query(query).unwrap().value;
     assert_eq!(value, "x");
     node.stop().await.unwrap();
+    crate::test_locks::released();
 
     net.reach(net.height() + 5).await;
     let node = start_node(&config, Role::Follower).await;

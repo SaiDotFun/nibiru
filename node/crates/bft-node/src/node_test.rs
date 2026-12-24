@@ -1,50 +1,65 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nibiru_bft::Signer;
 use nibiru_bft_state::SocketClient;
 use nibiru_bft_types::proto::abci::*;
 use nibiru_bft_types::Bytes;
-use nibiru_bft_wal::FileSigner;
 use nibiru_node_abci::Application;
 use nibiru_node_types::{Error as AppError, Result as AppResult};
 use serde_json::Value;
 
+use crate::test_locks::{released, spawn};
+use crate::validator_test::public_key;
 use crate::{Config, Node, Role};
+
+/// The first of 20 ports that no other test of this process uses. They are below
+/// those that systems give to outgoing connections. The process number makes it
+/// unlikely that two test runs at the same time get the same ones.
+pub(crate) fn ports() -> u16 {
+    static BLOCKS: AtomicU32 = AtomicU32::new(0);
+    let block = BLOCKS.fetch_add(1, Ordering::Relaxed);
+    let block = std::process::id().wrapping_add(block) % 1000;
+    10_000 + block as u16 * 20
+}
 
 /// The Go validators of `testdata/localnet`. They stop when this is dropped,
 /// because their standard input closes.
 pub(crate) struct Localnet {
     process: Child,
     pub(crate) rpc: String,
+    /// Where the first Go node serves its metrics.
+    pub(crate) metrics: String,
     _stdout: BufReader<ChildStdout>,
 }
 
 impl Localnet {
     pub(crate) fn start(home: &std::path::Path, args: &[&str]) -> Self {
-        let mut process = Command::new("go")
-            .args(["run", "./node/crates/bft-node/testdata/localnet"])
+        let mut go = Command::new("go");
+        go.args(["run", "./node/crates/bft-node/testdata/localnet"])
             .arg(home)
+            .arg(ports().to_string())
             .args(args)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("go is installed");
+            .stdout(Stdio::piped());
+        let mut process = spawn(&mut go).expect("go is installed");
         let mut stdout = BufReader::new(process.stdout.take().unwrap());
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
-        let rpc = line
+        let (rpc, metrics) = line
             .trim()
             .strip_prefix("ready ")
-            .expect("localnet starts")
-            .into();
+            .and_then(|addrs| addrs.split_once(' '))
+            .expect("localnet starts");
+        let (rpc, metrics) = (rpc.into(), metrics.into());
         Self {
             process,
             rpc,
+            metrics,
             _stdout: stdout,
         }
     }
@@ -129,6 +144,7 @@ async fn follows_a_go_localnet() {
     let first = net.height() + 5;
     reach(&net, &node, first).await;
     node.stop().await.unwrap();
+    released();
 
     // The network moves on, so this start has blocks to catch up with.
     net.reach(first + 10).await;
@@ -235,16 +251,10 @@ async fn exchanges_transactions_with_go() {
     let home = tempfile::tempdir().unwrap();
     let net = Localnet::start(home.path(), &["validator"]);
     let config = Config::load(home.path()).unwrap();
+    // Before the node starts, which needs the lock of the key.
+    let me = public_key(&config).address();
     let node = start(&config, Role::Validator).await;
-    let pool = node.txs.clone().expect("a pool");
-    let me = FileSigner::load(
-        &home.path().join(&config.base.priv_validator_key_file),
-        &home.path().join(&config.base.priv_validator_state_file),
-    )
-    .unwrap()
-    .public_key()
-    .unwrap()
-    .address();
+    let pool = node.txs.clone();
 
     let (mut sent, mut received) = (false, false);
     let mut height = 1;
@@ -266,6 +276,37 @@ async fn exchanges_transactions_with_go() {
             tokio::task::spawn_blocking(move || pool.check_tx(tx.into(), None));
         assert_eq!(answer.await.unwrap().unwrap().code, 0);
         height += 1;
+    }
+    node.stop().await.unwrap();
+}
+
+/// A transaction given to a follower reaches the validators, and leaves the
+/// follower's pool with the block that has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_passes_transactions_to_validators() {
+    let home = tempfile::tempdir().unwrap();
+    let net = Localnet::start(home.path(), &[]);
+    let config = Config::load(home.path()).unwrap();
+    let node = start(&config, Role::Follower).await;
+    reach(&net, &node, 2).await;
+
+    let pool = node.txs.clone();
+    let answer = tokio::task::spawn_blocking(move || {
+        pool.check_tx("follower=1".into(), None)
+    });
+    assert_eq!(answer.await.unwrap().unwrap().code, 0);
+
+    let query = format!("abci_query?data=0x{}", hex::encode("follower"));
+    let begin = Instant::now();
+    while net.get(&query)["response"]["value"].is_null() || node.txs.size().0 > 0
+    {
+        assert!(
+            begin.elapsed() < Duration::from_secs(60),
+            "Go says {}, {} transactions wait here",
+            net.get(&query),
+            node.txs.size().0
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     node.stop().await.unwrap();
 }

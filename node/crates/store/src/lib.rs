@@ -21,7 +21,7 @@ pub use view::View;
 
 #[cfg(test)]
 mod go_blocks_test;
-#[cfg(test)]
-mod testdisk;
-#[cfg(test)]
-mod testutil;
+#[cfg(any(test, feature = "testdisk"))]
+pub mod testdisk;
+#[cfg(any(test, feature = "testdisk"))]
+pub mod testutil;

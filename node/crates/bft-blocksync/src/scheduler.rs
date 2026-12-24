@@ -118,7 +118,6 @@ impl Peer {
     fn can_send(&self, height: i64) -> bool {
         (self.base..=self.height).contains(&height)
             && !self.requests.contains_key(&height)
-            && self.owes() < MAX_PER_PEER
     }
 }
 
@@ -338,16 +337,21 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
         self.height >= self.ceiling()
     }
 
-    /// Whether to hand over to consensus.
+    /// Whether the next block is the last one that peers have. The last block
+    /// has no successor to prove it.
+    pub fn synced(&self) -> bool {
+        // A ceiling of zero is a new network, or only peers that lack our next block.
+        let ceiling = self.ceiling();
+        let new_network = || self.peers.values().any(|p| p.base <= self.height);
+        self.height >= ceiling && (ceiling > 0 || new_network())
+    }
+
+    /// Whether to hand over to consensus, which fetches the last block.
     pub fn caught_up(&self, now: Duration) -> bool {
         if self.peers.is_empty() {
             return false;
         }
-        // The last block has no successor to prove it, so consensus fetches it.
-        // A ceiling of zero is a new network, or only peers that lack our next block.
-        let ceiling = self.ceiling();
-        let new_network = || self.peers.values().any(|p| p.base <= self.height);
-        if self.height >= ceiling && (ceiling > 0 || new_network()) {
+        if self.synced() {
             return true;
         }
         // Peers can claim any height. Do not wait for blocks that never come.
@@ -418,6 +422,8 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
             });
         }
 
+        // Counted once, since the loop below looks at every peer for every height.
+        let mut owes: Vec<_> = self.peers.values().map(Peer::owes).collect();
         let mut asked = vec![0; self.window.len()];
         for peer in self.peers.values() {
             for (height, _) in peer.requests.iter().filter(|(_, r)| !r.refused) {
@@ -437,20 +443,24 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
             let copies = failed + if n < ASKED_TWICE { 2 } else { 1 };
             let height = self.height + n as i64;
             for _ in asked..copies {
-                let able =
-                    self.peers.iter_mut().filter(|(_, p)| p.can_send(height));
+                let peers = self.peers.iter_mut().zip(&mut owes);
+                let able = peers.filter(|((_, p), owes)| {
+                    **owes < MAX_PER_PEER && p.can_send(height)
+                });
                 // The peer whose answer should arrive first.
-                let best = able
-                    .min_by_key(|(_, p)| p.reply_time * (p.owes() as u32 + 1));
-                let Some((id, peer)) = best else {
-                    if self.peers.values().all(|p| p.owes() >= MAX_PER_PEER) {
+                let best = able.min_by_key(|((_, p), owes)| {
+                    p.reply_time * (**owes as u32 + 1)
+                });
+                let Some(((id, peer), owes)) = best else {
+                    if owes.iter().all(|owes| *owes >= MAX_PER_PEER) {
                         return actions;
                     }
                     break;
                 };
-                if peer.owes() == 0 {
+                if *owes == 0 {
                     peer.heard = now;
                 }
+                *owes += 1;
                 peer.requests.insert(
                     height,
                     Request {
