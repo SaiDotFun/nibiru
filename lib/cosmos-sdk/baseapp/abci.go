@@ -21,6 +21,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
@@ -896,7 +897,18 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 			)
 	}
 
-	cacheMS, err := qms.CacheMultiStoreWithVersion(height)
+	var (
+		cacheMS sdk.CacheMultiStore
+		info    *storetypes.CommitInfo
+		err     error
+	)
+	if routed, ok := qms.(interface {
+		HistoricalView(int64) (sdk.CacheMultiStore, *storetypes.CommitInfo, error)
+	}); ok && height != lastBlockHeight {
+		cacheMS, info, err = routed.HistoricalView(height)
+	} else {
+		cacheMS, err = qms.CacheMultiStoreWithVersion(height)
+	}
 	if err != nil {
 		return sdk.Context{},
 			sdkerrors.Wrapf(
@@ -911,7 +923,9 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 		WithBlockHeight(height)
 
 	// Restored state can lack a block time until the next block.
-	if height != lastBlockHeight || ctx.BlockTime().IsZero() {
+	if info != nil {
+		ctx = ctx.WithBlockTime(info.Timestamp)
+	} else if height != lastBlockHeight || ctx.BlockTime().IsZero() {
 		cInfo, err := app.cms.GetCommitInfo(height)
 		if cInfo != nil && err == nil {
 			ctx = ctx.WithBlockTime(cInfo.Timestamp)
