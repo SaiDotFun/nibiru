@@ -27,16 +27,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/eth"
 )
 
-// envRunCLI makes the test binary act as the nibiru command.
+// envRunCLI makes TestMain in localnet_test.go run the nibiru command.
 const envRunCLI = "NIBIRU_TEST_RUN_CLI"
-
-func TestMain(m *testing.M) {
-	if os.Getenv(envRunCLI) != "" {
-		main()
-		return
-	}
-	os.Exit(m.Run())
-}
 
 func cliCommand(args ...string) *exec.Cmd {
 	cmd := exec.Command(os.Args[0], args...)
