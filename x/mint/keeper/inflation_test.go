@@ -14,7 +14,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 )
 
@@ -66,7 +65,7 @@ func TestMintAndAllocateInflation(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("Case %s", tc.name), func(t *testing.T) {
-			nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+			nibiruApp, ctx := setup()
 
 			t.Logf("setting root account to %s", tc.rootAccount)
 			nibiruApp.SudoKeeper.Sudoers.Set(ctx, sudo.Sudoers{
@@ -165,7 +164,7 @@ func TestGetCirculatingSupplyAndInflationRate(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("Case %s", tc.name), func(t *testing.T) {
-			nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+			nibiruApp, ctx := setup()
 
 			tc.malleate(nibiruApp, ctx)
 
@@ -187,7 +186,7 @@ func TestGetCirculatingSupplyAndInflationRate(t *testing.T) {
 }
 
 func TestGetters(t *testing.T) {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := setup()
 	k := nibiruApp.InflationKeeper
 	require.NotPanics(t, func() {
 		_ = k.GetPolynomialFactors(ctx)

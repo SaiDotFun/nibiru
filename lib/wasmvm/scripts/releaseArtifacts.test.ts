@@ -55,7 +55,7 @@ describe("release tags", () => {
 });
 
 describe("release assets", () => {
-  test("requires every downloaded release artifact", async () => {
+  test("accepts a Singlepass-only release and requires every Singlepass artifact", async () => {
     const artifactsDir = await mkdtemp(join(tmpdir(), "libwasmvm-artifacts-"));
     try {
       await writeRequiredArtifacts(artifactsDir);

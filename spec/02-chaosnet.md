@@ -192,7 +192,8 @@ The self-tests are regression tests for the detector. `just chaos
 determinism-all` runs both first and stops if either fails, because a
 clean `determinism` run means nothing if the check cannot see a planted
 bug. It then runs `determinism`. The nightly workflow
-`.github/workflows/test-determinism.yml` runs `determinism-all` at 05:30
+`.github/workflows/test-determinism.yml` runs the same three checks as
+parallel jobs, so the run passes only if all of them pass. It starts at 05:30
 UTC, on manual dispatch, and on pull requests that change the check. When
 a nightly run fails, job `determinism-notify` comments on the open issue
 titled `ci(chaosnet): Nightly determinism run failed` with label `Z-ci`, or
