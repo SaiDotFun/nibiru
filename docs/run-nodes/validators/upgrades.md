@@ -24,6 +24,8 @@ When an upgrade governance proposal is passed, it will have a version identifier
     sudo systemctl restart nibiru
     ```
 
+For the compiler transition, see the [v2.26.0 validator procedure](./cranelift-upgrade.md).
+
 ## Cosmovisor
 
 [Cosmovisor](https://docs.cosmos.network/main/tooling/cosmovisor) is an open source tool that automatically handles the upgrade process for you. It listens for on-chain governance proposals, downloads the new binary for you, and swaps the binaries at the correct height.

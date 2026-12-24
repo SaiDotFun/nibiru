@@ -29,7 +29,7 @@ func (s *Suite) TestAnteDecPreventEthereumTxMsgs() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			anteDec := ante.AnteDecPreventEthereumTxMsgs{}
 			tx := tc.txSetup(&deps)
 
