@@ -19,6 +19,7 @@ import (
 
 func init() {
 	peerTimeout = 2 * time.Second
+	peerConnWait = 200 * time.Millisecond
 }
 
 type testPeer struct {
@@ -819,9 +820,9 @@ func TestBlockPoolTwoInflatedHeightPeersStaggered(t *testing.T) {
 	// Two faulty peers report MaxInt64:
 	//   bad1  — added early, gets assigned to requesters, times out,
 	//           gets removed by removeTimedoutPeers, reconnects every 100ms
-	//   bad2  — added AFTER the requester creation burst (3.5s). The first
+	//   bad2  — added AFTER the requester creation burst. The first
 	//           80 requesters (4 peers × 20) are created at 2ms intervals
-	//           after peerConnWait (3s), so by 3.5s all requesters are
+	//           after peerConnWait, so 500ms later all requesters are
 	//           already cycling through bad1 with 30s retryTimer. bad2
 	//           never gets assigned, never has incrPending called, and
 	//           silently keeps maxPeerHeight at MaxInt64 permanently.
@@ -845,7 +846,7 @@ func TestBlockPoolTwoInflatedHeightPeersStaggered(t *testing.T) {
 		select {
 		case <-stopReconn:
 			return
-		case <-time.After(3500 * time.Millisecond):
+		case <-time.After(peerConnWait + 500*time.Millisecond):
 		}
 		pool.SetPeerRange(p2p.ID("bad2"), 1, math.MaxInt64)
 		for {

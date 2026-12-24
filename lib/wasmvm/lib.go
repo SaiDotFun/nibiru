@@ -5,6 +5,7 @@
 package wasmvm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -39,6 +40,11 @@ func NewVM(dataDir string, supportedCapabilities string, memoryLimit uint32, pri
 // Cleanup should be called when no longer using this to free resources on the rust-side
 func (vm *VM) Cleanup() {
 	api.ReleaseCache(vm.cache)
+}
+
+// NewModuleCache stages compiled artifacts from this VM's stored Wasm.
+func (vm *VM) NewModuleCache(ctx context.Context) (*api.ModuleCache, error) {
+	return api.NewModuleCache(ctx, vm.cache)
 }
 
 // Deprecated: Renamed to StoreCode

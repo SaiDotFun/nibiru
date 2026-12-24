@@ -52,7 +52,7 @@ func (s *Suite) TestEthSigVerificationDecorator() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			sdb := deps.NewStateDB()
 			deps.SetCtx(deps.Ctx().WithIsCheckTx(true))
 
