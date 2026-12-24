@@ -7,10 +7,13 @@ import (
 	"testing"
 	"time"
 
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 )
 
@@ -69,7 +72,15 @@ func TestRestoreReadiness(t *testing.T) {
 		fail bool
 	}{{"success", false}, {"failed extension", true}} {
 		t.Run(test.name, func(t *testing.T) {
-			dst := NewBaseAppSuiteWithSnapshots(t, cfg).baseApp
+			db := dbm.NewMemDB()
+			dst := NewBaseAppSuiteWithSnapshots(t, cfg, func(app *baseapp.BaseApp) {
+				app.SetCMS(rootmulti.NewStore(db, defaultLogger()))
+			}).baseApp
+			reopen := func() error {
+				app := baseapp.NewBaseApp(t.Name(), defaultLogger(), db, nil)
+				app.MountStores(capKey1, capKey2)
+				return app.LoadLatestVersion()
+			}
 			loaded := make(chan struct{})
 			require.NoError(t, dst.SnapshotManager().RegisterExtensions(splitExtension{loaded, test.fail}))
 			offer := dst.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: &wire})
@@ -109,9 +120,11 @@ func TestRestoreReadiness(t *testing.T) {
 				require.Equal(t, abci.ResponseApplySnapshotChunk_ABORT, apply(1))
 				require.Empty(t, dst.ListSnapshots(abci.RequestListSnapshots{}).Snapshots)
 				unavailable()
+				require.ErrorContains(t, reopen(), "incomplete snapshot restore")
 				return
 			}
 			require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, apply(1))
+			require.NoError(t, reopen())
 			info, err := dst.ABCIServer().Info(t.Context(), &abci.RequestInfo{})
 			require.NoError(t, err)
 			require.EqualValues(t, 2, info.LastBlockHeight)

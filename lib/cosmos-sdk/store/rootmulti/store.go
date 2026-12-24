@@ -33,8 +33,9 @@ import (
 )
 
 const (
-	latestVersionKey = "s/latest"
-	commitInfoKeyFmt = "s/%d" // s/<version>
+	latestVersionKey  = "s/latest"
+	restorePendingKey = "s/restore-pending"
+	commitInfoKeyFmt  = "s/%d" // s/<version>
 )
 
 const iavlDisablefastNodeDefault = false
@@ -207,6 +208,17 @@ func (rs *Store) LoadVersion(ver int64) error {
 }
 
 func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
+	pending, err := rs.db.Has([]byte(restorePendingKey))
+	if err != nil {
+		return err
+	}
+	if pending {
+		return fmt.Errorf("incomplete snapshot restore: restart state sync with a fresh application database")
+	}
+	return rs.loadStores(ver, upgrades)
+}
+
+func (rs *Store) loadStores(ver int64, upgrades *types.StoreUpgrades) error {
 	infos := make(map[string]types.StoreInfo)
 
 	rs.logger.Debug("loadVersion", "ver", ver)
@@ -889,6 +901,19 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 	return nil
 }
 
+// BeginRestore records an unfinished import outside the committed stores.
+func (rs *Store) BeginRestore() error {
+	if GetLatestVersion(rs.db) != 0 {
+		return fmt.Errorf("cannot restore over a committed application database")
+	}
+	return rs.db.SetSync([]byte(restorePendingKey), []byte{1})
+}
+
+// FinishRestore makes this database loadable after the extensions succeed.
+func (rs *Store) FinishRestore() error {
+	return rs.db.DeleteSync([]byte(restorePendingKey))
+}
+
 // Restore implements snapshottypes.Snapshotter.
 // returns next snapshot item and error.
 func (rs *Store) Restore(
@@ -972,7 +997,8 @@ loop:
 	}
 
 	rs.flushMetadata(rs.db, int64(height), rs.buildCommitInfo(int64(height)))
-	return snapshotItem, rs.LoadLatestVersion()
+	// The extension readers need access while the restore marker is still set.
+	return snapshotItem, rs.loadStores(int64(height), nil)
 }
 
 func (rs *Store) loadCommitStoreFromParams(key types.StoreKey, id types.CommitID, params storeParams) (types.CommitKVStore, error) {

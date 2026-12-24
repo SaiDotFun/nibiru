@@ -415,6 +415,17 @@ func (m *Manager) doRestoreSnapshot(
 		return payload.Payload, nil
 	}
 
+	// IAVL imports one store at a time and loads it before the extensions.
+	// A restart must not expose that state until every extension succeeds.
+	guard, guarded := m.multistore.(interface {
+		BeginRestore() error
+		FinishRestore() error
+	})
+	if guarded {
+		if err := guard.BeginRestore(); err != nil {
+			return err
+		}
+	}
 	verified, isVerified := m.multistore.(types.VerifiedSnapshotter)
 	if isVerified {
 		staging := filepath.Join(m.store.dir, "restore")
@@ -460,10 +471,13 @@ func (m *Manager) doRestoreSnapshot(
 			return sdkerrors.Wrapf(types.ErrInvalidSnapshot, "no extension %s", name)
 		}
 	}
-	if !isVerified {
-		return nil
+	if isVerified {
+		return verified.FinishRestore()
 	}
-	return verified.FinishRestore()
+	if guarded {
+		return guard.FinishRestore()
+	}
+	return nil
 }
 
 // RestoreChunk adds a chunk to an active snapshot restoration, mirroring ABCI ApplySnapshotChunk.
