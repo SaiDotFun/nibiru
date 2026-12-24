@@ -65,6 +65,7 @@ func NodeCommands(
 		rollbackCmd(opts),
 		dbconvert.Command(),
 		flatStatusCmd(),
+		flatRetirementCmd(),
 	}
 }
 
