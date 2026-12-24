@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strconv"
 
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
@@ -31,7 +32,6 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	nibidcmd "github.com/NibiruChain/nibiru/v2/x/cli/impl"
 	"github.com/NibiruChain/nibiru/v2/x/nutil"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/localnet"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
@@ -45,6 +45,9 @@ var (
 	_ suite.TearDownAllSuite = (*NodeSuite)(nil)
 	_ suite.SetupAllSuite    = (*NodeSuite)(nil)
 )
+
+// nodeSuiteFunds is the unibi balance each NodeSuite account starts with.
+const nodeSuiteFunds = 1_005_000_000
 
 type NodeSuite struct {
 	testutil.LogRoutingSuite
@@ -185,20 +188,9 @@ func (s *NodeSuite) SetupSuite() {
 	s.netAPI = localnetCLI.EvmRpc.Net
 	s.contractData = embeds.SmartContract_TestERC20
 
-	s.transferAccount = evmtest.NewEthPrivAcc()
-	s.contractAccount = evmtest.NewEthPrivAcc()
-	fund := func(acc evmtest.EthPrivKeyAcc, amount int64) []string {
-		return []string{"bank", "send", localnet.KeyName, acc.NibiruAddr.String(), sdk.NewInt64Coin(eth.EthBaseDenom, amount).String()}
-	}
-	results, err := s.cli.ExecTxBatch(nibidcmd.TxCmd,
-		fund(s.transferAccount, 105_000_000),
-		fund(s.contractAccount, 1_005_000_000),
-	)
+	accounts, err := s.cli.NewAccounts(2, sdk.NewCoins(sdk.NewInt64Coin(eth.EthBaseDenom, nodeSuiteFunds)))
 	s.Require().NoError(err)
-	s.Require().Len(results, 2)
-	for _, result := range results {
-		s.Require().NotEmpty(result.TxHash)
-	}
+	s.transferAccount, s.contractAccount = accounts[0].Account, accounts[1].Account
 }
 
 // Test_ChainID EVM method: eth_chainId
@@ -363,7 +355,7 @@ func (s *NodeSuite) Test_SimpleTransferTransaction() {
 			Denom:   eth.EthBaseDenom,
 		})
 		s.Require().NoError(err)
-		s.Equal("105000000", resp.Balance.Amount.String())
+		s.Equal(strconv.Itoa(nodeSuiteFunds), resp.Balance.Amount.String())
 	}
 
 	s.T().Logf("Sending %d wei to %s", weiToSend, recipientAddr.Hex())
@@ -433,7 +425,7 @@ func (s *NodeSuite) Test_SmartContract() {
 		Denom:   eth.EthBaseDenom,
 	})
 	s.Require().NoError(err)
-	s.Require().Equal("1005000000", resp.Balance.Amount.String())
+	s.Require().Equal(strconv.Itoa(nodeSuiteFunds), resp.Balance.Amount.String())
 
 	s.T().Log("Deploy contract")
 	{

@@ -140,6 +140,18 @@ Use a Go version that satisfies the selected release's `go.mod` requirement.
 
 ### Compile the source code
 
+On Linux, a build with glibc may succeed with these warnings from the static
+WasmVM archive.
+
+```text
+warning: Using 'getaddrinfo' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+warning: Using 'getpwuid_r' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+```
+
+The Rust standard library references both functions. The Go binary handles host
+and user lookups without glibc. Linux releases use musl. Please report linker
+warnings for other functions.
+
 Clone the repository, select the release, and install `nibiru` and the `nibid` symlink:
 
 ```bash
@@ -148,19 +160,51 @@ cd nibiru
 just install
 ```
 
-On Linux, the build can print two linker warnings like these and still succeed:
+### Build a Cranelift Node on Linux
 
-```text
-warning: Using 'getaddrinfo' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
-warning: Using 'getpwuid_r' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+On Linux x86_64 or aarch64, run the following commands from the repository root.
+The source build uses Docker Buildx for the Rust library and your host's C
+toolchain for the Go binary.
+
+```bash
+just build-cranelift
+just localnet-cranelift --log-level info
 ```
 
-They are expected when the C compiler uses glibc, as on Ubuntu. Both functions
-come from the Rust standard library inside the WasmVM archive, and `nibiru`
-doesn't call either one. Go code in `nibiru` looks up host names and users
-without the C library. Released Linux binaries are built with musl instead of
-glibc. A linker warning that names another function is not covered here, so
-please report it.
+The build writes `build/cranelift/nibid`. The localnet recipe rebuilds that
+binary and uses `build/cranelift/localnet` as its node home unless you set
+`NIBIRU_LOCALNET_HOME`. Use a fresh localnet home when checking which compiler
+generated the cached Wasm modules. The startup log reports the linked compiler.
+
+On Linux x86_64 and aarch64, `just build` compiles Cranelift from the
+checkout and links it statically. Use `just build-singlepass` for a
+source-built Singlepass binary at `build/singlepass/nibid`. The build
+switch is `NIBIRU_WASMVM_CRANELIFT=false`. To build the Rust archive with
+the host toolchain, set `NIBIRU_WASMVM_NATIVE=true` and install Rust 1.95.0
+with the corresponding `*-unknown-linux-musl` target. A musl C toolchain
+supports `NIBID_STATIC_PIE=true`.
+
+macOS builds use the pinned universal Singlepass archive for development.
+Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` to compile Singlepass locally
+on macOS.
+
+### How Releases Link libwasmvm
+
+The Linux release build compiles the vendored libwasmvm crate with Cargo
+feature `cranelift` and the checked-in lockfile. Docker uses the pinned Rust
+and Go images and builds a static PIE on each Linux architecture. The
+build exports the archive checksum and provenance under `wasmvm/` beside
+`nibid`. The release workflow packages `nibid` in a platform-specific
+tarball.
+
+Push the node version tag from the approved main commit to run the Release
+workflow. The Linux binary build gets libwasmvm from that commit. The
+independent `lib/wasmvm/vX.Y.Z` tag publishes reusable libraries.
+Singlepass assets have digests in `checksums.txt`. The Cranelift libraries
+and `checksums-cranelift.txt` are added after the Cranelift checks pass.
+
+See the [v2.26.0 validator procedure](../../run-nodes/validators/cranelift-upgrade.md)
+for the release order, supported hosts, and automatic mainnet observer mode.
 
 ## Post-installation
 
