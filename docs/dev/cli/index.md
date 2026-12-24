@@ -73,7 +73,9 @@ with every reading, computed offline, in a fixed key order:
 
 - A 32-byte value has `contract_addr` (Wasm contract address), `ed25519_pubkey`
   (the key and its derived addresses, including the consensus form), and
-  `tx_hash` (uppercase hash and the `nibiru query tx` command to look it up).
+  `tx_hash` (the hash and a `nibiru query tx` command). Hex input prefixed
+  with `0x` or `0X` produces a lowercase `0x`-prefixed EVM hash. Bare hex and
+  base64 produce an uppercase CometBFT hash without a prefix.
 - A string that is valid as both hex and base64 has one reading per encoding,
   named `hex` and `base64`. Each holds the result of decoding those bytes, or
   an `error` field when they do not decode.
@@ -85,6 +87,8 @@ Pass `--as <kind>` to get a single answer. For a string that is valid as both
 hex and base64, `--as` tries both encodings and uses the one that decodes as
 that kind. If both decode, the output is `ambiguous` with one reading per
 encoding. If neither does, the command fails with an error that names the kind.
+`--as tx-hash` requires exactly 32 decoded bytes and uses the same hash format
+as the `tx_hash` reading.
 The kind for addresses is `addr`. In address output, the EVM form is field
 `eth_addr`, and a public key lists its derived addresses under `addr`.
 

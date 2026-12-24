@@ -117,6 +117,9 @@ patches from `release/v2.23`, independently of coordinated chain releases.
   the binary runs as `nibiru`.
 - Match both `nibid` and `nibiru` in process checks (`pgrep -x`) in the
   `justfile`, `x/nutil/local_blockchain.go`, and the core test workflow.
+- Preserve the `0x` prefix in `nibiru debug` transaction hashes and suggested
+  `nibiru query tx` commands so EVM hashes use the EVM lookup. `--as tx-hash`
+  uses the same format and rejects inputs that do not decode to 32 bytes.
 - Make `nibiru debug` show every reading of an ambiguous input. It prints
   `"detected": "ambiguous"` with a `readings` object: `contract_addr`,
   `ed25519_pubkey`, and `tx_hash` for 32 bytes, and one `hex` and `base64`

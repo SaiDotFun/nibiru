@@ -130,7 +130,7 @@ func decodeKind(
 				"%d bytes fit several kinds; pass --as <kind> to choose",
 				len(c.Payload)),
 			Data:     map[string]any{"hex": hex.EncodeToString(c.Payload)},
-			Readings: readings32(c.Payload),
+			Readings: readings32(c.Payload, txHashText(in, c)),
 		}, nil
 	case KindABCIQuery:
 		if c.Encoding == "json" {
@@ -148,9 +148,13 @@ func decodeKind(
 		out, err := DecodeTx(env, c.Payload)
 		return Result{Detected: KindTx, Data: out}, err
 	case KindTxHash:
+		if !kindFits(kind, c.Payload) {
+			return Result{Detected: KindTxHash}, fmt.Errorf(
+				"tx-hash requires 32 bytes, got %d", len(c.Payload))
+		}
 		return Result{
 			Detected: KindTxHash,
-			Data:     map[string]any{"hash": strings.ToUpper(hex.EncodeToString(c.Payload))},
+			Data:     map[string]any{"hash": txHashText(in, c)},
 			Hint:     "query it with: nibid query tx <hash>",
 		}, nil
 	case KindAddr:
@@ -521,13 +525,21 @@ func DescribePubkey(env Env, in []byte, c Classification) (PubkeyInfo, error) {
 		"expected a 32 or 33 byte key, got %d bytes", len(c.Payload))
 }
 
+// query tx uses the prefix to distinguish EVM hashes from CometBFT hashes.
+func txHashText(in []byte, c Classification) string {
+	hash := hex.EncodeToString(c.Payload)
+	if c.Encoding == "hex" && hasHexPrefix(string(in)) {
+		return "0x" + hash
+	}
+	return strings.ToUpper(hash)
+}
+
 // readings32 lists every reading of 32 bytes: a Wasm contract address, an
 // ed25519 public key, and a transaction hash. All are computed offline.
-func readings32(bz []byte) Readings {
+func readings32(bz []byte, hash string) Readings {
 	contract, _ := DescribeAddr(Classification{Payload: bz})
 	key := describeKey(&ed25519.PubKey{Key: bz})
 	key.Addr["cons"] = sdk.ConsAddress(consBytes(bz)).String()
-	hash := strings.ToUpper(hex.EncodeToString(bz))
 	return Readings{
 		{Name: "contract_addr", Value: contract},
 		{Name: "ed25519_pubkey", Value: key},
@@ -545,7 +557,7 @@ func bothEncodings(
 	env Env, in []byte,
 ) (hexC, b64C Classification, ok bool) {
 	s := string(in)
-	if !hexRe.MatchString(s) || strings.HasPrefix(s, "0x") {
+	if !bareHexRe.MatchString(s) {
 		return hexC, b64C, false
 	}
 	hb, err := hex.DecodeString(s)
@@ -602,7 +614,7 @@ func consBytes(pub []byte) []byte {
 // both. A 0x prefix means hex only.
 func dualBytes(in []byte) (hb, bb []byte, ok bool) {
 	s := string(in)
-	if !hexRe.MatchString(s) || strings.HasPrefix(s, "0x") {
+	if !bareHexRe.MatchString(s) {
 		return nil, nil, false
 	}
 	hb, err := hex.DecodeString(s)
