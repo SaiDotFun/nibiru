@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -37,8 +38,9 @@ var (
 
 // Store Implements types.KVStore and CommitKVStore.
 type Store struct {
-	tree   Tree
-	logger log.Logger
+	versionMu sync.RWMutex
+	tree      Tree
+	logger    log.Logger
 }
 
 // LoadStore returns an IAVL Store as a CommitKVStore. Internally, it will load the
@@ -115,13 +117,16 @@ func (st *Store) GetImmutable(version int64) (*Store, error) {
 		return nil, fmt.Errorf("version mismatch on immutable IAVL tree; version does not exist. Version has either been pruned, or is for a future block height")
 	}
 
+	if view, ok := st.tree.(*immutableTree); ok {
+		return &Store{tree: view}, nil
+	}
 	iTree, err := st.tree.GetImmutable(version)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Store{
-		tree: &immutableTree{iTree},
+		tree: &immutableTree{iTree, &st.versionMu},
 	}, nil
 }
 
@@ -130,6 +135,8 @@ func (st *Store) GetImmutable(version int64) (*Store, error) {
 func (st *Store) Commit() types.CommitID {
 	defer telemetry.MeasureSince(time.Now(), "store", "iavl", "commit")
 
+	st.versionMu.Lock()
+	defer st.versionMu.Unlock()
 	hash, version, err := st.tree.SaveVersion()
 	if err != nil {
 		panic(err)

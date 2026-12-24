@@ -2,6 +2,7 @@ package iavl
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/cosmos/iavl"
 
@@ -44,6 +45,7 @@ type (
 	// and iteration, specifically at previous heights.
 	immutableTree struct {
 		*iavl.ImmutableTree
+		versionMu *sync.RWMutex
 	}
 )
 
@@ -105,4 +107,19 @@ func (it *immutableTree) LoadVersionForOverwriting(targetVersion int64) (int64, 
 
 func (it *immutableTree) LazyLoadVersionForOverwriting(targetVersion int64) (int64, error) {
 	panic("cannot call 'LazyLoadVersionForOverwriting' on an immutable IAVL tree")
+}
+
+// IAVL v0.20.0 uses the mutable node database's fast index even for immutable
+// reads. SaveVersion changes its storageVersion and latestVersion. Protect
+// fast lookups and the choice of iterator, without locking a whole query.
+func (it *immutableTree) Get(key []byte) ([]byte, error) {
+	it.versionMu.RLock()
+	defer it.versionMu.RUnlock()
+	return it.ImmutableTree.Get(key)
+}
+
+func (it *immutableTree) Iterator(start, end []byte, ascending bool) (types.Iterator, error) {
+	it.versionMu.RLock()
+	defer it.versionMu.RUnlock()
+	return it.ImmutableTree.Iterator(start, end, ascending)
 }
