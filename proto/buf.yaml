@@ -21,6 +21,13 @@ breaking:
     - nibiru/sudo/module/module.proto
     - nibiru/tokenfactory/module/module.proto
     - eth/evm/module/module.proto
+  # The retirement removes only the devgas query file and Msg service.
+  # Keep wire checks on the historical request and response messages.
+  ignore_only:
+    FILE_NO_DELETE:
+      - nibiru/devgas/v1/query.proto
+    SERVICE_NO_DELETE:
+      - nibiru/devgas/v1/tx.proto
   # Allow Go generated-code package moves without treating them as proto API breaks.
   # Rule docs: https://buf.build/docs/breaking/rules/#file_same_go_package
   except:
