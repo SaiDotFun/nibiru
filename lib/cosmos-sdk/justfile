@@ -14,9 +14,7 @@ gen-proto-go:
   fi
   echo "✅ SUCCESS: just gen-proto-go"
 
-# Regenerate committed MockGen files. Run after interface changes in
-# cometbft-db or expected_keepers. After regen, testutil/mock/types_handler.go
-# may need manual re-edits so mock ante/post handlers call next() (Sei pattern).
+# Regenerate committed mocks after cometbft-db or expected keeper interface changes
 gen-mocks:
   #!/usr/bin/env bash
   set -euo pipefail
@@ -45,7 +43,6 @@ gen-mocks:
   $mockgen -source=x/auth/types/expected_keepers.go -package testutil -destination x/auth/testutil/expected_keepers_mocks.go
   $mockgen -source=x/auth/ante/expected_keepers.go -package testutil -destination x/auth/ante/testutil/expected_keepers_mocks.go
   $mockgen -source=x/auth/vesting/types/expected_keepers.go -package testutil -destination x/auth/vesting/testutil/expected_keepers_mocks.go
-  $mockgen -source=x/authz/expected_keepers.go -package testutil -destination x/authz/testutil/expected_keepers_mocks.go
   $mockgen -source=x/bank/types/expected_keepers.go -package testutil -destination x/bank/testutil/expected_keepers_mocks.go
   $mockgen -source=x/crisis/types/expected_keepers.go -package testutil -destination x/crisis/testutil/expected_keepers_mocks.go
   $mockgen -source=x/distribution/types/expected_keepers.go -package testutil -destination x/distribution/testutil/expected_keepers_mocks.go
