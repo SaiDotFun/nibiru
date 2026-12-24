@@ -502,6 +502,7 @@ func startStateSync(
 	stateStore sm.Store,
 	blockStore *store.BlockStore,
 	state sm.State,
+	afterSync func(sm.State) error,
 ) error {
 	ssR.Logger.Info("Starting state sync")
 
@@ -527,6 +528,12 @@ func startStateSync(
 		if err != nil {
 			ssR.Logger.Error("State sync failed", "err", err)
 			return
+		}
+		if afterSync != nil {
+			if err := afterSync(state); err != nil {
+				ssR.Logger.Error("Failed to persist verified snapshot metadata", "err", err)
+				return
+			}
 		}
 		err = stateStore.Bootstrap(state)
 		if err != nil {

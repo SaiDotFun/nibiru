@@ -71,6 +71,7 @@ type Node struct {
 	bcReactor             p2p.Reactor       // for block-syncing
 	mempoolReactor        p2p.Reactor       // for gossipping transactions
 	mempool               mempl.Mempool
+	afterStateSync        func(sm.State) error
 	stateSync             bool                    // whether the node should state sync on startup
 	stateSyncReactor      *statesync.Reactor      // for hosting and restoring state sync snapshots
 	stateSyncProvider     statesync.StateProvider // provides state data for bootstrapping a node
@@ -94,6 +95,12 @@ type Node struct {
 
 // Option sets a parameter for the node.
 type Option func(*Node)
+
+// WithStateSyncObserver lets an embedded application persist trusted header
+// metadata after snapshot verification and before block sync starts.
+func WithStateSyncObserver(observe func(sm.State) error) Option {
+	return func(n *Node) { n.afterStateSync = observe }
+}
 
 // WithCommitObserver reports blocks applied by live consensus.
 func WithCommitObserver(observe func(sm.CommittedBlock)) Option {
@@ -694,7 +701,7 @@ func (n *Node) OnStart() (startErr error) {
 			return fmt.Errorf("this blocksync reactor does not support switching from state sync")
 		}
 		err := startStateSync(n.stateSyncReactor, bcR, n.stateSyncProvider,
-			n.config.StateSync, n.stateStore, n.blockStore, n.stateSyncGenesis)
+			n.config.StateSync, n.stateStore, n.blockStore, n.stateSyncGenesis, n.afterStateSync)
 		if err != nil {
 			return fmt.Errorf("failed to start state sync: %w", err)
 		}

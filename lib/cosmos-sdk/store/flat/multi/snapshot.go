@@ -1,13 +1,18 @@
 package multi
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/cockroachdb/pebble"
 
 	protoio "github.com/cosmos/gogoproto/io"
 	"github.com/cosmos/gogoproto/proto"
 
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 )
 
@@ -86,3 +91,35 @@ func (s *Store) RestoreVerified(
 
 // FinishRestore implements snapshottypes.VerifiedSnapshotter.
 func (s *Store) FinishRestore() error { return snapshot.Finish(s.db) }
+
+// RestoreBlockTime fills in the timestamp that cannot be derived from the
+// restored records. Only the verified light client header can supply it.
+func (s *Store) RestoreBlockTime(height int64, hash []byte, timestamp time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info := s.lastCommitInfo
+	if info == nil || height <= 0 || height != s.tip || info.Version != height ||
+		len(hash) == 0 || !bytes.Equal(info.Hash(), hash) {
+		return fmt.Errorf("snapshot at height %d does not match the restored state", height)
+	}
+	if timestamp.UnixNano() <= 0 {
+		return fmt.Errorf("invalid block time at snapshot height %d", height)
+	}
+	if !info.Timestamp.IsZero() {
+		if !info.Timestamp.Equal(timestamp) {
+			return fmt.Errorf("conflicting block time at snapshot height %d", height)
+		}
+		return nil
+	}
+	next := *info
+	next.Timestamp = timestamp.UTC()
+	raw, err := next.Marshal()
+	if err != nil {
+		return err
+	}
+	if err := s.db.Set(history.CommitInfoKey(height), raw, pebble.Sync); err != nil {
+		return err
+	}
+	s.lastCommitInfo = &next
+	return nil
+}

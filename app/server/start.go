@@ -556,6 +556,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			ctx.Logger.With("server", "node"),
 			node.WithRPCMetrics(recorder),
 			node.WithCommitObserver(blocks.observe),
+			node.WithStateSyncObserver(flatshadow.RestoreTime(app)),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())

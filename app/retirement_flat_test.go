@@ -17,6 +17,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
@@ -136,6 +137,10 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 		require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, applied.Result)
 	}
 	require.Equal(t, trusted, join.LastCommitID())
+	restoreTime := flatshadow.RestoreTime(join)
+	require.NotNil(t, restoreTime)
+	require.Nil(t, flatshadow.RestoreTime(control))
+	require.NoError(t, restoreTime(sm.State{LastBlockHeight: h.Height, LastBlockTime: h.Time, AppHash: trusted.Hash}))
 	closeJoin()
 	closeFlat()
 	flat, closeFlat = openRetiredFlat(t, home, false, false)
@@ -145,6 +150,17 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(joinHome, "data", "application.db"))
 	require.Equal(t, trusted, flat.LastCommitID())
 	require.Equal(t, trusted, join.LastCommitID())
+	queryAtSnapshot := func(height int64) {
+		t.Helper()
+		from, err := flat.CreateQueryContext(height, false)
+		require.NoError(t, err)
+		to, err := join.CreateQueryContext(height, false)
+		require.NoError(t, err)
+		t.Logf("query at %d: served=%v restored=%v", height, from.BlockTime(), to.BlockTime())
+		require.Equal(t, queryUpgradeSnapshot(t, flat, from), queryUpgradeSnapshot(t, join, to))
+		require.Equal(t, from.BlockTime(), to.BlockTime())
+	}
+	queryAtSnapshot(0)
 	advance(flat)
 	expected := step(control)
 	require.Equal(t, expected, step(flat))
@@ -152,6 +168,7 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	require.Equal(t, flat.LastCommitID(), join.LastCommitID())
 	compareRetiredState(t, control, flat, h)
 	compareRetiredState(t, control, join, h)
+	queryAtSnapshot(trusted.Version)
 	t.Logf("retired at 2, last IAVL=%d, snapshot=%d format=%d chunks=%d, both flat nodes at %d hash %x", last.Version, snap.Height, snap.Format, snap.Chunks, h.Height, flat.LastCommitID().Hash)
 }
 
