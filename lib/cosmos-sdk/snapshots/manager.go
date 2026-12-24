@@ -306,9 +306,14 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 		return err
 	}
 
+	m.abandonRestoreLocked()
 	err := m.beginLocked(opRestore)
 	if err != nil {
 		return err
+	}
+
+	if err := m.store.deleteUnlisted(); err != nil {
+		m.logger.Error("failed to delete the chunks of an earlier restore", "err", err)
 	}
 
 	// Start an asynchronous snapshot restoration, passing chunks and completion status via channels.
@@ -336,6 +341,20 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 	m.restoreSnapshot = &snapshot
 	m.restoreChunkIndex = 0
 	return nil
+}
+
+// abandonRestoreLocked ends a restore that still waits for chunks. State sync offers another
+// snapshot without notice when it gives up on one, for example after a chunk timeout. Only a
+// VerifiedSnapshotter can start over, because it installs nothing before the last chunk.
+func (m *Manager) abandonRestoreLocked() {
+	if _, ok := m.multistore.(types.VerifiedSnapshotter); !ok || m.operation != opRestore {
+		return
+	}
+	close(m.chRestore)
+	m.chRestore = nil
+	done := <-m.chRestoreDone
+	m.logger.Info("abandoned snapshot restore", "height", m.restoreSnapshot.Height, "err", done.err)
+	m.endLocked()
 }
 
 // checkAppHash rejects a restore that a VerifiedSnapshotter could not verify.
@@ -506,18 +525,9 @@ func (m *Manager) RestoreChunk(chunk []byte) (bool, error) {
 }
 
 // RestoreLocalSnapshot restores app state from a local snapshot. It fails for a
-// VerifiedSnapshotter, which needs RestoreLocalSnapshotWithAppHash.
+// VerifiedSnapshotter, because a local snapshot comes without a trusted app hash.
 func (m *Manager) RestoreLocalSnapshot(height uint64, format uint32) error {
-	return m.RestoreLocalSnapshotWithAppHash(height, format, nil)
-}
-
-// RestoreLocalSnapshotWithAppHash is RestoreLocalSnapshot with the trusted app hash for the
-// height, which is the app hash in the header of the next block.
-func (m *Manager) RestoreLocalSnapshotWithAppHash(height uint64, format uint32, appHash []byte) error {
-	if format != m.format() {
-		return sdkerrors.Wrapf(types.ErrUnknownFormat, "snapshot format %v", format)
-	}
-	if err := m.checkAppHash(appHash); err != nil {
+	if err := m.checkAppHash(nil); err != nil {
 		return err
 	}
 	snapshot, ch, err := m.store.Load(height, format)
@@ -538,7 +548,7 @@ func (m *Manager) RestoreLocalSnapshotWithAppHash(height uint64, format uint32, 
 	}
 	defer m.endLocked()
 
-	return m.doRestoreSnapshot(*snapshot, appHash, ch)
+	return m.doRestoreSnapshot(*snapshot, nil, ch)
 }
 
 // sortedExtensionNames sort extension names for deterministic iteration.

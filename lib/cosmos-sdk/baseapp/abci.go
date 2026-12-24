@@ -705,7 +705,7 @@ func (app *BaseApp) OfferSnapshot(req abci.RequestOfferSnapshot) abci.ResponseOf
 		return abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_REJECT}
 	}
 
-	err = app.snapshotManager.Restore(snapshot)
+	err = app.snapshotManager.RestoreWithAppHash(snapshot, req.AppHash)
 	switch {
 	case err == nil:
 		return abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_ACCEPT}
@@ -766,6 +766,10 @@ func (app *BaseApp) ApplySnapshotChunk(req abci.RequestApplySnapshotChunk) abci.
 			RefetchChunks: []uint32{req.Index},
 			RejectSenders: []string{req.Sender},
 		}
+
+	case errors.Is(err, snapshottypes.ErrInvalidSnapshot):
+		app.logger.Error("invalid snapshot; rejecting it to try another", "err", err)
+		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_REJECT_SNAPSHOT}
 
 	default:
 		app.logger.Error("failed to restore snapshot", "err", err)

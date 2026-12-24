@@ -12,6 +12,7 @@ import (
 
 	db "github.com/cometbft/cometbft-db"
 	protoio "github.com/cosmos/gogoproto/io"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -214,14 +215,20 @@ func setupBusyManager(t *testing.T) *snapshots.Manager {
 	mgr := snapshots.NewManager(store, opts, hung, nil, log.NewNopLogger())
 	require.Equal(t, opts.Interval, hung.snapshotInterval)
 
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		_, err := mgr.Create(1)
-		require.NoError(t, err)
+		assert.NoError(t, err)
 		_, didPruneHeight := hung.prunedHeights[1]
-		require.True(t, didPruneHeight)
+		assert.True(t, didPruneHeight)
 	}()
 	time.Sleep(10 * time.Millisecond)
-	t.Cleanup(hung.Close)
+	t.Cleanup(func() {
+		// Create writes to the temporary directory, which is removed next.
+		hung.Close()
+		<-done
+	})
 
 	return mgr
 }
