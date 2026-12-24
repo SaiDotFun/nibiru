@@ -2236,23 +2236,30 @@ impl Machine for MachineARM64 {
     ) -> Result<(), CompileError> {
         let mut tempn = vec![];
         let old_fpcr = self.set_default_nan()?;
-        // use FMAX (input, input) => output to automatically normalize the NaN
+        // use FMAX (input, input) => output to automatically normalize the NaN.
+        // FPCR is restored before the result moves to `output`: that move can
+        // be a store to linear memory, and a trap there would skip a later
+        // restore.
         match (sz, input, output) {
             (Size::S32, Location::SIMD(_), Location::SIMD(_)) => {
                 self.assembler.emit_fmax(sz, input, input, output)?;
+                self.restore_fpcr(old_fpcr)?;
             }
             (Size::S64, Location::SIMD(_), Location::SIMD(_)) => {
                 self.assembler.emit_fmax(sz, input, input, output)?;
+                self.restore_fpcr(old_fpcr)?;
             }
             (Size::S32, Location::SIMD(_), _) | (Size::S64, Location::SIMD(_), _) => {
                 let tmp = self.location_to_neon(sz, output, &mut tempn, ImmType::None, false)?;
                 self.assembler.emit_fmax(sz, input, input, tmp)?;
+                self.restore_fpcr(old_fpcr)?;
                 self.move_location(sz, tmp, output)?;
             }
             (Size::S32, Location::Memory(_, _), _) | (Size::S64, Location::Memory(_, _), _) => {
                 let src = self.location_to_neon(sz, input, &mut tempn, ImmType::None, true)?;
                 let tmp = self.location_to_neon(sz, output, &mut tempn, ImmType::None, false)?;
                 self.assembler.emit_fmax(sz, src, src, tmp)?;
+                self.restore_fpcr(old_fpcr)?;
                 if tmp != output {
                     self.move_location(sz, tmp, output)?;
                 }
@@ -2265,7 +2272,6 @@ impl Machine for MachineARM64 {
             ),
         }
 
-        self.restore_fpcr(old_fpcr)?;
         for r in tempn {
             self.release_simd(r);
         }

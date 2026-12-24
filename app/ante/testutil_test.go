@@ -2,6 +2,7 @@ package ante_test
 
 import (
 	"log"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,16 +44,24 @@ type Suite struct {
 	txBuilder   client.TxBuilder
 }
 
-// SetupTest setups a new test, with new app, context, and anteHandler.
+const chainId = "test-chain-id"
+
+// anteApp is one app at genesis for the package. Tests write only to branches
+// of its state.
+var anteApp = sync.OnceValue(func() *app.NibiruApp {
+	nibiru, _ := testapp.NewNibiruTestApp(app.GenesisState{})
+	baseapp.SetChainID(chainId)(nibiru.BaseApp)
+	return nibiru
+})
+
+// SetupTest setups a new test, with its own state, context, and anteHandler.
 func (s *Suite) SetupTest() {
-	s.app, _ = testapp.NewNibiruTestApp(app.GenesisState{})
-	chainId := "test-chain-id"
-	baseapp.SetChainID(chainId)(s.app.BaseApp)
-	ctx := s.app.NewContext(true, tmproto.Header{
+	s.app = anteApp()
+	ctx := testapp.BranchState(s.app.NewContext(true, tmproto.Header{
 		Height:  1,
 		ChainID: chainId,
 		Time:    time.Now().UTC(),
-	})
+	}))
 	s.ctx = ctx
 
 	// Set up TxConfig
