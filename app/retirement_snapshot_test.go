@@ -3,6 +3,7 @@ package app_test
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -22,12 +23,30 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
 // Start with synthetic legacy trees and a real upgrade X contract. A joining node receives
 // only snapshot chunks, with no genesis initialization or shared Wasm files.
 func TestRetirementSnapshot(t *testing.T) {
+	rehearseRetirement(t, nil)
+}
+
+// The bootstrap artifact is pinned for replay. Supply the proposed successor
+// to exercise the migration with populated historical version records.
+func TestRetirementSnapshotWithUpgradeMigration(t *testing.T) {
+	path := os.Getenv("NIBIRU_RETIREMENT_UPGRADE_WASM")
+	if path == "" {
+		t.Skip("set NIBIRU_RETIREMENT_UPGRADE_WASM to a compatible x-upgrade build")
+	}
+	code, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, code)
+	rehearseRetirement(t, code)
+}
+
+func rehearseRetirement(t *testing.T, successor []byte) {
 	open := func(db tmdb.DB, home string) *app.NibiruApp {
 		t.Helper()
 		store, err := snapshots.NewStore(tmdb.NewMemDB(), t.TempDir())
@@ -54,6 +73,24 @@ func TestRetirementSnapshot(t *testing.T) {
 	src.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	plan := upgradetypes.Plan{Name: retire.UpgradeName, Height: 2}
 	ctx := src.NewContext(false, header)
+	if successor != nil {
+		k := src.UpgradeKeeper
+		versions := k.GetModuleVersionMap(ctx)
+		versions["authz"], versions["devgas"], versions["feeibc"] = 2, 1, 1
+		versions["unrelated-history"] = 17
+		k.SetModuleVersionMap(ctx, versions)
+		require.Error(t, k.DeleteModuleVersions(ctx, retire.StoreUpgrades.Deleted))
+		require.Equal(t, versions, k.GetModuleVersionMap(ctx))
+
+		address, ok := k.ContractAddr(ctx)
+		require.True(t, ok)
+		access := wasmkeeper.NewGovPermissionKeeper(src.WasmKeeper)
+		id, _, err := access.Create(ctx, address, successor, nil)
+		require.NoError(t, err)
+		_, err = access.Migrate(ctx, address, address, id, []byte("{}"))
+		require.NoError(t, err)
+		require.Equal(t, versions, k.GetModuleVersionMap(ctx))
+	}
 	require.NoError(t, src.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
 	src.EndBlock(sdk.RequestEndBlock{Height: header.Height})
 	src.Commit()
@@ -92,9 +129,16 @@ func TestRetirementSnapshot(t *testing.T) {
 		t.Helper()
 		require.Equal(t, commit, a.LastCommitID())
 		for _, key := range a.GetStoreKeys() {
-			require.NotContains(t, []string{"feeibc", "devgas", "authz"}, key.Name())
+			require.NotContains(t, retire.StoreUpgrades.Deleted, key.Name())
 		}
 		ctx := a.NewUncachedContext(true, header)
+		versions := a.UpgradeKeeper.GetModuleVersionMap(ctx)
+		for _, name := range retire.StoreUpgrades.Deleted {
+			require.NotContains(t, versions, name)
+		}
+		if successor != nil {
+			require.Equal(t, uint64(17), versions["unrelated-history"])
+		}
 		count := 0
 		a.WasmKeeper.IterateCodeInfos(ctx, func(id uint64, info wasmtypes.CodeInfo) bool {
 			code, err := a.WasmKeeper.GetByteCode(ctx, id)
@@ -108,6 +152,7 @@ func TestRetirementSnapshot(t *testing.T) {
 		t.Logf("verified %d restored Wasm code checksums", count)
 		require.Equal(t, expected, queryUpgradeSnapshot(t, a, ctx))
 	}
+	check(src)
 	check(dst)
 	restarted := open(db, home)
 	check(restarted)
