@@ -107,6 +107,7 @@ func TestRestoreReadiness(t *testing.T) {
 			unavailable()
 			if test.fail {
 				require.Equal(t, abci.ResponseApplySnapshotChunk_ABORT, apply(1))
+				require.Empty(t, dst.ListSnapshots(abci.RequestListSnapshots{}).Snapshots)
 				unavailable()
 				return
 			}
@@ -121,4 +122,28 @@ func TestRestoreReadiness(t *testing.T) {
 			require.NotEqual(t, sdkerrors.ErrBlockCommitPending.ABCICode(), dst.CheckTx(abci.RequestCheckTx{}).Code)
 		})
 	}
+}
+
+// An omitted extension never invokes RestoreExtension. Checks inside the
+// extension alone cannot detect a missing section of a snapshot.
+func TestRestoreMissingExtension(t *testing.T) {
+	cfg := SnapshotsConfig{blocks: 2, pruningOpts: pruningtypes.NewPruningOptions(pruningtypes.PruningNothing)}
+	src := NewBaseAppSuiteWithSnapshots(t, cfg).baseApp.SnapshotManager()
+	snap, err := src.Create(2)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, snap.Chunks)
+	wire, err := snap.ToABCI()
+	require.NoError(t, err)
+	chunk, err := src.LoadChunk(snap.Height, snap.Format, 0)
+	require.NoError(t, err)
+
+	cfg.blocks = 0
+	dst := NewBaseAppSuiteWithSnapshots(t, cfg).baseApp
+	require.NoError(t, dst.SnapshotManager().RegisterExtensions(splitExtension{loaded: make(chan struct{})}))
+	offer := dst.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: &wire})
+	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
+	response := dst.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{Chunk: chunk})
+	require.Equal(t, abci.ResponseApplySnapshotChunk_ABORT, response.Result)
+	require.Empty(t, dst.ListSnapshots(abci.RequestListSnapshots{}).Snapshots)
+	require.Zero(t, dst.Info(abci.RequestInfo{}).LastBlockHeight)
 }

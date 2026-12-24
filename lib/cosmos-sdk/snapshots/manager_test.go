@@ -294,3 +294,21 @@ func TestManager_TakeError(t *testing.T) {
 	_, err = manager.Create(1)
 	require.Error(t, err)
 }
+
+func TestManager_DuplicateExtension(t *testing.T) {
+	store, err := snapshots.NewStore(db.NewMemDB(), t.TempDir())
+	require.NoError(t, err)
+	manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	ext := newExtSnapshotter(0)
+	require.NoError(t, manager.RegisterExtensions(ext))
+	chunks := snapshotItems(nil, newExtSnapshotter(1), newExtSnapshotter(1))
+	require.Len(t, chunks, 1)
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 1, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	complete, err := manager.RestoreChunk(chunks[0])
+	require.ErrorContains(t, err, "duplicate extension")
+	require.False(t, complete)
+	require.Len(t, ext.state, 1)
+}
