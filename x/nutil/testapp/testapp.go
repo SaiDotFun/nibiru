@@ -22,9 +22,9 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	auth "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
-	govtypesv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
+	govtypesv1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1"
 
 	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 

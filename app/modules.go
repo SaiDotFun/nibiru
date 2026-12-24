@@ -16,11 +16,11 @@ import (
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
-	govclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/client"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
+	"github.com/NibiruChain/nibiru/v2/x/gov"
+	govclient "github.com/NibiruChain/nibiru/v2/x/gov/client"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types/v1"
 
 	"github.com/NibiruChain/nibiru/v2/x/bank"
 

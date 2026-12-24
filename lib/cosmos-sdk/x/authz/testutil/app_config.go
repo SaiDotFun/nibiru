@@ -7,9 +7,9 @@ import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
+	_ "github.com/NibiruChain/nibiru/v2/x/gov"
 
 	txconfigv1 "cosmossdk.io/api/cosmos/tx/config/v1"
 	"cosmossdk.io/core/appconfig"
@@ -18,10 +18,10 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 
 	runtimev1alpha1 "cosmossdk.io/api/cosmos/app/runtime/v1alpha1"

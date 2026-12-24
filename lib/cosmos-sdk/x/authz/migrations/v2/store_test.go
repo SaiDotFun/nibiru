@@ -16,7 +16,7 @@ import (
 	v2 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/migrations/v2"
 	authztestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/testutil"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 func TestMigration(t *testing.T) {

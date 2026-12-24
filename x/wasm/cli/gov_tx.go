@@ -21,8 +21,8 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/address"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/client/cli"
-	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
+	"github.com/NibiruChain/nibiru/v2/x/gov/client/cli"
+	v1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm/ioutils"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"

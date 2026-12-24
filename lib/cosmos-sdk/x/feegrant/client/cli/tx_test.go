@@ -25,9 +25,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/client/cli"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/module"
-	govcli "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/client/cli"
-	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
-	govv1beta1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
+	govcli "github.com/NibiruChain/nibiru/v2/x/gov/client/cli"
+	govv1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1"
+	govv1beta1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 const (

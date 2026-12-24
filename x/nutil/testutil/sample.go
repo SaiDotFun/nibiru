@@ -17,7 +17,7 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
 )
 
 // NewAccAddress returns a sample address (sdk.NewAccAddress) created using secp256k1.

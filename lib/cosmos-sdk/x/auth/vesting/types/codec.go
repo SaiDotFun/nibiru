@@ -10,7 +10,7 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/exported"
 	authzcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/codec"
-	govcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/codec"
+	govcodec "github.com/NibiruChain/nibiru/v2/x/gov/codec"
 )
 
 // RegisterLegacyAminoCodec registers the vesting interfaces and concrete types on the

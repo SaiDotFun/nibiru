@@ -5,10 +5,10 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/keeper"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
+	"github.com/NibiruChain/nibiru/v2/x/gov"
+	"github.com/NibiruChain/nibiru/v2/x/gov/keeper"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
+	"github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 // RegisterGovModule gives SDK module tests explicit governance wiring without

@@ -5,9 +5,9 @@ import (
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types/proposal"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 // NewParamChangeProposalHandler creates a new governance Handler for a ParamChangeProposal

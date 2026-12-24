@@ -23,7 +23,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/client/cli"
 	distrclitestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/client/testutil"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
+	"github.com/NibiruChain/nibiru/v2/x/gov"
 )
 
 type CLITestSuite struct {

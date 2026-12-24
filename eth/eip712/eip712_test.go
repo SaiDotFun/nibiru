@@ -42,9 +42,9 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	distributiontypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
-	govtypesv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
+	govtypesv1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 // Unit tests for single-signer EIP-712 signature verification. Multi-signature key verification tests are out-of-scope

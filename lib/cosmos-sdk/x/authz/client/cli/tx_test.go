@@ -25,11 +25,11 @@ import (
 	authzclitestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/client/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
-	govcli "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/client/cli"
-	govclitestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/client/testutil"
-	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
-	govv1beta1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
+	"github.com/NibiruChain/nibiru/v2/x/gov"
+	govcli "github.com/NibiruChain/nibiru/v2/x/gov/client/cli"
+	govclitestutil "github.com/NibiruChain/nibiru/v2/x/gov/client/testutil"
+	govv1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1"
+	govv1beta1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 var (

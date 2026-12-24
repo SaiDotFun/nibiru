@@ -27,8 +27,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/simulation"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	staking "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
 )
 
 // ConsensusVersion defines the current x/distribution module consensus version.
