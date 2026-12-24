@@ -71,5 +71,10 @@ func (s *SuiteRPC) TestEthHeaderFromTendermint() {
 			block.Header, gethcore.Bloom{}, sdkmath.NewInt(1).BigInt())
 		s.NotNil(ethHeader)
 		s.Equal(block.Height, ethHeader.Number.Int64())
+		s.Equal(gethcore.EmptyRootHash, ethHeader.TxHash)
 	}
+
+	block := cmttypes.MakeBlock(1, []cmttypes.Tx{[]byte("tx")}, nil, nil)
+	ethHeader := rpc.EthHeaderFromTendermint(block.Header, gethcore.Bloom{}, sdkmath.NewInt(1).BigInt())
+	s.Equal([]byte(block.DataHash), ethHeader.TxHash.Bytes())
 }
