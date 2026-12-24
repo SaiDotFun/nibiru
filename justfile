@@ -24,6 +24,14 @@ build:
 
 alias b := build
 
+# Build Singlepass for development and compiler comparison tests.
+build-singlepass:
+    NIBIRU_WASMVM_CRANELIFT=false BUILDDIR="$PWD/build/singlepass" contrib/scripts/build-nibiru.sh --run --just-build
+
+# Build a Linux nibid with the vendored Cranelift runtime.
+build-cranelift:
+    NIBIRU_WASMVM_CRANELIFT=true BUILDDIR="$PWD/build/cranelift" contrib/scripts/build-nibiru.sh --run --just-build
+
 # Cleans the Go cache, modcache, and testcashe
 clean-cache:
     go clean -cache -testcache -modcache
@@ -134,6 +142,10 @@ go-lint:
 # Runs a Nibiru local network. Ex: "just localnet --run --help". Optional flags: --no-build --log-level [debug|info]
 localnet *PASS_FLAGS:
     bash x/cli/localnet.sh --run {{ PASS_FLAGS }}
+
+# Build and run a Cranelift localnet with a separate default node home.
+localnet-cranelift *PASS_FLAGS: build-cranelift
+    BINARY="$PWD/build/cranelift/nibid" NIBIRU_LOCALNET_HOME="${NIBIRU_LOCALNET_HOME:-$PWD/build/cranelift/localnet}" bash x/cli/localnet.sh --run {{ PASS_FLAGS }}
 
 # Reset and run a single-validator localnet with short blocks for integration tests.
 localnet-fast *PASS_FLAGS:
@@ -359,13 +371,16 @@ test-fast:
     echo "RUN: go test \$GO_TEST_PKGS # includes cache, skips localnet"
     go test $GO_TEST_PKGS
 
-# Run the explicit IBC test suite and allow cached test results
+# Run the explicit IBC test suite. Go does not cache results of tests run with -exec
 test-ibc:
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Running: just test-ibc"
-    echo "RUN: go test ./lib/ibc-go/... # includes cache, skips localnet"
-    go test ./lib/ibc-go/...
+    # The tag matches test-cover, so both use the same compiled packages. Each test
+    # builds new apps: collecting garbage less often saves about a quarter of the CPU.
+    test_cmd=(go test -tags=pebbledb -exec "env GOGC=400" ./lib/ibc-go/...)
+    echo "RUN: ${test_cmd[*]} # skips localnet"
+    "${test_cmd[@]}"
 
 # Run Go tests without cached test results and generate coverage.out. Groups: all, live, app, evm, x-n-to-z, rest
 test-cover group="all":

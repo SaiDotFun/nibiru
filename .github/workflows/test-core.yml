@@ -20,12 +20,30 @@ env:
   BLACKSMITH_GOCACHEPROG_DISABLE_TEST_SHARING: "1"
 
 jobs:
-  # Go packages whose tests need no localnet, in parallel groups.
-  go-tests:
-    name: go-tests (${{ matrix.group }})
+  build-cranelift-test-library:
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2604
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/cranelift-library
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api/libwasmvm.x86_64.so
+          if-no-files-found: error
+
+  # Go packages whose tests need no localnet, in parallel groups.
+  go-tests:
+    name: go-tests (${{ matrix.group }})
+    needs: [changes-nibiru-go, build-cranelift-test-library]
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    # Tests in these two groups start whole apps, and each app compiles its
+    # contracts with Cranelift, which uses every core.
+    runs-on: ${{ contains(fromJSON('["app", "evm"]'), matrix.group) && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-4vcpu-ubuntu-2604' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -69,6 +87,13 @@ jobs:
         run: |
           contrib/scripts/ci-go-log-test.sh
           bash contrib/scripts/merge-go-coverage_test.sh
+
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
 
       - name: Run Go tests
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -291,6 +316,8 @@ jobs:
               - ".golangci.yml"
               - "justfile"
               - ".github/actions/setup-go/action.yml"
+              - ".github/actions/cranelift-library/action.yml"
+              - "contrib/scripts/wasmvm-reuse-library.py"
               - ".github/workflows/test-core.yml"
               - "evm/e2e/**"
             # Each list names every repository path that the job's packages import.
@@ -419,6 +446,9 @@ jobs:
   # the macOS and ARM builds.
   build-linux-amd64:
     needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
@@ -433,6 +463,21 @@ jobs:
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: ./.github/actions/setup-go
+
+      # Without a finished library, the build below compiles it from this checkout.
+      - name: Download the WasmVM library that main built from the same inputs
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && github.event_name != 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: |
+          contrib/scripts/build-wasmvm-source.sh --download linux amd64 temp/wasmvm/source-cranelift/lib/linux_amd64
+
+      # Only for a build from source: keeps the image layers and Cargo's target folder.
+      - uses: useblacksmith/setup-docker-builder@v2
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && hashFiles('temp/wasmvm/source-cranelift/lib/*/source-id') == ''
+        with:
+          cache-key: nibiru-wasmvm-source-${{ runner.arch }}
 
       - name: "Build the nibiru binary"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -459,6 +504,9 @@ jobs:
 
   build:
     needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && needs.changes-nibiru-go.outputs.all-builds == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -481,6 +529,21 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # Without a finished library, the build below compiles it from this checkout.
+      - name: Download the WasmVM library that main built from the same inputs
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && github.event_name != 'schedule' && runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: |
+          contrib/scripts/build-wasmvm-source.sh --download linux arm64 temp/wasmvm/source-cranelift/lib/linux_arm64
+
+      # Only for a build from source: keeps the image layers and Cargo's target folder.
+      - uses: useblacksmith/setup-docker-builder@v2
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && runner.os == 'Linux' && hashFiles('temp/wasmvm/source-cranelift/lib/*/source-id') == ''
+        with:
+          cache-key: nibiru-wasmvm-source-${{ runner.arch }}
+
       - name: "Build the nibiru binary"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
@@ -496,9 +559,54 @@ jobs:
         run: |
           contrib/scripts/nibid-version-test.sh --bin build/nibiru
 
+  # Main compiles the static WasmVM libraries when their inputs changed, and saves
+  # them for the jobs that link one. No job waits for this one. The daily run
+  # always compiles again, also when no Go or VM file changed. The builder is new
+  # and empty, so a saved library never depends on an earlier build.
+  save-wasmvm-library:
+    needs: changes-nibiru-go
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || needs.changes-nibiru-go.outputs.nibiru-go == 'true')
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [blacksmith-4vcpu-ubuntu-2604, blacksmith-16vcpu-ubuntu-2604-arm]
+        cranelift: [true, false]
+    env:
+      NIBIRU_WASMVM_CRANELIFT: ${{ matrix.cranelift }}
+      ARCH: ${{ endsWith(matrix.runner, '-arm') && 'arm64' || 'amd64' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a library built from the same inputs
+        id: library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: contrib/scripts/build-wasmvm-source.sh --download linux "$ARCH" temp/library
+      - uses: docker/setup-buildx-action@v4 # Creates the empty builder.
+      - name: Build the library
+        id: build
+        if: github.event_name == 'schedule' || hashFiles('temp/library/source-id') == ''
+        run: |
+          rm -rf temp/library
+          contrib/scripts/build-wasmvm-source.sh linux "$ARCH" temp/library
+      - uses: actions/upload-artifact@v7
+        if: steps.build.outcome == 'success'
+        with:
+          name: ${{ steps.library.outputs.artifact }}
+          path: temp/library
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
   build-linux-static-pie:
     name: Build Linux static PIE (${{ matrix.runner }})
     needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && needs.changes-nibiru-go.outputs.all-builds == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -518,12 +626,28 @@ jobs:
         with:
           cache-key: nibiru-static-pie-${{ runner.arch }}
 
+      # The image build uses these, or compiles the library itself if a folder is
+      # empty. Daily runs compile without cached layers, as a release does.
+      - name: Download the WasmVM libraries that main built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p temp/cranelift temp/singlepass
+          [[ "$GITHUB_EVENT_NAME" != schedule ]] || exit 0
+          arch="${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}"
+          NIBIRU_WASMVM_CRANELIFT=true contrib/scripts/build-wasmvm-source.sh \
+            --download linux "$arch" "temp/cranelift/wasmvm/source-cranelift/lib/linux_$arch"
+          NIBIRU_WASMVM_CRANELIFT=false contrib/scripts/build-wasmvm-source.sh \
+            --download linux "$arch" "temp/singlepass/wasmvm/source/lib/linux_$arch"
+
       - name: Build static PIE release candidate in musl
         uses: useblacksmith/build-push-action@v2
         with:
           context: .
           file: contrib/docker/Dockerfile.release-musl
           build-args: VERSION=static-pie-candidate
+          build-contexts: wasmvm-library=temp/cranelift
+          no-cache: ${{ github.event_name == 'schedule' }}
           outputs: type=local,dest=build
 
       - name: Install checksec
@@ -533,8 +657,24 @@ jobs:
       - name: Verify static PIE release candidate
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibiru
+          contrib/scripts/nibid-elf-test.sh --require-checksec --compiler cranelift --bin build/nibiru
           build/nibiru version
+          test -s build/wasmvm/alpine-packages.txt
+
+      - name: Build Singlepass static PIE candidate
+        uses: useblacksmith/build-push-action@v2
+        with:
+          context: .
+          file: contrib/docker/Dockerfile.release-musl
+          build-args: |
+            VERSION=static-pie-candidate
+            NIBIRU_WASMVM_CRANELIFT=false
+          build-contexts: wasmvm-library=temp/singlepass
+          no-cache: ${{ github.event_name == 'schedule' }}
+          outputs: type=local,dest=build-singlepass
+
+      - name: Verify Singlepass static PIE candidate
+        run: contrib/scripts/nibid-elf-test.sh --require-checksec --compiler singlepass --bin build-singlepass/nibiru
 
   localnet-scripts:
     needs: [changes-nibiru-go, build-linux-amd64]
@@ -589,7 +729,7 @@ jobs:
   heavy-tests:
     # Runs the Go packages whose tests need a running localnet. The go-tests
     # job covers every other package.
-    needs: [changes-nibiru-go, build-linux-amd64]
+    needs: [changes-nibiru-go, build-linux-amd64, build-cranelift-test-library]
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
@@ -597,7 +737,7 @@ jobs:
       # Without this, a failed dependency skips this required check, and GitHub
       # accepts a skipped check.
       - name: Require the jobs before this one
-        if: needs.changes-nibiru-go.result != 'success' || needs.build-linux-amd64.result != 'success'
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-linux-amd64.result != 'success' || needs.build-cranelift-test-library.result != 'success'
         run: exit 1
 
       - name: skip-heavy-tests
@@ -650,6 +790,13 @@ jobs:
           cat logs/start.txt
           exit "$(cat logs/start.rc)"
 
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
+
       - name: "Run tests that need a localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: just test-cover live
@@ -657,6 +804,21 @@ jobs:
       - name: Show recent node errors
         if: failure() && hashFiles('log-localnet.txt') != ''
         run: tail -n 100 log-localnet.txt | jq -Rr 'fromjson? | objects | select(.level == "error") | {time,module,message,error,err}'
+
+      - name: Collect localnet node logs on failure
+        if: failure()
+        run: |
+          if [[ -f log-localnet.txt ]]; then
+            jq -Rc 'fromjson? | objects | select(has("level") and has("message"))' log-localnet.txt > localnet-node.jsonl
+          fi
+
+      - name: Upload localnet node logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: localnet-node-log
+          path: localnet-node.jsonl
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:

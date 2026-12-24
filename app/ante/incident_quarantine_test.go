@@ -95,7 +95,7 @@ func TestAnteDecIncidentQuarantine(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			ctx := deps.Ctx().WithChainID(tc.chainID)
 			txBuilder, err := sdkclienttx.Factory{}.
 				WithChainID(tc.chainID).
@@ -123,7 +123,7 @@ func TestAnteDecIncidentQuarantine(t *testing.T) {
 }
 
 func TestAnteDecIncidentQuarantine_CheckAndDeliverMatch(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	attacker := eth.EthAddrToNibiruAddr(
 		gethcommon.HexToAddress("0x947Be8Ce20F2b6deFC3ed8593aaebF5E9974841B"),
 	)
@@ -150,7 +150,7 @@ func TestAnteDecIncidentQuarantine_CheckAndDeliverMatch(t *testing.T) {
 }
 
 func TestAnteDecIncidentQuarantine_RejectsFeeGrantUse(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	attacker := eth.EthAddrToNibiruAddr(
 		gethcommon.HexToAddress("0x947Be8Ce20F2b6deFC3ed8593aaebF5E9974841B"),
 	)
