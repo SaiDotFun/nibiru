@@ -9,6 +9,7 @@
 package flatshadow
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -338,13 +339,14 @@ func (s *Shadow) recover(source types.CommitID) error {
 	if err != nil {
 		return err
 	}
-	if imported.Version == 0 {
-		// Without the checkpoint that an unfinished import was reading, its
-		// height may be gone. The next import starts at source or later, so it
-		// needs none of the blocks so far, which would pile up with each restart.
-		if resumable, err := exists(s.path(checkpointName)); err != nil {
-			return err
-		} else if !resumable {
+	if height == 0 {
+		// Recover can truncate a rolled-back journal. Never resume a checkpoint
+		// from the abandoned branch, even if its height will be replayed.
+		entry, e := s.journal.At(imported.Version)
+		if e != nil && !errors.Is(e, journal.ErrGap) {
+			return e
+		}
+		if imported.Version == 0 || imported.Version > source.Version || e != nil || !bytes.Equal(entry.Root, imported.Hash) {
 			return errors.Join(s.discard(), s.journal.Reset())
 		}
 	}
@@ -436,7 +438,7 @@ func (s *Shadow) discard() error {
 }
 
 // copied returns the source commit that the copy was imported from and the
-// height it has reached. Both are zero without a finished import.
+// height it has reached. The height stays zero until adoption.
 func (s *Shadow) copied() (imported types.CommitID, height int64, err error) {
 	if _, err := os.Stat(s.path(flatName)); errors.Is(err, os.ErrNotExist) {
 		return imported, 0, nil
@@ -447,8 +449,22 @@ func (s *Shadow) copied() (imported types.CommitID, height int64, err error) {
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	res, err := live.Completed(db)
-	if err != nil || res == nil {
+	if err != nil {
 		return imported, 0, err
+	}
+	if res == nil {
+		if ok, err := exists(s.path(checkpointName)); err != nil || !ok {
+			return imported, 0, err
+		}
+		raw, err := db.Get(multi.SourceKey())
+		if err != nil || raw == nil {
+			return imported, 0, err
+		}
+		var info types.CommitInfo
+		if err := info.Unmarshal(raw); err != nil {
+			return imported, 0, err
+		}
+		return types.CommitID{Version: info.Version, Hash: info.Hash()}, 0, nil
 	}
 	height, err = latestHeight(db)
 	return types.CommitID{Version: res.Height, Hash: res.AppHash}, height, err

@@ -351,3 +351,39 @@ func TestReviewStartOnIAVLWithAFailingCopy(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, flat)
 }
+
+// An unfinished import must not resume at a height that was rolled back.
+func TestReviewUnfinishedImportOfAnAbandonedBlock(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	require.NoError(t, n.db.Close())
+	at2 := n.copyTo(t)
+	n.reopen()
+
+	// Stop while the import of block 3 is unfinished.
+	reached, release := holdAt(t, "importing")
+	defer release()
+	s := n.start()
+	n.blocks(1)
+	<-reached
+	abandoned := n.app.LastCommitID()
+	s.cancel()
+	release()
+	require.NoError(t, s.Stop())
+	require.DirExists(t, s.path(checkpointName))
+	require.NoError(t, n.db.Close())
+
+	// Roll back to 2, then commit a different block 3 before the import goes on.
+	n.takeApp(at2)
+	n.time = n.time.Add(time.Hour)
+	n.reopen()
+	_, release2 := holdAt(t, "importing")
+	defer release2()
+	s = n.start()
+	n.blocks(1)
+	require.NotEqual(t, abandoned.Hash, n.app.LastCommitID().Hash)
+	release2()
+
+	n.stopCaughtUp(s) // compares every record with IAVL
+	require.NoFileExists(t, filepath.Join(n.dir, differsFile))
+}
