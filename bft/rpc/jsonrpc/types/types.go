@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -37,7 +38,15 @@ func idFromInterface(idInterface interface{}) (jsonrpcid, error) {
 		// json.Unmarshal uses float64 for all numbers
 		// (https://golang.org/pkg/encoding/json/#Unmarshal),
 		// but the JSONRPC2.0 spec says the id SHOULD NOT contain
-		// decimals - so we truncate the decimals here.
+		// decimals. Reject numbers that int64 cannot hold, because converting
+		// them would give different requests the same ID.
+		if id != math.Trunc(id) || math.IsNaN(id) {
+			return nil, fmt.Errorf("json-rpc ID must be a whole number, got %v", id)
+		}
+		// math.MaxInt64 rounds up to 2^63 as a float64, so exclude it.
+		if id >= math.MaxInt64 || id < math.MinInt64 {
+			return nil, fmt.Errorf("json-rpc ID out of int64 range, got %v", id)
+		}
 		return JSONRPCIntID(int(id)), nil
 	default:
 		typ := reflect.TypeOf(id)

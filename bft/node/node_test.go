@@ -89,6 +89,33 @@ func TestNodeStartStop(t *testing.T) {
 	}
 }
 
+// closerPV records whether the switch was still running when it was closed.
+type closerPV struct {
+	types.PrivValidator
+	sw             *p2p.Switch
+	closedBeforeSw bool
+}
+
+func (pv *closerPV) Close() error {
+	pv.closedBeforeSw = pv.sw.IsRunning()
+	return nil
+}
+
+// Stopping the switch waits for consensus, which may be waiting on the signer.
+func TestNodeStopClosesPrivValidatorBeforeSwitch(t *testing.T) {
+	config := test.ResetTestRoot("node_close_priv_val_test")
+	defer os.RemoveAll(config.RootDir)
+	config.RPC.GRPCListenAddress = ""
+
+	n, err := DefaultNewNode(config, log.TestingLogger())
+	require.NoError(t, err)
+	pv := &closerPV{PrivValidator: n.privValidator, sw: n.sw}
+	n.privValidator = pv
+	require.NoError(t, n.Start())
+	require.NoError(t, n.Stop())
+	require.True(t, pv.closedBeforeSw)
+}
+
 func TestNodeRPCWebSocketCompression(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
