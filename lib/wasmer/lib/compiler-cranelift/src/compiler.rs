@@ -262,6 +262,12 @@ impl CraneliftCompiler {
                 .compile(&*isa, &mut ctrl_plane)
                 .map_err(|error| CompileError::Codegen(format!("{error:#?}")))?;
             code_buf.extend_from_slice(result.code_buffer());
+            // The frame below the saved frame pointer: clobber saves, spill
+            // and stack slots, outgoing arguments.
+            let maximum_stack_usage = result
+                .buffer
+                .frame_layout()
+                .map(|layout| layout.frame_to_fp_offset as usize);
 
             if let Some(callbacks) = self.config.callbacks.as_ref() {
                 use wasmer_compiler::misc::CompiledKind;
@@ -369,7 +375,7 @@ impl CraneliftCompiler {
                     },
                     relocations: func_relocs,
                     frame_info: CompiledFunctionFrameInfo { address_map, traps },
-                    maximum_stack_usage: None,
+                    maximum_stack_usage,
                 },
                 #[cfg(feature = "unwind")]
                 fde,
@@ -591,6 +597,10 @@ impl CraneliftCompiler {
             } else {
                 (None, None, vec![None; functions.len()])
             };
+        let function_max_stack_usage = functions
+            .iter()
+            .map(|function| function.maximum_stack_usage)
+            .collect();
 
         #[cfg_attr(not(feature = "unwind"), allow(unused_mut))]
         let mut unwind_info = UnwindInfo::default();

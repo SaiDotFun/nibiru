@@ -130,7 +130,7 @@ func (s *BackendSuite) TestGetTransactionByBlockHashAndIndex() {
 		{
 			name:        "happy: tx found",
 			blockHash:   blockHash,
-			txIndex:     0,
+			txIndex:     s.SuccessfulTxTransfer().Receipt.TransactionIndex,
 			wantTxFound: true,
 		},
 		{
@@ -175,7 +175,7 @@ func (s *BackendSuite) TestGetTransactionByBlockNumberAndIndex() {
 		{
 			name:        "happy: tx found",
 			blockNumber: *s.SuccessfulTxTransfer().BlockNumberRpc,
-			txIndex:     0,
+			txIndex:     s.SuccessfulTxTransfer().Receipt.TransactionIndex,
 			wantTxFound: true,
 		},
 		{
@@ -215,7 +215,7 @@ func AssertTxResults(s *BackendSuite, tx *rpc.EthTxJsonRPC, expectedTxHash gethc
 	s.Require().Equal(&recipient, tx.To)
 	s.Require().Greater(tx.Gas, uint64(0))
 	s.Require().Equal(expectedTxHash, tx.Hash)
-	s.Require().Equal(uint64(0), uint64(*tx.TransactionIndex))
+	s.Require().Equal(uint64(s.SuccessfulTxTransfer().Receipt.TransactionIndex), uint64(*tx.TransactionIndex))
 }
 
 func (s *BackendSuite) TestReceiptMarshalJson() {
