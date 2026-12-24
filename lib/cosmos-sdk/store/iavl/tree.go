@@ -2,7 +2,6 @@ package iavl
 
 import (
 	"fmt"
-	"sync"
 
 	"github.com/cosmos/iavl"
 
@@ -45,7 +44,7 @@ type (
 	// and iteration, specifically at previous heights.
 	immutableTree struct {
 		*iavl.ImmutableTree
-		versionMu *sync.RWMutex
+		parent *Store
 	}
 )
 
@@ -113,13 +112,18 @@ func (it *immutableTree) LazyLoadVersionForOverwriting(targetVersion int64) (int
 // reads. SaveVersion changes its storageVersion and latestVersion. Protect
 // fast lookups and the choice of iterator, without locking a whole query.
 func (it *immutableTree) Get(key []byte) ([]byte, error) {
-	it.versionMu.RLock()
-	defer it.versionMu.RUnlock()
+	it.parent.versionMu.RLock()
+	defer it.parent.versionMu.RUnlock()
 	return it.ImmutableTree.Get(key)
 }
 
 func (it *immutableTree) Iterator(start, end []byte, ascending bool) (types.Iterator, error) {
-	it.versionMu.RLock()
-	defer it.versionMu.RUnlock()
+	// MemDB scans hold a read lock while the iterator is paused. Commit
+	// needs that lock for writes before a nested Get can proceed.
+	if !it.parent.fastIterators {
+		return iavl.NewIterator(start, end, ascending, it.ImmutableTree), nil
+	}
+	it.parent.versionMu.RLock()
+	defer it.parent.versionMu.RUnlock()
 	return it.ImmutableTree.Iterator(start, end, ascending)
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,9 +39,10 @@ var (
 
 // Store Implements types.KVStore and CommitKVStore.
 type Store struct {
-	versionMu sync.RWMutex
-	tree      Tree
-	logger    log.Logger
+	versionMu     sync.RWMutex
+	fastIterators bool
+	tree          Tree
+	logger        log.Logger
 }
 
 // LoadStore returns an IAVL Store as a CommitKVStore. Internally, it will load the
@@ -90,9 +92,20 @@ func LoadStoreWithInitialVersion(db dbm.DB, logger log.Logger, key types.StoreKe
 	}
 
 	return &Store{
-		tree:   tree,
-		logger: logger,
+		tree:          tree,
+		fastIterators: !isMemDB(db),
+		logger:        logger,
 	}, nil
+}
+
+// PrefixDB exposes the backend only through Stats. Check once at load time.
+func isMemDB(db dbm.DB) bool {
+	for key, value := range db.Stats() {
+		if strings.HasSuffix(key, "database.type") && value == "memDB" {
+			return true
+		}
+	}
+	return false
 }
 
 // UnsafeNewStore returns a reference to a new IAVL Store with a given mutable
@@ -126,7 +139,7 @@ func (st *Store) GetImmutable(version int64) (*Store, error) {
 	}
 
 	return &Store{
-		tree: &immutableTree{iTree, &st.versionMu},
+		tree: &immutableTree{iTree, st},
 	}, nil
 }
 
