@@ -154,6 +154,7 @@ async fn syncs_from_a_go_node() {
         store.clone(),
         executor,
         state,
+        Arc::default(),
     ));
     let height = || store.state().unwrap().unwrap().last_block_height;
     let synced = async {
@@ -200,8 +201,14 @@ async fn serves_a_go_node() {
         state = executor.apply(&state, id, Arc::new(block)).unwrap();
     }
     let (switch, addr, events) = start(vec![]).await;
-    let running =
-        tokio::spawn(follow(events, switch.clone(), store, executor, state));
+    let running = tokio::spawn(follow(
+        events,
+        switch.clone(),
+        store,
+        executor,
+        state,
+        Arc::default(),
+    ));
 
     let (addr, until) = (addr.to_string(), SYNCED.to_string());
     let mut go = start_go(&["-dial", &addr, "-until", &until]).await;

@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	sdkioerrors "cosmossdk.io/errors"
-	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	"github.com/stretchr/testify/require"
 
+	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
 	sdkmath "cosmossdk.io/math"

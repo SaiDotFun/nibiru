@@ -1,9 +1,21 @@
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
-use redb::{BackendError, StorageBackend};
+use redb::{BackendError, Database, StorageBackend};
 
 use crate::testutil::Rng;
+use crate::view::db_err;
+use crate::FlatStore;
+
+/// Syncs wait while this exists.
+pub struct Held(Disk);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().hold = false;
+        self.0.released.notify_all();
+    }
+}
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -33,22 +45,44 @@ struct State {
     unsynced: Vec<Op>,
     /// Operations left before the disk stops working.
     budget: Option<usize>,
+    /// Whether syncs wait, as on a slow disk.
+    hold: bool,
 }
 
 /// A disk in memory that can lose power: only synced writes are sure to
 /// survive, and any of the others may.
 #[derive(Clone, Debug, Default)]
-pub struct Disk(Arc<Mutex<State>>);
+pub struct Disk {
+    state: Arc<Mutex<State>>,
+    released: Arc<Condvar>,
+}
 
 impl Disk {
+    /// Opens or creates a store on this disk, as `FlatStore::open` does on a
+    /// file.
+    pub fn open(&self, stores: &[&str]) -> nibiru_node_types::Result<FlatStore> {
+        let db = Database::builder()
+            .set_cache_size(1 << 20)
+            .create_with_backend(self.clone())
+            .map_err(db_err)?;
+        FlatStore::from_db(db, stores)
+    }
+
     /// Makes every write and sync after the next `ops` fail.
     pub fn fail_after(&self, ops: usize) {
-        self.0.lock().unwrap().budget = Some(ops);
+        self.state.lock().unwrap().budget = Some(ops);
+    }
+
+    /// Makes every sync wait until the result is dropped, also by a failing
+    /// test, which would otherwise wait for the sync forever.
+    pub fn hold_syncs(&self) -> Held {
+        self.state.lock().unwrap().hold = true;
+        Held(self.clone())
     }
 
     /// The disk as it might be found after losing power now.
     pub fn after_power_loss(&self, rng: &mut Rng) -> Disk {
-        let state = self.0.lock().unwrap();
+        let state = self.state.lock().unwrap();
         let mut image = state.synced.clone();
         for op in &state.unsynced {
             match (rng.below(3), op) {
@@ -57,22 +91,27 @@ impl Disk {
                     // A torn write: some sectors arrived.
                     for (i, sector) in data.chunks(512).enumerate() {
                         if rng.below(2) == 0 {
-                            Op::Write(at + i * 512, sector.to_vec()).apply(&mut image);
+                            Op::Write(at + i * 512, sector.to_vec())
+                                .apply(&mut image);
                         }
                     }
                 }
                 (_, op) => op.apply(&mut image),
             }
         }
-        Disk(Arc::new(Mutex::new(State {
+        let state = State {
             current: image.clone(),
             synced: image,
             ..State::default()
-        })))
+        };
+        Disk {
+            state: Arc::new(Mutex::new(state)),
+            ..Disk::default()
+        }
     }
 
     fn change(&self, op: Op) -> Result<(), BackendError> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.spend()?;
         op.apply(&mut state.current);
         state.unsynced.push(op);
@@ -94,11 +133,11 @@ impl State {
 
 impl StorageBackend for Disk {
     fn len(&self) -> Result<u64, BackendError> {
-        Ok(self.0.lock().unwrap().current.len() as u64)
+        Ok(self.state.lock().unwrap().current.len() as u64)
     }
 
     fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
-        let state = self.0.lock().unwrap();
+        let state = self.state.lock().unwrap();
         let at = offset as usize;
         let data = state
             .current
@@ -113,7 +152,8 @@ impl StorageBackend for Disk {
     }
 
     fn sync_data(&self) -> Result<(), BackendError> {
-        let mut state = self.0.lock().unwrap();
+        let state = self.state.lock().unwrap();
+        let mut state = self.released.wait_while(state, |s| s.hold).unwrap();
         state.spend()?;
         let ops = std::mem::take(&mut state.unsynced);
         for op in ops {

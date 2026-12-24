@@ -5,6 +5,8 @@ mod error;
 mod record;
 mod remote;
 mod signer;
+#[cfg(test)]
+mod test_locks;
 mod wal;
 
 pub use error::{Error, Result};

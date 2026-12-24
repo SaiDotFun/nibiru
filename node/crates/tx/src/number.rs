@@ -67,3 +67,41 @@ pub(crate) fn parse_dec(b: &[u8]) -> Option<String> {
         if negative { "-" } else { "" }
     ))
 }
+
+impl Int {
+    /// Reads the text of a protobuf `math.Int` field by Go's rules: base
+    /// prefixes such as `0x10` and `007`, `_` between digits, at most 256
+    /// bits. Empty input is `None`, although Go decodes it to a nil `Int`.
+    pub fn parse(text: &[u8]) -> Option<Self> {
+        parse_int(text)
+    }
+}
+
+impl std::fmt::Display for Int {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", if self.negative { "-" } else { "" }, self.abs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integers_follow_go_text_rules() {
+        for (text, want) in [
+            ("0x10", "16"),
+            ("1_000", "1000"),
+            ("007", "7"),
+            ("-0b11", "-3"),
+            ("+5", "5"),
+            ("-0", "0"),
+        ] {
+            let got = Int::parse(text.as_bytes()).unwrap().to_string();
+            assert_eq!(got, want, "{text}");
+        }
+        for bad in ["", "09", "1_", "_1", "1__0", "0x", " 1", "1.0"] {
+            assert_eq!(Int::parse(bad.as_bytes()), None, "{bad}");
+        }
+    }
+}

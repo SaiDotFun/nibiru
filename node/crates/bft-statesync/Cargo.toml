@@ -16,6 +16,11 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+hex = "0.4"
 nibiru-bft-crypto = { path = "../bft-crypto" }
 sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "process", "rt-multi-thread"] }
+
+# On ARM, sha2 0.10 uses the SHA instructions of the processor only with `asm`.
+[target.'cfg(target_arch = "aarch64")'.dev-dependencies]
+sha2 = { version = "0.10", features = ["asm"] }

@@ -15,7 +15,9 @@ const GO_STORES: [&str; 4] = ["acc", "bank", "empty", "wasm"];
 const GO_HEIGHT: u64 = 77;
 
 fn open_disk(disk: &Disk, stores: &[&str]) -> FlatStore {
-    let db = redb::Database::builder().create_with_backend(disk.clone()).unwrap();
+    let db = redb::Database::builder()
+        .create_with_backend(disk.clone())
+        .unwrap();
     FlatStore::from_db(db, stores).unwrap()
 }
 
@@ -48,16 +50,23 @@ fn sample() -> FlatStore {
 type Out<'a> = &'a mut ItemWriter<crate::snapshot_dir::ChunkWriter>;
 
 fn write_code(out: Out) -> Result<()> {
-    out.write(Item::Extension(pb::SnapshotExtensionMeta { name: "wasm".into(), format: 1 }))?;
+    out.write(Item::Extension(pb::SnapshotExtensionMeta {
+        name: "wasm".into(),
+        format: 1,
+    }))?;
     for code in [&b"code one"[..], b"code two"] {
         let payload = code.to_vec().into();
-        out.write(Item::ExtensionPayload(pb::SnapshotExtensionPayload { payload }))?;
+        out.write(Item::ExtensionPayload(pb::SnapshotExtensionPayload {
+            payload,
+        }))?;
     }
     Ok(())
 }
 
 fn read_code<R: Read>(items: &mut ItemReader<R>) -> Result<()> {
-    let Some(Item::Extension(meta)) = items.next()? else { panic!("no extension") };
+    let Some(Item::Extension(meta)) = items.next_item()? else {
+        panic!("no extension")
+    };
     assert_eq!((&meta.name[..], meta.format), ("wasm", 1));
     assert_eq!(items.next_payload()?.unwrap(), b"code one");
     assert_eq!(items.next_payload()?.unwrap(), b"code two");
@@ -75,8 +84,13 @@ fn assert_empty(store: &FlatStore) {
 fn restores_a_go_snapshot() {
     let store = empty(&GO_STORES);
     let mut items = ItemReader::new(GO);
-    store.restore(GO_HEIGHT, go_app_hash(), &mut items, read_code).unwrap();
-    assert_eq!((store.height(), store.app_hash()), (GO_HEIGHT, go_app_hash()));
+    store
+        .restore(GO_HEIGHT, go_app_hash(), &mut items, read_code)
+        .unwrap();
+    assert_eq!(
+        (store.height(), store.app_hash()),
+        (GO_HEIGHT, go_app_hash())
+    );
     assert_eq!(store.oldest().unwrap(), GO_HEIGHT);
     store.verify().unwrap();
     let view = store.latest().unwrap();
@@ -93,7 +107,7 @@ fn a_snapshot_of_an_older_height_restores_and_both_nodes_continue_alike() {
     served.chunk_size = 1000;
     let snapshot = served.create(&source.at(4).unwrap(), write_code).unwrap();
     assert!(snapshot.chunks > 3);
-    assert_eq!(served.list().unwrap(), [snapshot.clone()]);
+    assert_eq!(served.list().unwrap(), std::slice::from_ref(&snapshot));
 
     let received = Snapshots::open(dir.path().join("b")).unwrap();
     let mut restore = received.restore(snapshot.clone()).unwrap();
@@ -165,9 +179,13 @@ fn a_bad_snapshot_leaves_the_store_empty() {
         items.iter().for_each(|i| out.write(i.clone()).unwrap());
         out.finish().unwrap()
     };
-    let name = |name: &str| Item::Store(pb::SnapshotStoreItem { name: name.into() });
+    let name =
+        |name: &str| Item::Store(pb::SnapshotStoreItem { name: name.into() });
     let kv = |key: &'static [u8]| {
-        Item::Kv(pb::SnapshotKvItem { key: key.into(), value: Default::default() })
+        Item::Kv(pb::SnapshotKvItem {
+            key: key.into(),
+            value: Default::default(),
+        })
     };
     for items in [
         &[kv(b"a")][..],
@@ -179,7 +197,10 @@ fn a_bad_snapshot_leaves_the_store_empty() {
         &[name("acc"), name("bank"), name("wasm")],
     ] {
         let result = restore(&stream(items), hash);
-        assert!(matches!(result, Err(Error::Invalid(_))), "{items:?}: {result:?}");
+        assert!(
+            matches!(result, Err(Error::Invalid(_))),
+            "{items:?}: {result:?}"
+        );
     }
     assert_empty(&store);
 
@@ -187,16 +208,27 @@ fn a_bad_snapshot_leaves_the_store_empty() {
     type Extensions = fn(&mut ItemReader<&[u8]>) -> Result<()>;
     let failing: [Extensions; 2] = [|_| Err(db_err("disk full")), |_| Ok(())];
     for extensions in failing {
-        assert!(store.restore(GO_HEIGHT, hash, &mut ItemReader::new(GO), extensions).is_err());
+        assert!(store
+            .restore(GO_HEIGHT, hash, &mut ItemReader::new(GO), extensions)
+            .is_err());
     }
     assert_empty(&store);
     restore_ok(&store);
     // State is never replaced.
-    assert!(store.restore(GO_HEIGHT, hash, &mut ItemReader::new(GO), read_code).is_err());
+    assert!(store
+        .restore(GO_HEIGHT, hash, &mut ItemReader::new(GO), read_code)
+        .is_err());
 }
 
 fn restore_ok(store: &FlatStore) {
-    store.restore(GO_HEIGHT, go_app_hash(), &mut ItemReader::new(GO), read_code).unwrap();
+    store
+        .restore(
+            GO_HEIGHT,
+            go_app_hash(),
+            &mut ItemReader::new(GO),
+            read_code,
+        )
+        .unwrap();
 }
 
 #[test]
@@ -207,8 +239,12 @@ fn power_loss_during_a_restore_leaves_all_or_nothing() {
         let disk = Disk::default();
         let store = open_disk(&disk, &GO_STORES);
         disk.fail_after(rng.below(60));
-        let result =
-            store.restore(GO_HEIGHT, go_app_hash(), &mut ItemReader::new(GO), read_code);
+        let result = store.restore(
+            GO_HEIGHT,
+            go_app_hash(),
+            &mut ItemReader::new(GO),
+            read_code,
+        );
         let after = disk.after_power_loss(rng);
         let store = open_disk(&after, &GO_STORES);
         if store.height() == 0 {
@@ -220,7 +256,10 @@ fn power_loss_during_a_restore_leaves_all_or_nothing() {
         store.verify().unwrap();
         outcomes[usize::from(result.is_ok())] += 1;
     }
-    assert!(outcomes.iter().all(|n| *n > 5), "one-sided test: {outcomes:?}");
+    assert!(
+        outcomes.iter().all(|n| *n > 5),
+        "one-sided test: {outcomes:?}"
+    );
 }
 
 /// Commits a block, and prunes all history, each time the export writes.
@@ -242,9 +281,17 @@ impl Write for CommitOnWrite<'_> {
             .collect();
         // Overwrites, deletions and creations across the whole key space.
         let mut batch: Batch = (0..300)
-            .map(|i| (keys[self.rng.below(keys.len())].clone(), (i % 3 > 0).then(|| vec![i as u8])))
+            .map(|i| {
+                (
+                    keys[self.rng.below(keys.len())].clone(),
+                    (i % 3 > 0).then(|| vec![i as u8]),
+                )
+            })
             .collect();
-        batch.extend((0..50).map(|_| (store_key("bank", &self.rng.bytes(9)), Some(vec![9]))));
+        batch
+            .extend((0..50).map(|_| {
+                (store_key("bank", &self.rng.bytes(9)), Some(vec![9]))
+            }));
         let height = self.store.height() + 1;
         self.store.commit(height, batch).unwrap();
         assert!(self.store.prune(height, usize::MAX).unwrap());
@@ -270,7 +317,11 @@ fn a_snapshot_stays_exact_while_blocks_commit_and_its_height_is_pruned() {
     let hash = store.commit(1, first).unwrap();
 
     let view = store.latest().unwrap();
-    let out = CommitOnWrite { store: &store, rng: Rng(5), out: Vec::new() };
+    let out = CommitOnWrite {
+        store: &store,
+        rng: Rng(5),
+        out: Vec::new(),
+    };
     let mut items = ItemWriter::new(out);
     export(&view, &mut items).unwrap();
     let during = store.height() - 1;
@@ -279,7 +330,9 @@ fn a_snapshot_stays_exact_while_blocks_commit_and_its_height_is_pruned() {
     assert!(matches!(store.at(1), Err(Error::Pruned(1))));
 
     let restored = empty(&GO_STORES);
-    restored.restore(1, hash, &mut ItemReader::new(&bytes[..]), |_| Ok(())).unwrap();
+    restored
+        .restore(1, hash, &mut ItemReader::new(&bytes[..]), |_| Ok(()))
+        .unwrap();
     assert_same(&restored.latest().unwrap(), &view, rng, 12);
     store.verify().unwrap();
 }
@@ -290,20 +343,56 @@ fn pruning_keeps_the_newest_snapshots() {
     let source = sample();
     let snapshots = Snapshots::open(dir.path()).unwrap();
     for height in [2, 5, 3] {
-        snapshots.create(&source.at(height).unwrap(), |_| Ok(())).unwrap();
+        snapshots
+            .create(&source.at(height).unwrap(), |_| Ok(()))
+            .unwrap();
     }
-    // A leftover of a crash is not a snapshot.
+    // A leftover of a crash is not a snapshot, nor is a folder without its
+    // info file.
     fs::create_dir_all(dir.path().join("create.tmp")).unwrap();
+    fs::create_dir_all(dir.path().join("1")).unwrap();
+    let heights = || -> Vec<u64> {
+        snapshots.list().unwrap().iter().map(|s| s.height).collect()
+    };
+    snapshots.prune(0).unwrap();
+    assert_eq!(heights(), [5, 3, 2]);
     snapshots.prune(2).unwrap();
-    let heights: Vec<u64> = snapshots.list().unwrap().iter().map(|s| s.height).collect();
-    assert_eq!(heights, [5, 3]);
+    assert_eq!(heights(), [5, 3]);
+}
+
+#[test]
+fn a_restore_succeeds_even_if_the_snapshot_cannot_be_kept() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let source = sample();
+    let made = Snapshots::open(a.path()).unwrap();
+    let snapshot = made.create(&source.latest().unwrap(), |_| Ok(())).unwrap();
+    // A file where the snapshot's folder should go.
+    fs::write(b.path().join(snapshot.height.to_string()), b"").unwrap();
+    let mut restore = Snapshots::open(b.path())
+        .unwrap()
+        .restore(snapshot.clone())
+        .unwrap();
+    for i in 0..snapshot.chunks {
+        let chunk = made.load_chunk(snapshot.height, snapshot.format, i);
+        restore.add_chunk(&chunk.unwrap().unwrap()).unwrap();
+    }
+    let target = empty(&GO_STORES);
+    restore
+        .finish(&target, source.app_hash(), |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        (target.height(), target.app_hash()),
+        (snapshot.height, source.app_hash())
+    );
 }
 
 /// Writes a snapshot for `testdata/snapshot.go read` when asked to.
 #[test]
 #[ignore = "writes a file for a manual check with Go"]
 fn write_a_snapshot_for_go() {
-    let Some(path) = std::env::var_os("NIBIRU_SNAPSHOT_FOR_GO") else { return };
+    let Some(path) = std::env::var_os("NIBIRU_SNAPSHOT_FOR_GO") else {
+        return;
+    };
     let source = sample();
     let mut out = ItemWriter::new(Cursor::new(Vec::new()));
     export(&source.latest().unwrap(), &mut out).unwrap();

@@ -350,7 +350,7 @@ func (f Factory) PrintUnsignedTx(clientCtx client.Context, msgs ...sdk.Msg) erro
 		}
 
 		f = f.WithGas(adjusted)
-		_, _ = fmt.Fprintf(os.Stderr, "%s\n", gasEstimateResponse(simRes, f, msgs...))
+		_, _ = fmt.Fprintf(os.Stderr, "%s\n", gasEstimateResponse(simRes, f))
 	}
 
 	unsignedTx, err := f.BuildUnsignedTx(msgs...)

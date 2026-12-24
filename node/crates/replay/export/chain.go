@@ -11,7 +11,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
 // chain reads what consensus stored in a node's home.
@@ -20,7 +20,7 @@ type chain struct {
 	blocks  *store.BlockStore
 	states  sm.Store
 	tip     sm.State
-	genesis *types.GenesisDoc
+	genesis *cmttypes.GenesisDoc
 }
 
 func openChain(home, backend string) (_ *chain, err error) {
@@ -45,7 +45,7 @@ func openChain(home, backend string) (_ *chain, err error) {
 	if c.tip.IsEmpty() {
 		return nil, fmt.Errorf("%s holds no committed block", home)
 	}
-	c.genesis, err = types.GenesisDocFromFile(filepath.Join(home, "config", "genesis.json"))
+	c.genesis, err = cmttypes.GenesisDocFromFile(filepath.Join(home, "config", "genesis.json"))
 	return c, err
 }
 
@@ -59,9 +59,9 @@ func (c *chain) close() error {
 
 // initChain is the request that consensus sends to an empty application.
 func (c *chain) initChain() *abci.RequestInitChain {
-	validators := make([]*types.Validator, len(c.genesis.Validators))
+	validators := make([]*cmttypes.Validator, len(c.genesis.Validators))
 	for i, v := range c.genesis.Validators {
-		validators[i] = types.NewValidator(v.PubKey, v.Power)
+		validators[i] = cmttypes.NewValidator(v.PubKey, v.Power)
 	}
 	params := c.genesis.ConsensusParams.ToProto()
 	return &abci.RequestInitChain{
@@ -69,7 +69,7 @@ func (c *chain) initChain() *abci.RequestInitChain {
 		ChainId:         c.genesis.ChainID,
 		InitialHeight:   c.genesis.InitialHeight,
 		ConsensusParams: &params,
-		Validators:      types.TM2PB.ValidatorUpdates(types.NewValidatorSet(validators)),
+		Validators:      cmttypes.TM2PB.ValidatorUpdates(cmttypes.NewValidatorSet(validators)),
 		AppStateBytes:   c.genesis.AppState,
 	}
 }
@@ -83,7 +83,7 @@ func (c *chain) finalizeBlock(height int64) (*abci.RequestFinalizeBlock, error) 
 	if block == nil {
 		return nil, fmt.Errorf("no block at height %d; the store starts at %d", height, c.blocks.Base())
 	}
-	var lastValidators *types.ValidatorSet
+	var lastValidators *cmttypes.ValidatorSet
 	if height > c.genesis.InitialHeight {
 		if lastValidators, err = c.states.LoadValidators(height - 1); err != nil {
 			return nil, fmt.Errorf("validators at height %d: %w", height-1, err)

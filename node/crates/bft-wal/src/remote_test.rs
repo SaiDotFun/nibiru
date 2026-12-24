@@ -6,6 +6,7 @@ use std::process::{Child, Command, Stdio};
 use nibiru_bft_types::{BlockId, PartSetHeader, Time, VoteType};
 
 use super::*;
+use crate::test_locks::spawn;
 
 const CHAIN: &str = "remote-1";
 
@@ -21,13 +22,12 @@ impl Drop for GoSigner {
 
 fn start_go(address: &str, state: &Path) -> GoSigner {
     let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
-    let process = Command::new("go")
-        .args(["run", "./node/crates/bft-wal/testdata/signer", address])
+    let mut go = Command::new("go");
+    go.args(["run", "./node/crates/bft-wal/testdata/signer", address])
         .arg(state)
         .current_dir(repo)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("these tests need `go`");
+        .stdin(Stdio::piped());
+    let process = spawn(&mut go).expect("these tests need `go`");
     GoSigner(process)
 }
 
