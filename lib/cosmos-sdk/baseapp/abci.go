@@ -883,7 +883,7 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 		WithMinGasPrices(app.minGasPrices).
 		WithBlockHeight(height)
 
-	// After a restart the check state has no block time until the next block.
+	// Restored state can lack a block time until the next block.
 	if height != lastBlockHeight || ctx.BlockTime().IsZero() {
 		cInfo, err := app.cms.GetCommitInfo(height)
 		if cInfo != nil && err == nil {
