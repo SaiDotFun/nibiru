@@ -29,12 +29,17 @@ func DefaultDBProvider(ctx *DBContext) (dbm.DB, error) {
 	return dbm.NewDB(ctx.ID, dbType, ctx.Config.DBDir())
 }
 
-// OpenDBWithLogger keeps database diagnostics in the daemon's log format.
+// OpenDBWithLogger opens a database for the daemon. It keeps diagnostics in the
+// daemon's log format, and a GoLevelDB that fails to write ends the process.
 func OpenDBWithLogger(name string, backend dbm.BackendType, dir string, logger log.Logger) (dbm.DB, error) {
 	if backend == dbm.PebbleDBBackend && openLoggedPebble != nil && logger != nil {
 		return openLoggedPebble(name, dir, logger.With("database", name))
 	}
-	return dbm.NewDB(name, backend, dir)
+	db, err := dbm.NewDB(name, backend, dir)
+	if err == nil && backend == dbm.GoLevelDBBackend && logger != nil {
+		return newGoLevelDB(db, logger.With("database", name)), nil
+	}
+	return db, err
 }
 
 var openLoggedPebble func(name, dir string, logger log.Logger) (dbm.DB, error)
