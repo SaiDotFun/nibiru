@@ -85,7 +85,7 @@ type BaseApp struct { //nolint: maligned
 
 	// volatile states:
 	//
-	// checkState is set on InitChain and reset on Commit
+	// checkState is set on load, InitChain, snapshot restoration and Commit
 	// deliverState is set on InitChain and BeginBlock and set to nil on Commit
 	checkState           *state // for CheckTx
 	deliverState         *state // for DeliverTx
@@ -377,7 +377,13 @@ func (app *BaseApp) Init() error {
 		return errors.New("commit multi-store must not be nil")
 	}
 
-	// CheckTx and simulation can run before the first block after a restart.
+	app.resetCheckStateFromStore()
+	app.Seal()
+	return app.cms.GetPruning().Validate()
+}
+
+func (app *BaseApp) resetCheckStateFromStore() {
+	// CheckTx and simulation can run before the first block after a restart or state sync.
 	// At height zero signature verification uses the genesis account number.
 	header := tmproto.Header{ChainID: app.chainID, Height: app.LastBlockHeight()}
 	if header.Height > 0 {
@@ -386,9 +392,6 @@ func (app *BaseApp) Init() error {
 		}
 	}
 	app.setState(runTxModeCheck, header)
-	app.Seal()
-
-	return app.cms.GetPruning().Validate()
 }
 
 func (app *BaseApp) setMinGasPrices(gasPrices sdk.DecCoins) {
