@@ -139,6 +139,15 @@ func TestHTTPL2TimeoutFallsBackAndPreservesL1(t *testing.T) {
 	unblock()
 }
 
+func TestLimiterSkipsWriteBeforeDeadlineTimerFires(t *testing.T) {
+	dm := &stalledDMap{}
+	limiter := &olricRateLimiter{dm: dm, rate: 1, burst: 1}
+	ctx := lateTimerCtx{Context: t.Context(), deadline: time.Now().Add(-time.Millisecond)}
+	_, _, err := limiter.decide(ctx, "key", 1)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Zero(t, dm.puts.Load())
+}
+
 func TestLimiterWholeAttemptTimeoutUsesLocalFallback(t *testing.T) {
 	for _, stage := range []string{"lock", "get", "put", "unlock"} {
 		t.Run(stage, func(t *testing.T) {
