@@ -9,7 +9,6 @@ import (
 	consensusmodulev1 "cosmossdk.io/api/cosmos/consensus/module/v1"
 	distrmodulev1 "cosmossdk.io/api/cosmos/distribution/module/v1"
 	evidencemodulev1 "cosmossdk.io/api/cosmos/evidence/module/v1"
-	feegrantmodulev1 "cosmossdk.io/api/cosmos/feegrant/module/v1"
 	genutilmodulev1 "cosmossdk.io/api/cosmos/genutil/module/v1"
 	paramsmodulev1 "cosmossdk.io/api/cosmos/params/module/v1"
 	slashingmodulev1 "cosmossdk.io/api/cosmos/slashing/module/v1"
@@ -48,7 +47,6 @@ func defaultConfig() *Config {
 			"crisis",
 			"genutil",
 			"authz",
-			"feegrant",
 			"params",
 			"consensus",
 			"vesting",
@@ -64,7 +62,6 @@ func defaultConfig() *Config {
 			"genutil",
 			"evidence",
 			"authz",
-			"feegrant",
 			"params",
 			"consensus",
 			"upgrade",
@@ -81,7 +78,6 @@ func defaultConfig() *Config {
 			"genutil",
 			"evidence",
 			"authz",
-			"feegrant",
 			"params",
 			"consensus",
 			"upgrade",
@@ -189,15 +185,6 @@ func DistributionModule() ModuleOption {
 		config.ModuleConfigs["distribution"] = &appv1alpha1.ModuleConfig{
 			Name:   "distribution",
 			Config: appconfig.WrapAny(&distrmodulev1.Module{}),
-		}
-	}
-}
-
-func FeegrantModule() ModuleOption {
-	return func(config *Config) {
-		config.ModuleConfigs["feegrant"] = &appv1alpha1.ModuleConfig{
-			Name:   "feegrant",
-			Config: appconfig.WrapAny(&feegrantmodulev1.Module{}),
 		}
 	}
 }

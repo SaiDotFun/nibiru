@@ -16,6 +16,12 @@ breaking:
   # Rule docs: https://buf.build/docs/breaking/rules/#file_same_go_package
   except:
     - FILE_SAME_GO_PACKAGE
+  # Retire feegrant services and app config. Preserve transaction and allowance types.
+  ignore_only:
+    FILE_NO_DELETE:
+      - cosmos/feegrant/module/v1/module.proto
+      - cosmos/feegrant/v1beta1/genesis.proto
+      - cosmos/feegrant/v1beta1/query.proto
 lint:
   use:
     - DEFAULT
