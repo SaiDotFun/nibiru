@@ -495,6 +495,7 @@ func (app *BaseApp) Commit() sdk.ResponseCommit {
 	app.deliverState.ms.Write()
 	app.commitInfoMu.Lock()
 	commitID := app.cms.Commit()
+	app.committedHeader = header
 	app.committedNextBlockWait = app.nextBlockCommitWait()
 	app.commitInfoMu.Unlock()
 
@@ -842,6 +843,11 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 		return sdk.Context{}, err
 	}
 
+	// Open the query version and read its header under the same lock used
+	// to publish commits and restored snapshots. CheckTx can be on a different block.
+	app.commitInfoMu.RLock()
+	defer app.commitInfoMu.RUnlock()
+
 	// use custom query multistore if provided
 	qms := app.qms
 	if qms == nil {
@@ -884,7 +890,7 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 	}
 
 	// branch the commit-multistore for safety
-	ctx := sdk.NewContext(cacheMS, app.checkState.ctx.BlockHeader(), true, app.logger).
+	ctx := sdk.NewContext(cacheMS, app.committedHeader, true, app.logger).
 		WithMinGasPrices(app.minGasPrices).
 		WithBlockHeight(height)
 

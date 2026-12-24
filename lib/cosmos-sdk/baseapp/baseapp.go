@@ -52,6 +52,7 @@ type BaseApp struct { //nolint: maligned
 	checkStateMu           sync.Mutex
 	pendingABCICommit      bool
 	commitInfoMu           sync.RWMutex
+	committedHeader        tmproto.Header
 	commitWaitSource       func() (time.Duration, bool)
 	restoreCommitWait      func()
 	committedNextBlockWait *abci.CommitWait
@@ -391,6 +392,7 @@ func (app *BaseApp) resetCheckStateFromStore() {
 			header.Time = info.Timestamp
 		}
 	}
+	app.committedHeader = header
 	app.setState(runTxModeCheck, header)
 }
 
