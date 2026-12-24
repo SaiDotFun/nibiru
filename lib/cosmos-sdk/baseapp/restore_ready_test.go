@@ -160,3 +160,60 @@ func TestRestoreMissingExtension(t *testing.T) {
 	require.Empty(t, dst.ListSnapshots(abci.RequestListSnapshots{}).Snapshots)
 	require.Zero(t, dst.Info(abci.RequestInfo{}).LastBlockHeight)
 }
+
+// IAVL snapshot chunks carry no timestamp. The embedded BFT node supplies
+// the verified block time and successor app hash before applying chunks.
+func TestRestoreVerifiedBlockTime(t *testing.T) {
+	cfg := SnapshotsConfig{blocks: 2, pruningOpts: pruningtypes.NewPruningOptions(pruningtypes.PruningNothing)}
+	src := NewBaseAppSuiteWithSnapshots(t, cfg).baseApp
+	snap, err := src.SnapshotManager().Create(2)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, snap.Chunks)
+	wire, err := snap.ToABCI()
+	require.NoError(t, err)
+	chunk, err := src.SnapshotManager().LoadChunk(snap.Height, snap.Format, 0)
+	require.NoError(t, err)
+
+	stamp := time.Unix(1_700_000_000, 42).UTC()
+	hash := src.LastCommitID().Hash
+	cfg.blocks = 0
+	for _, tc := range []struct {
+		name   string
+		height int64
+		hash   []byte
+		stamp  time.Time
+		ok     bool
+	}{
+		{"verified", 2, hash, stamp, true},
+		{"wrong height", 1, hash, stamp, false},
+		{"wrong hash", 2, []byte("other"), stamp, false},
+		{"empty time", 2, hash, time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := dbm.NewMemDB()
+			store := rootmulti.NewStore(db, defaultLogger())
+			dst := NewBaseAppSuiteWithSnapshots(t, cfg, func(app *baseapp.BaseApp) {
+				app.SetCMS(store)
+			}).baseApp
+			offer := dst.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: &wire, AppHash: hash})
+			require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
+			store.SetSnapshotHeader(tc.height, tc.hash, tc.stamp)
+			response := dst.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{Chunk: chunk})
+			if !tc.ok {
+				require.Equal(t, abci.ResponseApplySnapshotChunk_ABORT, response.Result)
+				require.Zero(t, dst.Info(abci.RequestInfo{}).LastBlockHeight)
+				return
+			}
+			require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, response.Result)
+			reopened := baseapp.NewBaseApp(t.Name(), defaultLogger(), db, nil)
+			reopened.MountStores(capKey1, capKey2)
+			require.NoError(t, reopened.LoadLatestVersion())
+			for _, app := range []*baseapp.BaseApp{dst, reopened} {
+				ctx, err := app.CreateQueryContext(0, false)
+				require.NoError(t, err)
+				require.Equal(t, stamp, ctx.BlockTime())
+				require.Equal(t, hash, app.LastCommitID().Hash)
+			}
+		})
+	}
+}

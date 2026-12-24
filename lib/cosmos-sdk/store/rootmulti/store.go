@@ -1,12 +1,14 @@
 package rootmulti
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"math"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	protoio "github.com/cosmos/gogoproto/io"
@@ -75,6 +77,13 @@ type Store struct {
 	interBlockCache     types.MultiStorePersistentCache
 	listeners           map[types.StoreKey][]types.WriteListener
 	commitHeader        cmtproto.Header
+	snapshotHeader      *snapshotHeader
+}
+
+type snapshotHeader struct {
+	height    int64
+	hash      []byte
+	timestamp time.Time
 }
 
 var (
@@ -901,6 +910,12 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 	return nil
 }
 
+// SetSnapshotHeader receives the verified time of block H and the app hash
+// from H+1. State sync calls it before supplying any chunks.
+func (rs *Store) SetSnapshotHeader(height int64, hash []byte, stamp time.Time) {
+	rs.snapshotHeader = &snapshotHeader{height, bytes.Clone(hash), stamp.UTC()}
+}
+
 // BeginRestore records an unfinished import outside the committed stores.
 func (rs *Store) BeginRestore() error {
 	if GetLatestVersion(rs.db) != 0 {
@@ -996,7 +1011,14 @@ loop:
 		importer.Close()
 	}
 
-	rs.flushMetadata(rs.db, int64(height), rs.buildCommitInfo(int64(height)))
+	info := rs.buildCommitInfo(int64(height))
+	if header := rs.snapshotHeader; header != nil {
+		if header.height != info.Version || !bytes.Equal(header.hash, info.Hash()) || header.timestamp.UnixNano() <= 0 {
+			return snapshottypes.SnapshotItem{}, fmt.Errorf("inconsistent verified header at snapshot height %d", height)
+		}
+		info.Timestamp = header.timestamp
+	}
+	rs.flushMetadata(rs.db, int64(height), info)
 	// The extension readers need access while the restore marker is still set.
 	return snapshotItem, rs.loadStores(int64(height), nil)
 }

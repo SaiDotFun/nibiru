@@ -119,13 +119,18 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 
 	db, home := tmdb.NewMemDB(), t.TempDir()
 	dst := open(db, home)
-	require.NoError(t, dst.SnapshotManager().Restore(*snapshot))
+	wire, err := snapshot.ToABCI()
+	require.NoError(t, err)
+	offer := dst.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: &wire, AppHash: commit.Hash})
+	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
+	dst.CommitMultiStore().(interface {
+		SetSnapshotHeader(int64, []byte, time.Time)
+	}).SetSnapshotHeader(commit.Version, commit.Hash, header.Time)
 	for i := uint32(0); i < snapshot.Chunks; i++ {
 		chunk, err := src.SnapshotManager().LoadChunk(snapshot.Height, snapshot.Format, i)
 		require.NoError(t, err)
-		done, err := dst.SnapshotManager().RestoreChunk(chunk)
-		require.NoError(t, err)
-		require.Equal(t, i+1 == snapshot.Chunks, done)
+		response := dst.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{Index: i, Chunk: chunk})
+		require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, response.Result)
 	}
 
 	expected := queryUpgradeSnapshot(t, src, src.NewUncachedContext(true, header))
@@ -135,7 +140,9 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 		for _, key := range a.GetStoreKeys() {
 			require.NotContains(t, retire.StoreUpgrades.Deleted, key.Name())
 		}
-		ctx := a.NewUncachedContext(true, header)
+		ctx, err := a.CreateQueryContext(0, false)
+		require.NoError(t, err)
+		require.Equal(t, header.Time, ctx.BlockTime())
 		versions := a.UpgradeKeeper.GetModuleVersionMap(ctx)
 		for _, name := range retire.StoreUpgrades.Deleted {
 			require.NotContains(t, versions, name)
@@ -184,6 +191,9 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 		a.Commit()
 	}
 	require.Equal(t, src.LastCommitID(), restarted.LastCommitID())
+	historical, err := restarted.CreateQueryContext(commit.Version, false)
+	require.NoError(t, err)
+	require.Equal(t, expected, queryUpgradeSnapshot(t, restarted, historical))
 	return src, restarted, header
 }
 
