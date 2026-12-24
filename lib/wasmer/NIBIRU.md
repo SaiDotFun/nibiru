@@ -35,6 +35,17 @@ They enlarge the guard and enforce the static reservation. Their specific
 relationship to the advisory is an inference from the patch, rather than an
 explicit statement in the advisory.
 
+Nibiru fills `CompiledFunction::maximum_stack_usage` in
+`lib/compiler-cranelift/src/compiler.rs` with the frame size Cranelift
+computed for the function. Upstream 7.4.2 fills it for Singlepass only. The
+v1 VM checks it against a fixed frame limit when it compiles a module.
+
+Nibiru restores FPCR in `canonicalize_nan` in
+`lib/compiler-singlepass/src/machine_arm64.rs` before the canonical value
+moves to its destination, which can be a store to linear memory that traps.
+Upstream 7.4.2 restores it after the move. The v1 VM test
+`float_control_state` checks the register across such a trap.
+
 `just rs test-wasmer` runs the retained library and compiler suites.
 `just rs test cosmwasm-vm` checks the v1 integration, including memory traps,
 gas limits, trap recovery, cache serialization, and the Sai perp fixture.
