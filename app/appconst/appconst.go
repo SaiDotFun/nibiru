@@ -14,6 +14,7 @@ import (
 
 	db "github.com/cometbft/cometbft-db"
 
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
 
 	wasm "github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -79,7 +80,7 @@ func RuntimeVersion() string {
 // EIP 155 Chain IDs for Nibiru
 const (
 	// SDK_CHAIN_ID_MAINNET is the CometBFT / Cosmos SDK chain ID for Nibiru mainnet.
-	SDK_CHAIN_ID_MAINNET = "cataclysm-1"
+	SDK_CHAIN_ID_MAINNET = cmttypes.NibiruMainnetChainID
 
 	ETH_CHAIN_ID_MAINNET int64 = 6900
 

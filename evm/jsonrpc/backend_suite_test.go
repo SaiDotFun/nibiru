@@ -3,7 +3,6 @@ package jsonrpc_test
 import (
 	"crypto/ecdsa"
 	"math/big"
-	"sync"
 	"testing"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
@@ -14,8 +13,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-
-	bankcli "github.com/NibiruChain/nibiru/v2/x/bank/client/cli"
 
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
 
@@ -35,26 +32,30 @@ import (
 
 func Test(t *testing.T) {
 	suite.Run(t, new(Suite))
-	suite.Run(t, new(BackendSuite))
-	suite.Run(t, new(NodeSuite))
+	// Both suites sign with their own accounts, so they can share blocks.
+	t.Run("BackendSuite", func(t *testing.T) {
+		t.Parallel()
+		suite.Run(t, new(BackendSuite))
+	})
+	t.Run("NodeSuite", func(t *testing.T) {
+		t.Parallel()
+		suite.Run(t, new(NodeSuite))
+	})
 }
 
 type BackendSuite struct {
 	testutil.LogRoutingSuite
 
-	cli localnet.CLI
+	cli       localnet.CLI // signs as the shared validator
+	cosmosCLI localnet.CLI // signs Cosmos txs that need no special authority
 
 	evmSenderPrivateKey *ecdsa.PrivateKey
 	evmSenderEthAddr    gethcommon.Address
-	evmSenderNibiAddr   sdk.AccAddress
 	backend             *jsonrpc.Backend
 	ethChainID          *big.Int
 	SuccessfulTxs       map[string]SuccessfulTx
 	accInfo             accInfoFixture
 }
-
-// testMutex is used to synchronize the tests which are broadcasting transactions concurrently
-var testMutex sync.Mutex
 
 var (
 	recipient    = evmtest.NewEthPrivAcc().EthAddr
@@ -83,32 +84,23 @@ func (s *BackendSuite) SetupSuite() {
 	s.ethChainID = appconst.GetEthChainID(localnet.ChainID)
 	s.SuccessfulTxs = make(map[string]SuccessfulTx)
 
-	testAccPrivateKey, _ := crypto.GenerateKey()
-	s.evmSenderPrivateKey = testAccPrivateKey
-	s.evmSenderEthAddr = crypto.PubkeyToAddress(testAccPrivateKey.PublicKey)
-	recipient = evmtest.NewEthPrivAcc().EthAddr
-	s.T().Logf("SetupSuite: Funding `s.evmSenderEthAddr`: %s", s.evmSenderEthAddr.Hex())
-	s.evmSenderNibiAddr = eth.EthAddrToNibiruAddr(s.evmSenderEthAddr)
-	funds := sdk.NewCoins(sdk.NewInt64Coin(eth.EthBaseDenom, 100_000_000))
-
-	txResp, err := s.cli.ExecTxCmd(
-		bankcli.NewTxCmd(),
-		[]string{"send", localnet.KeyName, s.evmSenderNibiAddr.String(), funds.String()},
-	)
+	// One account signs EVM txs and the other Cosmos txs, so neither has to
+	// track the other's nonce. Creating a FunToken costs 10,000 NIBI.
+	accounts, err := s.cli.NewAccounts(2, sdk.NewCoins(sdk.NewInt64Coin(eth.EthBaseDenom, 100_000_000_000)))
 	s.Require().NoError(err)
-	s.Require().NotEmpty(txResp.TxHash)
-	s.T().Logf(
-		"s.evmSenderEthAddr: %s, funds: %s, localnet validator: %s",
-		s.evmSenderEthAddr, funds, s.cli.FromAddr,
-	)
+	s.cosmosCLI = accounts[1]
+	s.evmSenderEthAddr = accounts[0].Account.EthAddr
+	s.evmSenderPrivateKey, err = accounts[0].Account.PrivKey.ToECDSA()
+	s.Require().NoError(err)
+	recipient = evmtest.NewEthPrivAcc().EthAddr
 
-	// ExecTxCmd returned the delivered funding transaction. Its block
-	// predates the transfer even if the localnet advances during setup.
-	s.Require().Positive(txResp.Height)
+	// The transfer below is not sent yet, so it lands after this height.
+	heightBeforeTransfer, err := s.cli.LatestHeight()
+	s.Require().NoError(err)
 	s.accInfo = accInfoFixture{
 		Recipient:                     recipient,
 		UnusedAddress:                 evmtest.NewEthPrivAcc().EthAddr,
-		RecipientBalanceBeforeBlock:   rpc.NewBlockNumber(big.NewInt(txResp.Height)),
+		RecipientBalanceBeforeBlock:   rpc.NewBlockNumber(big.NewInt(heightBeforeTransfer)),
 		ExpectedERC20InitialSupplyWei: erc20InitialSupplyWei(),
 	}
 
