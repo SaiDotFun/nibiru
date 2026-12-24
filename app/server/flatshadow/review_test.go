@@ -353,37 +353,49 @@ func TestReviewStartOnIAVLWithAFailingCopy(t *testing.T) {
 }
 
 // An unfinished import must not resume at a height that was rolled back.
-func TestReviewUnfinishedImportOfAnAbandonedBlock(t *testing.T) {
-	n := newNode(t)
-	n.blocks(2)
-	require.NoError(t, n.db.Close())
-	at2 := n.copyTo(t)
-	n.reopen()
+func TestReviewUnfinishedImport(t *testing.T) {
+	for _, rollback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rollback=%t", rollback), func(t *testing.T) {
+			n := newNode(t)
+			n.blocks(2)
+			require.NoError(t, n.db.Close())
+			at2 := n.copyTo(t)
+			n.reopen()
 
-	// Stop while the import of block 3 is unfinished.
-	reached, release := holdAt(t, "importing")
-	defer release()
-	s := n.start()
-	n.blocks(1)
-	<-reached
-	abandoned := n.app.LastCommitID()
-	s.cancel()
-	release()
-	require.NoError(t, s.Stop())
-	require.DirExists(t, s.path(checkpointName))
-	require.NoError(t, n.db.Close())
+			// Stop while the import of block 3 is unfinished.
+			reached, release := holdAt(t, "importing")
+			defer release()
+			s := n.start()
+			n.blocks(1)
+			<-reached
+			previous := n.app.LastCommitID()
+			s.cancel()
+			release()
+			require.NoError(t, s.Stop())
+			require.DirExists(t, s.path(checkpointName))
+			imported, height, err := s.copied()
+			require.NoError(t, err)
+			require.Equal(t, previous, imported)
+			require.Zero(t, height)
+			require.NoError(t, n.db.Close())
 
-	// Roll back to 2, then commit a different block 3 before the import goes on.
-	n.takeApp(at2)
-	n.time = n.time.Add(time.Hour)
-	n.reopen()
-	_, release2 := holdAt(t, "importing")
-	defer release2()
-	s = n.start()
-	n.blocks(1)
-	require.NotEqual(t, abandoned.Hash, n.app.LastCommitID().Hash)
-	release2()
+			if rollback {
+				n.takeApp(at2)
+				n.time = n.time.Add(time.Hour)
+			}
+			n.reopen()
+			_, release2 := holdAt(t, "importing")
+			defer release2()
+			s = n.start()
+			n.blocks(1)
+			if rollback {
+				require.NotEqual(t, previous.Hash, n.app.LastCommitID().Hash)
+			}
+			release2()
 
-	n.stopCaughtUp(s) // compares every record with IAVL
-	require.NoFileExists(t, filepath.Join(n.dir, differsFile))
+			n.stopCaughtUp(s) // compares every record with IAVL
+			require.NoFileExists(t, filepath.Join(n.dir, differsFile))
+			require.EqualValues(t, 3, n.importHeight(s))
+		})
+	}
 }
