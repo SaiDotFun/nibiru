@@ -1,0 +1,124 @@
+package baseapp_test
+
+import (
+	"errors"
+	"io"
+	"math/rand"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
+)
+
+// The extension spans a chunk boundary. Its restore starts after the store
+// has loaded and blocks on the rest of the payload until the second chunk.
+type splitExtension struct {
+	loaded chan struct{}
+	fail   bool
+}
+
+func (splitExtension) SnapshotName() string       { return "split" }
+func (splitExtension) SnapshotFormat() uint32     { return 1 }
+func (splitExtension) SupportedFormats() []uint32 { return []uint32{1} }
+
+func (splitExtension) SnapshotExtension(_ uint64, write func([]byte) error) error {
+	data := make([]byte, 1<<20)
+	r := rand.New(rand.NewSource(1))
+	for range 11 {
+		_, _ = r.Read(data)
+		if err := write(data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e splitExtension) RestoreExtension(_ uint64, _ uint32, read func() ([]byte, error)) error {
+	close(e.loaded)
+	for {
+		_, err := read()
+		if errors.Is(err, io.EOF) {
+			if e.fail {
+				return errors.New("failed extension")
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func TestRestoreReadiness(t *testing.T) {
+	cfg := SnapshotsConfig{blocks: 2, pruningOpts: pruningtypes.NewPruningOptions(pruningtypes.PruningNothing)}
+	src := NewBaseAppSuiteWithSnapshots(t, cfg).baseApp
+	m := src.SnapshotManager()
+	require.NoError(t, m.RegisterExtensions(splitExtension{}))
+	snap, err := m.Create(2)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, snap.Chunks)
+	wire, err := snap.ToABCI()
+	require.NoError(t, err)
+	cfg.blocks = 0
+	for _, test := range []struct {
+		name string
+		fail bool
+	}{{"success", false}, {"failed extension", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			dst := NewBaseAppSuiteWithSnapshots(t, cfg).baseApp
+			loaded := make(chan struct{})
+			require.NoError(t, dst.SnapshotManager().RegisterExtensions(splitExtension{loaded, test.fail}))
+			offer := dst.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: &wire})
+			require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
+			apply := func(i uint32) abci.ResponseApplySnapshotChunk_Result {
+				chunk, err := m.LoadChunk(snap.Height, snap.Format, i)
+				require.NoError(t, err)
+				return dst.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{Index: i, Chunk: chunk}).Result
+			}
+			require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, apply(0))
+			select {
+			case <-loaded:
+			case <-time.After(15 * time.Second):
+				t.Fatal("extension did not start")
+			}
+			require.EqualValues(t, 2, dst.LastBlockHeight())
+			unavailable := func() {
+				t.Helper()
+				info, err := dst.ABCIServer().Info(t.Context(), &abci.RequestInfo{})
+				require.NoError(t, err)
+				require.Zero(t, info.LastBlockHeight)
+				require.Zero(t, dst.Info(abci.RequestInfo{}).LastBlockHeight)
+				require.Empty(t, info.LastBlockAppHash)
+				require.Nil(t, info.NextBlockCommitWait)
+				for _, height := range []int64{0, 2} {
+					_, err := dst.CreateQueryContext(height, false)
+					require.ErrorIs(t, err, sdkerrors.ErrInvalidHeight)
+					raw := dst.Query(abci.RequestQuery{Path: "/store/" + capKey1.Name() + "/key", Data: []byte("x"), Height: height})
+					require.Equal(t, sdkerrors.ErrInvalidHeight.ABCICode(), raw.Code)
+				}
+				require.Equal(t, sdkerrors.ErrBlockCommitPending.ABCICode(), dst.CheckTx(abci.RequestCheckTx{}).Code)
+				_, _, err = dst.Simulate(nil)
+				require.ErrorIs(t, err, sdkerrors.ErrBlockCommitPending)
+			}
+			unavailable()
+			if test.fail {
+				require.Equal(t, abci.ResponseApplySnapshotChunk_ABORT, apply(1))
+				unavailable()
+				return
+			}
+			require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, apply(1))
+			info, err := dst.ABCIServer().Info(t.Context(), &abci.RequestInfo{})
+			require.NoError(t, err)
+			require.EqualValues(t, 2, info.LastBlockHeight)
+			require.Equal(t, src.LastCommitID().Hash, info.LastBlockAppHash)
+			ctx, err := dst.CreateQueryContext(0, false)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, ctx.BlockHeight())
+			require.NotEqual(t, sdkerrors.ErrBlockCommitPending.ABCICode(), dst.CheckTx(abci.RequestCheckTx{}).Code)
+		})
+	}
+}

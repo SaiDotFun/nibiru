@@ -7,6 +7,7 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -41,5 +42,9 @@ func TestQueryContextDuringCommit(t *testing.T) {
 		ctx, err := app.CreateQueryContext(0, false)
 		require.NoError(t, err)
 		require.Equal(t, ctx.BlockHeight(), ctx.BlockTime().Unix())
+		require.Equal(t, []byte{byte(ctx.BlockHeight())}, ctx.KVStore(key).Get([]byte("height")))
+		raw := app.Query(abci.RequestQuery{Path: "/store/counter/key", Data: []byte("height")})
+		require.Zero(t, raw.Code, raw.Log)
+		require.Equal(t, []byte{byte(raw.Height)}, raw.Value)
 	}
 }

@@ -23,8 +23,10 @@ func (app *BaseApp) ABCIServer() abci.Application { return abciServer{app} }
 func (s abciServer) Info(_ context.Context, req *abci.RequestInfo) (*abci.ResponseInfo, error) {
 	s.commitInfoMu.RLock()
 	defer s.commitInfoMu.RUnlock()
-	response := s.BaseApp.Info(*req)
-	response.NextBlockCommitWait = s.committedNextBlockWait
+	response := s.info()
+	if !s.restoring {
+		response.NextBlockCommitWait = s.committedNextBlockWait
+	}
 	return &response, nil
 }
 
@@ -111,7 +113,7 @@ func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 	// Direct CheckTx and simulation can bypass the consensus mempool. Close
 	// access to their shared state without waiting across ABCI calls.
 	app.checkStateMu.Lock()
-	if app.pendingABCICommit {
+	if app.pendingABCICommit || app.restoring {
 		app.checkStateMu.Unlock()
 		return nil, fmt.Errorf("cannot finalize block at height %d while a commit is pending", req.Height)
 	}

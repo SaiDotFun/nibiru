@@ -49,8 +49,11 @@ const (
 
 // BaseApp reflects the ABCI application implementation.
 type BaseApp struct { //nolint: maligned
-	checkStateMu           sync.Mutex
-	pendingABCICommit      bool
+	checkStateMu      sync.Mutex
+	pendingABCICommit bool
+	// Restore replaces the store asynchronously, before extensions finish.
+	// Readers hold either lock. Writers take checkStateMu then commitInfoMu.
+	restoring              bool
 	commitInfoMu           sync.RWMutex
 	committedHeader        tmproto.Header
 	commitWaitSource       func() (time.Duration, bool)
@@ -651,7 +654,7 @@ func (app *BaseApp) runTx(mode runTxMode, txBytes []byte) (gInfo sdk.GasInfo, re
 	case runTxModeCheck, runTxModeReCheck, runTxModeSimulate:
 		app.checkStateMu.Lock()
 		defer app.checkStateMu.Unlock()
-		if app.pendingABCICommit {
+		if app.pendingABCICommit || app.restoring {
 			return gInfo, nil, nil, 0, sdkerrors.ErrBlockCommitPending
 		}
 	}
