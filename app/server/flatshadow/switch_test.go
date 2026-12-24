@@ -40,7 +40,20 @@ func TestMain(m *testing.M) {
 	commitLimit = time.Minute
 	dir := os.Getenv(killDirEnv)
 	if dir == "" {
-		os.Exit(m.Run())
+		// EmptyAppOptions puts mapped Wasm modules under the working directory.
+		// Give each test process its own cache, including during parallel CI runs.
+		work, err := os.MkdirTemp("", "flatshadow-*")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.Chdir(work); err != nil {
+			panic(err)
+		}
+		code := m.Run()
+		if err := os.RemoveAll(work); err != nil {
+			panic(err)
+		}
+		os.Exit(code)
 	}
 	atStep = func(step string) {
 		if step == os.Getenv(killAtEnv) {
