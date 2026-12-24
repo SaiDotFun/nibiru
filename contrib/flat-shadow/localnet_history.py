@@ -69,7 +69,7 @@ def requests(evm, contract):
 
 
 def restart(options):
-    """Restart copies. Only the validators that completed backfill omit IAVL."""
+    """Restart disposable copies to test either source removal or retention."""
     source = Path(options.restart_from)
     known = json.loads((source / "answers.json").read_text())
     heights = sorted(int(h.split()[1]) for h in known)
@@ -85,14 +85,18 @@ def restart(options):
             raise lab.Failed("expected the four loopback peers")
         net = lab.Localnet(options.next_nibid, f"{options.home}/node{i}", f"127.0.0.{51+i}", f"node{i}")
         net.flags = ["--json-rpc.enable", "--json-rpc.enable-indexer", "--grpc.enable"]
-        omit = i in (0, 3)
+        omit = not options.prune and i in (0, 3)
         shutil.copytree(old, net.home, ignore=shutil.ignore_patterns("application.db") if omit else None)
         if omit:
             print("IAVL bytes omitted", i, lab.run("du", "-sB1", str(old / "data/application.db")))
         nets.append(net)
     try:
         for net in nets:
-            net.start_node(env={"NIBIRU_BACKFILL_MODE": "disabled"})
+            if options.prune:
+                net.start_node("--pruning", "custom", "--pruning-keep-recent", "140",
+                               "--pruning-interval", "10")
+            else:
+                net.start_node(env={"NIBIRU_BACKFILL_MODE": "disabled"})
         lab.wait_all(nets, 1)
         h = max(n.height() for n in nets)
         lab.wait_all(nets, h + 5)
@@ -104,14 +108,25 @@ def restart(options):
         evm.slots = {"balance": lab.run("cast", "index", "address", evm.addr, "3")}
         ask = requests(evm, contract)
         ask.known = known
+        if options.prune:
+            for net in nets[1:3]:
+                lab.until(net, lambda: len(publications(net)) >= 2, "published while pruning")
+                spans = publications(net)
+                print(net.signer, spans)
+                lab.check(int(spans[0]["cutoff"]) < int(spans[-1]["cutoff"]),
+                          f"{net.signer} cutoff advanced during conversion")
         for net in nets:
-            ask.same(net, heights + [h + 4])
+            if options.prune:
+                ask.pruned(net, heights[:2])
+                ask.same(net, [heights[-1], h + 4])
+            else:
+                ask.same(net, heights + [h + 4])
         for k in range(h, h + 6):
             lab.same([lab.returned(net, k) for net in nets], f"app hash {k}")
         lab.wait_all_sign(nets)
         for i, net in enumerate(nets):
             net.stop()
-            lab.check(Path(net.home, "data/application.db").exists() == (i in (1, 2)),
+            lab.check(Path(net.home, "data/application.db").exists() == (options.prune or i in (1, 2)),
                       f"V{i} retained the expected databases")
     finally:
         lab.kill(nets)
@@ -191,12 +206,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", required=True)
     parser.add_argument("--observe", type=int, help="sample ABCI latency in another process at this height and latest")
+    parser.add_argument("--prune", action="store_true", help="restart all copies with sources and a 140-block window")
     parser.add_argument("--restart-from", help="copy a stopped trial and omit IAVL for V0 and V3")
     parser.add_argument("--nibid")
     parser.add_argument("--next-nibid")
     options = parser.parse_args()
     if options.observe:
         return observe(options.home, options.observe)
+    if options.prune and not options.restart_from:
+        parser.error("--prune needs --restart-from")
     if options.restart_from and options.next_nibid:
         return restart(options)
     if not options.nibid or not options.next_nibid:
