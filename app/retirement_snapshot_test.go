@@ -77,6 +77,7 @@ func rehearseRetirement(t *testing.T, successor []byte) {
 		k := src.UpgradeKeeper
 		versions := k.GetModuleVersionMap(ctx)
 		versions["authz"], versions["devgas"], versions["feeibc"] = 2, 1, 1
+		versions["feegrant"] = 2
 		versions["unrelated-history"] = 17
 		k.SetModuleVersionMap(ctx, versions)
 		require.Error(t, k.DeleteModuleVersions(ctx, retire.StoreUpgrades.Deleted))

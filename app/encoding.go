@@ -7,6 +7,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 )
 
@@ -46,6 +47,8 @@ func MakeEncodingConfig() EncodingConfig {
 func RegisterRetiredTypes(registry types.InterfaceRegistry, amino *codec.LegacyAmino) {
 	authz.RegisterInterfaces(registry)
 	authz.RegisterLegacyAminoCodec(amino)
+	feegrant.RegisterInterfaces(registry)
+	feegrant.RegisterLegacyAminoCodec(amino)
 	devgastypes.RegisterInterfaces(registry)
 	devgastypes.RegisterLegacyAminoCodec(amino)
 }
