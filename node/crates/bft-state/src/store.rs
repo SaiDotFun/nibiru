@@ -1,3 +1,5 @@
+use std::fs::{self, File};
+use std::io;
 use std::path::Path;
 
 use nibiru_bft_types::proto::{abci, state as state_pb, types as pb, Message};
@@ -6,8 +8,8 @@ use nibiru_bft_types::{
     State, ValidatorSet,
 };
 use redb::{
-    Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition,
-    WriteTransaction,
+    CompactionMode, Database, DatabaseError, ReadTransaction, ReadableDatabase,
+    ReadableTable, TableDefinition, WriteTransaction,
 };
 
 use crate::error::ensure;
@@ -44,12 +46,58 @@ const PRUNE_AT_ONCE: i64 = 1_000;
 /// it returns. Readers see the last completed save and never wait for a writer.
 pub struct Store {
     db: Database,
+    discard_results: bool,
+}
+
+/// Opens a database, or creates it and its directory so that a power cut cannot
+/// take the new file away: its name is in the directory, which redb does not
+/// sync.
+pub fn open_database(path: &Path) -> Result<Database> {
+    let dir = directory(path);
+    create_directory(dir).map_err(redb::Error::Io)?;
+    let db = Database::create(path)?;
+    File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(redb::Error::Io)?;
+    Ok(db)
+}
+
+/// Gives the space of deleted entries back to the file system. Refuses a database
+/// that a node has open.
+pub fn compact_database(path: &Path) -> Result<()> {
+    let mut db = Database::open(path).map_err(|err| match err {
+        DatabaseError::DatabaseAlreadyOpen => Error::Invalid(
+            "a node is using this database, stop the node first".into(),
+        ),
+        err => err.into(),
+    })?;
+    db.compact(CompactionMode::default())?;
+    Ok(())
+}
+
+fn directory(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if dir != Path::new("") => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// Creates what is missing of `dir`, and syncs the name of each new directory.
+fn create_directory(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let above = directory(dir);
+    create_directory(above)?;
+    fs::create_dir(dir)?;
+    File::open(above)?.sync_all()
 }
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let store = Self {
-            db: Database::create(path)?,
+            db: open_database(path)?,
+            discard_results: false,
         };
         // Creates the tables, so that reads need not handle missing ones.
         store.write(|txn| {
@@ -70,6 +118,13 @@ impl Store {
             Ok(())
         })?;
         Ok(store)
+    }
+
+    /// From now on, keeps the results of the last block only. A restart needs
+    /// those.
+    pub fn discard_results(mut self) -> Self {
+        self.discard_results = true;
+        self
     }
 
     // Blocks
@@ -218,7 +273,19 @@ impl Store {
         height: i64,
         results: &abci::ResponseFinalizeBlock,
     ) -> Result<()> {
-        self.write(|txn| put(txn, RESULTS, height, results))
+        self.write(|txn| {
+            if self.discard_results {
+                let first = {
+                    let table = txn.open_table(RESULTS)?;
+                    let first = table.first()?;
+                    first.map_or(height, |(first, _)| first.value())
+                };
+                // The setting may be new, with many old results.
+                let below = height.min(first + PRUNE_AT_ONCE);
+                delete_below(txn, RESULTS, below)?;
+            }
+            put(txn, RESULTS, height, results)
+        })
     }
 
     pub fn results(

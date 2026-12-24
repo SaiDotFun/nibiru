@@ -243,6 +243,20 @@ func requireCranelift(tb testing.TB) {
 	require.Equal(tb, "cranelift", info.Compiler, "time only Cranelift")
 }
 
+// stakingWasmVars name the contract builds; tests skip unless all are set.
+var stakingWasmVars = []string{"STAKING_BENCH_X_STAKING", "STAKING_BENCH_X_SLASHING", "STAKING_BENCH_X_DISTRIBUTION"}
+
+// skipWithoutStakingWasm skips before requireCranelift, so a plain go test
+// with any libwasmvm skips instead of failing.
+func skipWithoutStakingWasm(tb testing.TB) {
+	tb.Helper()
+	for _, name := range stakingWasmVars {
+		if os.Getenv(name) == "" {
+			tb.Skipf("%s not set; see the top of staking_bench_test.go", name)
+		}
+	}
+}
+
 func benchWasmEnv(tb testing.TB, name string) []byte {
 	tb.Helper()
 	path := os.Getenv(name)
@@ -276,7 +290,7 @@ type stakingSetup struct {
 func newStakingBench(tb testing.TB, setup stakingSetup) *stakingBench {
 	tb.Helper()
 	codes := map[string][]byte{}
-	for _, name := range []string{"STAKING_BENCH_X_STAKING", "STAKING_BENCH_X_SLASHING", "STAKING_BENCH_X_DISTRIBUTION"} {
+	for _, name := range stakingWasmVars {
 		codes[name] = benchWasmEnv(tb, name)
 	}
 	sb := &stakingBench{n: &crossings{}, batchHooks: os.Getenv("STAKING_BENCH_BATCH_HOOKS") == "1",
@@ -655,6 +669,7 @@ func TestStakingBench(t *testing.T) {
 // BenchmarkStakingBlock times one block's staking-family work through the Go
 // modules and the contracts with pinned code and warm caches.
 func BenchmarkStakingBlock(bm *testing.B) {
+	skipWithoutStakingWasm(bm)
 	requireCranelift(bm)
 	sb := newStakingBench(bm, stakingSetup{})
 	for _, w := range stakingBlockWork() {

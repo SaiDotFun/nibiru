@@ -271,6 +271,16 @@ func TestXSlashingReadsMappedRecords(t *testing.T) {
 	require.Greater(t, infos, 0)
 	require.Greater(t, missedTotal, 0, "populate records missed votes")
 
+	// Imported records are the settled form: settle (m1, for genesis import)
+	// must leave every one of them as it is.
+	_, err = nibiru.WasmKeeper.Sudo(ctx, addr, []byte(`{"settle":{}}`))
+	require.NoError(t, err)
+	_, err = mapping.MapSlashing(store, func(k, v []byte) error {
+		require.Equal(t, string(v), string(nibiru.WasmKeeper.QueryRaw(ctx, addr, k)), "%q", k)
+		return nil
+	})
+	require.NoError(t, err)
+
 	// x-slashing keys evidence by a hash it computes itself; it must be Go's.
 	all := query[[]struct {
 		Hash     string               `json:"hash"`

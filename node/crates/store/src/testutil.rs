@@ -16,7 +16,9 @@ impl Rng {
     /// specially so that collisions and shared prefixes are common.
     pub fn bytes(&mut self, max: usize) -> Vec<u8> {
         let len = self.below(max + 1);
-        (0..len).map(|_| [0x00, 0x01, b'a', 0xFF][self.below(4)]).collect()
+        (0..len)
+            .map(|_| [0x00, 0x01, b'a', 0xFF][self.below(4)])
+            .collect()
     }
 }
 
@@ -26,20 +28,30 @@ pub fn collect(
     end: Option<&[u8]>,
     reverse: bool,
 ) -> Vec<Record> {
-    r.range(start, end, reverse).unwrap().map(|r| r.unwrap()).collect()
+    r.range(start, end, reverse)
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
 }
 
 /// Compares every record, both directions, and random reads and ranges.
-pub fn assert_same(got: &dyn KvRead, want: &dyn KvRead, rng: &mut Rng, max_key: usize) {
+pub fn assert_same(
+    got: &dyn KvRead,
+    want: &dyn KvRead,
+    rng: &mut Rng,
+    max_key: usize,
+) {
     for reverse in [false, true] {
         assert_eq!(
             collect(got, None, None, reverse),
             collect(want, None, None, reverse)
         );
         let (a, b) = (rng.bytes(max_key), rng.bytes(max_key));
-        for (start, end) in
-            [(Some(&a[..]), Some(&b[..])), (Some(&a[..]), None), (None, Some(&b[..]))]
-        {
+        for (start, end) in [
+            (Some(&a[..]), Some(&b[..])),
+            (Some(&a[..]), None),
+            (None, Some(&b[..])),
+        ] {
             assert_eq!(
                 collect(got, start, end, reverse),
                 collect(want, start, end, reverse),

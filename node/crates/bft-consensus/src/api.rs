@@ -97,12 +97,14 @@ impl Timeout {
     }
 }
 
-/// One event for the machine. `peer` is `None` for this node's own messages. The caller has already checked peer messages
-/// with `validate_basic`.
+/// One event for the machine. `peer` is `None` for this node's own messages. The
+/// caller has already checked peer messages with `validate_basic`.
 ///
 /// The driver writes `Proposal`, `BlockPart`, `Vote`, `PeerMaj23` and `Timeout`
-/// to the write-ahead log before passing them in, and syncs the log first when
-/// `peer` is `None`.
+/// to the write-ahead log before passing them in, and also syncs it for this
+/// node's own messages. It does not log a claim that changes nothing, and does
+/// not pass in a message that the log cannot take. So a replay of the log leads
+/// to the same state.
 #[derive(Clone, Debug)]
 pub enum Input {
     /// Begin round 0 at its start time. Send once, after log replay.
@@ -218,7 +220,8 @@ pub enum Action {
 /// Things that happened, for gossip, subscribers and metrics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Height, round or step changed. Gossiped as `NewRoundStep`.
+    /// Height, round or step changed, or the wait for more precommits began,
+    /// which keeps the step. Gossiped as `NewRoundStep`.
     NewRoundStep {
         height: i64,
         round: i32,

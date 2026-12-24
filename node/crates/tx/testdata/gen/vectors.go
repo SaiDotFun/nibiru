@@ -44,6 +44,7 @@ import (
 type Vector struct {
 	Name    string `json:"name"`
 	Tx      string `json:"tx"`
+	Types   string `json:"types,omitempty"`  // message types, for real transactions
 	Decode  string `json:"decode,omitempty"` // set only on failure
 	Basic   string `json:"basic,omitempty"`
 	Signers string `json:"signers,omitempty"`
@@ -69,6 +70,7 @@ type gen struct {
 	cfg    nibiruapp.EncodingConfig
 	schema *Schema
 	text   bool // keep sign bytes instead of their hash
+	chain  int64
 }
 
 // attempt runs fn and turns an error or panic into its ABCI code.
@@ -99,7 +101,14 @@ const (
 	testSequence = 9
 )
 
-func testKey() *secp256k1.PubKey {
+// signerKey is the first signer's key, or a fixed one when it has none.
+func signerKey(tx sdk.Tx) cryptotypes.PubKey {
+	infos := tx.(interface{ GetProtoTx() *txtypes.Tx }).GetProtoTx().AuthInfo.SignerInfos
+	if len(infos) > 0 && infos[0].PublicKey != nil {
+		if key, ok := infos[0].PublicKey.GetCachedValue().(cryptotypes.PubKey); ok {
+			return key
+		}
+	}
 	return &secp256k1.PubKey{Key: append([]byte{2}, make([]byte, 32)...)}
 }
 
@@ -132,11 +141,15 @@ func (g *gen) run(name string, bz []byte) Vector {
 		}
 		return g.digest([]byte(strings.Join(out, "\n"))), err
 	})
+	account, sequence := uint64(testAccount), uint64(testSequence)
+	if len(bz)%4 == 0 { // the sign document leaves out zeros
+		account, sequence = 0, 0
+	}
 	sign := func(mode signing.SignMode) string {
 		return attempt(func() (string, error) {
 			bz, err := g.cfg.TxConfig.SignModeHandler().GetSignBytes(mode, authsigning.SignerData{
-				Address: address, ChainID: testChain, AccountNumber: testAccount,
-				Sequence: testSequence, PubKey: testKey(),
+				Address: address, ChainID: testChain, AccountNumber: account,
+				Sequence: sequence, PubKey: signerKey(tx),
 			}, tx)
 			if err != nil {
 				return "", err
@@ -386,6 +399,20 @@ func (g *gen) coins() []sdk.Coin {
 	return out
 }
 
+// multiSignature nests other multisignatures among its parts. The number of
+// parts often differs from the number of sign modes.
+func (g *gen) multiSignature(depth int) []byte {
+	m := &cryptotypes.MultiSignature{}
+	for range g.rng.Intn(4) {
+		part := g.bytes(8)
+		if depth < 3 && g.rng.Intn(2) == 0 {
+			part = g.multiSignature(depth + 1)
+		}
+		m.Signatures = append(m.Signatures, part)
+	}
+	return marshal(m)
+}
+
 func (g *gen) tx(msgs ...*codectypes.Any) []byte {
 	body := &txtypes.TxBody{Messages: msgs, Memo: g.string(), TimeoutHeight: pick[uint64](g, 0, 0, 5)}
 	if g.rng.Intn(12) == 0 {
@@ -411,7 +438,7 @@ func (g *gen) tx(msgs ...*codectypes.Any) []byte {
 	for range max(g.rng.Intn(3), len(auth.SignerInfos)-g.rng.Intn(2)) {
 		sig := g.bytes(65)
 		if g.rng.Intn(2) == 0 {
-			sig = marshal(&cryptotypes.MultiSignature{Signatures: [][]byte{g.bytes(8), g.bytes(8)}})
+			sig = g.multiSignature(0)
 		}
 		raw.Signatures = append(raw.Signatures, sig)
 	}
@@ -503,6 +530,62 @@ func (g *gen) handmade() []Vector {
 	add("not a message", tx(sized(1, wrap("/cosmos.crypto.secp256k1.PubKey", nil)), auth))
 	add("empty type URL", tx(sized(1, sized(2, nil)), auth))
 	add("fee merged", tx(body, join(auth, sized(2, sized(3, []byte("payer"))))))
+	// A malformed nested multisignature before a mode that has no signature.
+	key, err := codectypes.NewAnyWithValue(&multisig.LegacyAminoPubKey{Threshold: 1})
+	must(err)
+	single := &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Single_{Single: &txtypes.ModeInfo_Single{Mode: 1}}}
+	multi := func(modes ...*txtypes.ModeInfo) *txtypes.ModeInfo {
+		return &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Multi_{Multi: &txtypes.ModeInfo_Multi{ModeInfos: modes}}}
+	}
+	signed := func(mode *txtypes.ModeInfo, parts ...[]byte) []byte {
+		info := &txtypes.AuthInfo{
+			Fee:         &txtypes.Fee{GasLimit: 100},
+			SignerInfos: []*txtypes.SignerInfo{{PublicKey: key, ModeInfo: mode}},
+		}
+		sig := marshal(&cryptotypes.MultiSignature{Signatures: parts})
+		return join(sized(1, body), sized(2, marshal(info)), sized(3, sig))
+	}
+	add("malformed part before a missing one", signed(multi(multi(single), single), []byte("junk")))
+	add("missing part", signed(multi(single, single), []byte("a")))
+	add("missing part before a malformed one", signed(multi(single, multi(single)), []byte("a")))
+	// Keys sent in an unusual encoding. A payer lets the signer use direct-aux.
+	payer := sized(2, join(field(2, 0, 100), sized(3, []byte(sdk.AccAddress(make([]byte, 32)).String()))))
+	aux := func(name string, key []byte) {
+		add("aux "+name, tx(body, join(sized(1, sized(1, key)), payer)))
+	}
+	point := append([]byte{2}, make([]byte, 32)...)
+	const secpURL = "/cosmos.crypto.secp256k1.PubKey"
+	unusual := wrap(secpURL, join(sized(1, nil), sized(1, point)))
+	aux("key", wrap(secpURL, sized(1, point)))
+	aux("key set twice", unusual)
+	for _, member := range [][]byte{unusual, wrap(secpURL, sized(1, point))} {
+		group := wrap("/cosmos.crypto.multisig.LegacyAminoPubKey", join(sized(2, member), field(1, 0, 1)))
+		aux("multisig", group)
+		aux("nested multisig", wrap("/cosmos.crypto.multisig.LegacyAminoPubKey", join(field(1, 0, 1), sized(2, group))))
+	}
+	aux("ed25519 key", wrap("/cosmos.crypto.ed25519.PubKey", sized(1, make([]byte, 32))))
+	aux("ethereum key", wrap("/ethermint.crypto.v1.ethsecp256k1.PubKey", sized(1, point)))
+	aux("module credential", wrap("/cosmos.auth.v1beta1.ModuleCredential",
+		join(sized(2, []byte("b")), sized(1, []byte("a")), sized(2, nil))))
+	// Go drops the bits of a varint above 64 in this message.
+	long := func(b byte) []byte {
+		return append([]byte{b | 0x80}, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7e)
+	}
+	sigs := map[string][]byte{
+		"long tag": join(long(0x0a), []byte{1, 'a'}), "long length": join([]byte{0x0a}, long(1), []byte("a")),
+		"unknown field": join(sized(1, []byte("a")), sized(2, nil)), "cut short": {0x0a, 2, 'a'},
+	}
+	for _, name := range sortedKeys(sigs) {
+		info := &txtypes.AuthInfo{SignerInfos: []*txtypes.SignerInfo{{PublicKey: key, ModeInfo: multi(single)}}}
+		add("multisignature "+name, join(sized(1, body), sized(2, marshal(info)), sized(3, sigs[name])))
+	}
+	x, y := elliptic.P256().ScalarBaseMult([]byte{1})
+	for prefix := range byte(7) {
+		point := elliptic.MarshalCompressed(elliptic.P256(), x, y)
+		point[0] = prefix
+		info := sized(1, sized(1, wrap("/cosmos.crypto.secp256r1.PubKey", sized(1, point))))
+		add(fmt.Sprintf("secp256r1 key prefix %d", prefix), tx(body, join(info, auth)))
+	}
 	bad := []byte("a\xff\xc3b\xe2\x82")
 	add("invalid UTF-8 memo", tx(join(body, sized(2, bad)), auth))
 	add("invalid UTF-8 recipient", tx(sized(1, wrap(sendURL, join(
@@ -555,6 +638,11 @@ func (g *gen) handmade() []Vector {
 		must(err)
 		sign(name, msg)
 	}
+	add("amino validator without commission limits", tx(sized(1, wrap("/cosmos.staking.v1beta1.MsgCreateValidator", join(
+		sized(2, join(sized(1, []byte("1")), sized(2, nil))), sized(3, []byte("1")),
+		sized(4, []byte(from.String())), sized(5, []byte(sdk.ValAddress(from).String())),
+		sized(6, wrap("/cosmos.crypto.ed25519.PubKey", sized(1, make([]byte, 32)))),
+		sized(7, join(sized(1, []byte("unibi")), five))))), auth))
 	member := &secp256k1.PubKey{Key: append([]byte{3}, make([]byte, 32)...)}
 	keys := map[string]cryptotypes.PubKey{
 		"validator with ed25519 key":  &ed25519.PubKey{Key: make([]byte, 32)},
@@ -571,29 +659,64 @@ func (g *gen) handmade() []Vector {
 	return out
 }
 
+func (g *gen) ethVector(name string, bz []byte, negative bool) EthVector {
+	v := EthVector{Name: name, Msg: hex.EncodeToString(bz)}
+	decoded := &evm.MsgEthereumTx{}
+	must(g.cfg.Codec.Unmarshal(bz, decoded))
+	check := func(kind evm.TxGasKind) string {
+		return attempt(func() (string, error) {
+			_, _, err := decoded.Validate(kind)
+			return "ok", err
+		})
+	}
+	v.Default, v.ZeroGas = check(evm.TxGasKind_Default), check(evm.TxGasKind_ZeroGas)
+	if !negative {
+		tx := decoded.AsTransaction()
+		v.Hash = tx.Hash().Hex()
+		v.Sender = "sdk/24"
+		signer := gethcore.MakeSigner(evm.EthereumConfig(big.NewInt(g.chain)), big.NewInt(1), 1)
+		if from, err := signer.Sender(tx); err == nil {
+			v.Sender = strings.ToLower(from.Hex())
+		}
+	}
+	return v
+}
+
+// RawTx is one transaction from a block, as mainnet.py writes it.
+type RawTx struct {
+	Height int64  `json:"height"`
+	Index  int    `json:"index"`
+	Tx     []byte `json:"tx"`
+}
+
+// realVectors records what Go does with transactions from a chain.
+func (g *gen) realVectors(txs []RawTx) (out []Vector, ethereum []EthVector) {
+	for _, raw := range txs {
+		name := fmt.Sprintf("%d/%d", raw.Height, raw.Index)
+		v := g.run(name, raw.Tx)
+		tx, err := g.cfg.TxConfig.TxDecoder()(raw.Tx)
+		if err != nil {
+			v.Types = err.Error()
+			out = append(out, v)
+			continue
+		}
+		types := []string{}
+		for _, msg := range tx.GetMsgs() {
+			types = append(types, sdk.MsgTypeURL(msg))
+			if msg, ok := msg.(*evm.MsgEthereumTx); ok {
+				ethereum = append(ethereum, g.ethVector(name, marshal(msg), false))
+			}
+		}
+		v.Types = strings.Join(types, " ")
+		out = append(out, v)
+	}
+	return out, ethereum
+}
+
 func (g *gen) ethVectors(n int) []EthVector {
 	out := []EthVector{}
 	add := func(name string, bz []byte, negative bool) {
-		v := EthVector{Name: name, Msg: hex.EncodeToString(bz)}
-		decoded := &evm.MsgEthereumTx{}
-		must(g.cfg.Codec.Unmarshal(bz, decoded))
-		check := func(kind evm.TxGasKind) string {
-			return attempt(func() (string, error) {
-				_, _, err := decoded.Validate(kind)
-				return "ok", err
-			})
-		}
-		v.Default, v.ZeroGas = check(evm.TxGasKind_Default), check(evm.TxGasKind_ZeroGas)
-		if !negative {
-			tx := decoded.AsTransaction()
-			v.Hash = tx.Hash().Hex()
-			v.Sender = "sdk/24"
-			signer := gethcore.MakeSigner(evm.EthereumConfig(big.NewInt(6930)), big.NewInt(1), 1)
-			if from, err := signer.Sender(tx); err == nil {
-				v.Sender = strings.ToLower(from.Hex())
-			}
-		}
-		out = append(out, v)
+		out = append(out, g.ethVector(name, bz, negative))
 	}
 	capped := func(caps ...[]byte) []byte {
 		value := join(sized(1, []byte("6930")), join(caps...), field(5, 0, 100))

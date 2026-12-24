@@ -22,7 +22,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
 	genutilcli "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/client/cli"
 
 	"github.com/NibiruChain/nibiru/v2/app"
@@ -119,7 +118,7 @@ func NewRootCmdNamed(name string) (*cobra.Command, app.EncodingConfig) {
 
 /*
 'initRootCmd' adds keybase, auxiliary RPC, query, and transaction (tx) child
-commands, then builds the rosetta root command given a protocol buffers
+commands given a protocol buffers
 serializer/deserializer.
 
 Args:
@@ -151,12 +150,6 @@ func initRootCmd(rootCmd *cobra.Command, encodingConfig app.EncodingConfig) {
 	})
 
 	setRootRowShorts(rootCmd)
-
-	// TODO add rosettaj
-	// add rosetta
-	// rootCmd.AddCommand(
-	//	server.RosettaCommand(
-	//		encodingConfig.InterfaceRegistry, encodingConfig.Codec))
 }
 
 // newNodeCommands builds a fresh copy of every command for operating a node.
@@ -184,9 +177,7 @@ func newNodeCommands(encodingConfig app.EncodingConfig) []*cobra.Command {
 }
 
 // Implements the servertypes.ModuleInitFlags interface
-func addModuleInitFlags(startCmd *cobra.Command) {
-	crisis.AddModuleInitFlags(startCmd)
-}
+func addModuleInitFlags(*cobra.Command) {}
 
 // genesisCommand builds genesis-related `simd genesis` command. Users may provide application specific commands as a parameter
 func genesisCommand(encodingConfig app.EncodingConfig, cmds ...*cobra.Command) *cobra.Command {

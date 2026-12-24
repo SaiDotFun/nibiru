@@ -65,7 +65,8 @@ mod tests {
     #[test]
     fn matches_the_go_commit_info_hash() {
         let vectors: Vec<Vector> =
-            serde_json::from_str(include_str!("../testdata/app_hash.json")).unwrap();
+            serde_json::from_str(include_str!("../testdata/app_hash.json"))
+                .unwrap();
         assert_eq!(vectors.len(), 9);
         for v in vectors {
             let stores = v

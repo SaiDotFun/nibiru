@@ -1,51 +1,70 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nibiru_bft_state::SocketClient;
 use nibiru_bft_types::proto::abci::*;
+use nibiru_bft_types::Bytes;
 use nibiru_node_abci::Application;
 use nibiru_node_types::{Error as AppError, Result as AppResult};
 use serde_json::Value;
 
-use crate::{Config, Node};
+use crate::test_locks::{released, spawn};
+use crate::validator_test::public_key;
+use crate::{Config, Node, Role};
+
+/// The first of 20 ports that no other test of this process uses. They are below
+/// those that systems give to outgoing connections. The process number makes it
+/// unlikely that two test runs at the same time get the same ones.
+pub(crate) fn ports() -> u16 {
+    static BLOCKS: AtomicU32 = AtomicU32::new(0);
+    let block = BLOCKS.fetch_add(1, Ordering::Relaxed);
+    let block = std::process::id().wrapping_add(block) % 1000;
+    10_000 + block as u16 * 20
+}
 
 /// The Go validators of `testdata/localnet`. They stop when this is dropped,
 /// because their standard input closes.
-struct Localnet {
+pub(crate) struct Localnet {
     process: Child,
-    rpc: String,
+    pub(crate) rpc: String,
+    /// Where the first Go node serves its metrics.
+    pub(crate) metrics: String,
     _stdout: BufReader<ChildStdout>,
 }
 
 impl Localnet {
-    fn start(home: &std::path::Path) -> Self {
-        let mut process = Command::new("go")
-            .args(["run", "./node/crates/bft-node/testdata/localnet"])
+    pub(crate) fn start(home: &std::path::Path, args: &[&str]) -> Self {
+        let mut go = Command::new("go");
+        go.args(["run", "./node/crates/bft-node/testdata/localnet"])
             .arg(home)
+            .arg(ports().to_string())
+            .args(args)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("go is installed");
+            .stdout(Stdio::piped());
+        let mut process = spawn(&mut go).expect("go is installed");
         let mut stdout = BufReader::new(process.stdout.take().unwrap());
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
-        let rpc = line
+        let (rpc, metrics) = line
             .trim()
             .strip_prefix("ready ")
-            .expect("localnet starts")
-            .into();
+            .and_then(|addrs| addrs.split_once(' '))
+            .expect("localnet starts");
+        let (rpc, metrics) = (rpc.into(), metrics.into());
         Self {
             process,
             rpc,
+            metrics,
             _stdout: stdout,
         }
     }
 
-    fn get(&self, path: &str) -> Value {
+    pub(crate) fn get(&self, path: &str) -> Value {
         let mut stream = TcpStream::connect(&self.rpc).unwrap();
         write!(stream, "GET /{path} HTTP/1.0\r\nHost: localnet\r\n\r\n")
             .unwrap();
@@ -55,7 +74,7 @@ impl Localnet {
         serde_json::from_str::<Value>(body).unwrap()["result"].take()
     }
 
-    async fn reach(&self, height: i64) {
+    pub(crate) async fn reach(&self, height: i64) {
         let start = Instant::now();
         while self.height() < height {
             assert!(
@@ -67,7 +86,7 @@ impl Localnet {
         }
     }
 
-    fn height(&self) -> i64 {
+    pub(crate) fn height(&self) -> i64 {
         let status = self.get("status");
         let height = &status["sync_info"]["latest_block_height"];
         height.as_str().unwrap().parse().unwrap()
@@ -81,12 +100,12 @@ impl Drop for Localnet {
     }
 }
 
-async fn start(config: &Config) -> Node {
+pub(crate) async fn start(config: &Config, role: Role) -> Node {
     let app = SocketClient::connect(&config.base.proxy_app).unwrap();
-    Node::start(config, Arc::new(app)).await.unwrap()
+    Node::start(config, Arc::new(app), role).await.unwrap()
 }
 
-async fn reach(net: &Localnet, node: &Node, height: i64) {
+pub(crate) async fn reach(net: &Localnet, node: &Node, height: i64) {
     let start = Instant::now();
     while node.store.state().unwrap().unwrap().last_block_height < height {
         assert!(
@@ -111,7 +130,7 @@ async fn follows_a_go_localnet() {
         .try_init()
         .ok();
     let home = tempfile::tempdir().unwrap();
-    let net = Localnet::start(home.path());
+    let net = Localnet::start(home.path(), &[]);
     let config = Config::load(home.path()).unwrap();
 
     // Without this, a network that makes no blocks looks like our fault.
@@ -121,14 +140,15 @@ async fn follows_a_go_localnet() {
     let unknown = format!("{}@no-such-host.invalid:26656", "00".repeat(20));
     config.p2p.persistent_peers =
         format!("{unknown},{}", config.p2p.persistent_peers);
-    let node = start(&config).await;
+    let node = start(&config, Role::Follower).await;
     let first = net.height() + 5;
     reach(&net, &node, first).await;
     node.stop().await.unwrap();
+    released();
 
     // The network moves on, so this start has blocks to catch up with.
     net.reach(first + 10).await;
-    let node = start(&config).await;
+    let node = start(&config, Role::Follower).await;
     let last = net.height() + 5;
     reach(&net, &node, last).await;
     let store = node.store.clone();
@@ -202,11 +222,11 @@ impl Application for Failing {
 #[tokio::test(flavor = "multi_thread")]
 async fn ends_when_the_application_fails() {
     let home = tempfile::tempdir().unwrap();
-    let net = Localnet::start(home.path());
+    let net = Localnet::start(home.path(), &[]);
     let config = Config::load(home.path()).unwrap();
     let app = SocketClient::connect(&config.base.proxy_app).unwrap();
     let app = Arc::new(Failing(app));
-    let mut node = Node::start(&config, app).await.unwrap();
+    let mut node = Node::start(&config, app, Role::Follower).await.unwrap();
     let addr = config.listen().unwrap().unwrap();
     assert!(TcpListener::bind(addr).is_err(), "the node listens");
     net.reach(6).await;
@@ -221,4 +241,72 @@ async fn ends_when_the_application_fails() {
     let stopped = tokio::time::timeout(Duration::from_secs(10), node.stop());
     stopped.await.expect("stops").unwrap();
     assert_eq!(store.state().unwrap().unwrap().last_block_height, 4);
+}
+
+/// A transaction given to this node gets into a block that a Go validator
+/// proposes, and one given to a Go validator gets into a block that this node
+/// proposes.
+#[tokio::test(flavor = "multi_thread")]
+async fn exchanges_transactions_with_go() {
+    let home = tempfile::tempdir().unwrap();
+    let net = Localnet::start(home.path(), &["validator"]);
+    let config = Config::load(home.path()).unwrap();
+    // Before the node starts, which needs the lock of the key.
+    let me = public_key(&config).address();
+    let node = start(&config, Role::Validator).await;
+    let pool = node.txs.clone();
+
+    let (mut sent, mut received) = (false, false);
+    let mut height = 1;
+    let begin = Instant::now();
+    while !(sent && received) {
+        assert!(
+            begin.elapsed() < Duration::from_secs(60),
+            "at {height}: sent {sent}, received {received}"
+        );
+        reach(&net, &node, height).await;
+        let block = node.store.block(height).unwrap().unwrap();
+        let ours = block.header.proposer_address[..] == me[..];
+        let given_here = |tx: &Bytes| tx.starts_with(b"ours");
+        sent |= !ours && block.txs.iter().any(given_here);
+        received |= ours && !block.txs.iter().all(given_here);
+
+        let (pool, tx) = (pool.clone(), format!("ours{height}=1"));
+        let answer =
+            tokio::task::spawn_blocking(move || pool.check_tx(tx.into(), None));
+        assert_eq!(answer.await.unwrap().unwrap().code, 0);
+        height += 1;
+    }
+    node.stop().await.unwrap();
+}
+
+/// A transaction given to a follower reaches the validators, and leaves the
+/// follower's pool with the block that has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_passes_transactions_to_validators() {
+    let home = tempfile::tempdir().unwrap();
+    let net = Localnet::start(home.path(), &[]);
+    let config = Config::load(home.path()).unwrap();
+    let node = start(&config, Role::Follower).await;
+    reach(&net, &node, 2).await;
+
+    let pool = node.txs.clone();
+    let answer = tokio::task::spawn_blocking(move || {
+        pool.check_tx("follower=1".into(), None)
+    });
+    assert_eq!(answer.await.unwrap().unwrap().code, 0);
+
+    let query = format!("abci_query?data=0x{}", hex::encode("follower"));
+    let begin = Instant::now();
+    while net.get(&query)["response"]["value"].is_null() || node.txs.size().0 > 0
+    {
+        assert!(
+            begin.elapsed() < Duration::from_secs(60),
+            "Go says {}, {} transactions wait here",
+            net.get(&query),
+            node.txs.size().0
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    node.stop().await.unwrap();
 }

@@ -16,6 +16,7 @@ pub struct Peer {
     address: NetAddress,
     outbound: bool,
     persistent: bool,
+    unconditional: bool,
     conn: Conn,
     height: AtomicI64,
     waiting: Arc<Semaphore>,
@@ -28,6 +29,7 @@ impl Peer {
         address: NetAddress,
         outbound: bool,
         persistent: bool,
+        unconditional: bool,
         conn: Conn,
     ) -> Self {
         Self {
@@ -35,6 +37,7 @@ impl Peer {
             address,
             outbound,
             persistent,
+            unconditional,
             conn,
             height: AtomicI64::new(0),
             waiting: Arc::new(Semaphore::new(MAX_WAITING)),
@@ -62,6 +65,11 @@ impl Peer {
 
     pub fn is_persistent(&self) -> bool {
         self.persistent
+    }
+
+    /// Whether limits on the number of peers leave this one out.
+    pub fn is_unconditional(&self) -> bool {
+        self.unconditional
     }
 
     /// The height the peer last reported to consensus, or 0. The mempool and

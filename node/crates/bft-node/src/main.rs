@@ -1,13 +1,18 @@
-//! `nibiru-bft-node HOME` follows the chain of a node home that Go's `init`
-//! made, on the application at `proxy_app`.
+//! `nibiru-bft-node [--validator] HOME` runs a node home that Go's `init` made,
+//! on the application at `proxy_app`. Without the flag it only follows the chain.
+//!
+//! `nibiru-bft-node --compact HOME` shrinks the block database of a stopped node.
+
+mod log;
 
 use std::future::Future;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nibiru_bft_node::{Config, Node, Result};
+use nibiru_bft_node::{compact, Config, Node, Result, Role};
 use nibiru_bft_state::SocketClient;
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -15,17 +20,37 @@ use tokio::signal::unix::{signal, SignalKind};
 const RETRY: Duration = Duration::from_secs(3);
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .init();
-    let mut args = std::env::args_os().skip(1);
-    let (Some(home), None) = (args.next(), args.next()) else {
-        return Err("usage: nibiru-bft-node HOME".into());
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            // A returned error would be printed with quotes and escapes.
+            eprintln!("Error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (role, home) = match &args[..] {
+        [home] => (Role::Follower, home),
+        [flag, home] if flag == "--validator" => (Role::Validator, home),
+        [flag, home] if flag == "--compact" => {
+            let (before, after) = compact(&Config::load(&PathBuf::from(home))?)?;
+            println!("block database: {before} bytes before, {after} now");
+            return Ok(());
+        }
+        _ => {
+            return Err(
+                "usage: nibiru-bft-node [--validator | --compact] HOME".into()
+            )
+        }
     };
     let config = Config::load(&PathBuf::from(home))?;
+    log::init(&config.base.log_level, &config.base.log_format)?;
     let app = Arc::new(connect(&config.base.proxy_app, RETRY).await?);
-    let mut node = Node::start(&config, app).await?;
+    let mut node = Node::start(&config, app, role).await?;
     tokio::select! {
         ended = node.wait() => ended,
         () = stop_request()? => {

@@ -286,6 +286,7 @@ func (sb *stakingBench) branchCost(tb testing.TB, op, check blockOp) scenarioCos
 // the measured block and its gas, crossings, store access and staking
 // effects.
 func TestStakingScenarios(t *testing.T) {
+	skipWithoutStakingWasm(t)
 	requireCranelift(t)
 	for _, sc := range stakingScenarios() {
 		t.Run(sc.name, func(t *testing.T) {

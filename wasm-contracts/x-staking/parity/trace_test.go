@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	sdkerrors "cosmossdk.io/errors"
+	sdkioerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	"github.com/stretchr/testify/require"
 
@@ -246,7 +246,7 @@ func (f *fixture) record(s step, call func(ctx sdk.Context) (any, error)) {
 		data, err := call(ctx)
 		if err != nil {
 			s.Error = "other"
-			codespace, code, _ := sdkerrors.ABCIInfo(err, false)
+			codespace, code, _ := sdkioerrors.ABCIInfo(err, false)
 			if code != 1 {
 				s.Error = fmt.Sprintf("%s/%d", codespace, code)
 			}

@@ -1,6 +1,7 @@
 //! One node with an application that can fail at chosen points.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
@@ -29,6 +30,8 @@ pub struct App {
     pub committed: Mutex<Vec<(i64, Bytes)>>,
     pending: Mutex<Option<(i64, Bytes)>>,
     pub fail_at: Mutex<Option<FailAt>>,
+    /// More gas for each transaction than its size.
+    pub extra_gas: AtomicI64,
     pub finalized: Mutex<Vec<RequestFinalizeBlock>>,
     pub log: Log,
 }
@@ -105,7 +108,7 @@ impl Application for App {
         let app_hash = Bytes::copy_from_slice(&hash);
         *self.pending.lock().unwrap() = Some((request.height, app_hash.clone()));
         let result = |tx: &Bytes| ExecTxResult {
-            gas_used: tx.len() as i64,
+            gas_used: tx.len() as i64 + self.extra_gas.load(SeqCst),
             ..Default::default()
         };
         let response = ResponseFinalizeBlock {
