@@ -15,16 +15,24 @@ use serde_json::value::RawValue;
 
 use crate::error::{no_such_code, no_such_contract, sdk, wasm, Error, Result};
 use crate::gojson::{self, object, Bytes, Raw};
-use crate::host::{Branch, Ctx, State, WasmHost};
+use crate::host::{Branch, Chain, Ctx, State, WasmHost};
 use crate::{address, keys, wire};
 
 /// A query that the rest of the node answers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChainQuery {
+    /// A custom query, in JSON. `role` is the calling contract's, or empty.
+    Custom {
+        role: String,
+        data: String,
+    },
     Bank(BankQuery),
     Staking(StakingQuery),
     Distribution(DistributionQuery),
-    Stargate { path: String, data: Vec<u8> },
+    Stargate {
+        path: String,
+        data: Vec<u8>,
+    },
 }
 
 object! {
@@ -171,8 +179,11 @@ fn parse_address(text: &str) -> Result<Vec<u8>> {
 }
 
 /// Answers a custom query of a contract that has a role: the address of the
-/// contract with another role, or null. Any other contract gets `None`.
+/// contract with another role, or null. The chain gets the other queries of
+/// such a contract. A contract without a role gets `None`.
 fn role_query(
+    chain: &dyn Chain,
+    ctx: &Ctx,
     state: &mut State,
     caller: &[u8],
     query: &Request,
@@ -189,10 +200,12 @@ fn role_query(
     let fields = fields.unwrap_or_default();
     let query = match fields.get("x_contract") {
         Some(query) if fields.len() == 1 => query,
-        // The queries that Go answers for single roles are not ported yet.
         _ => {
-            let role = String::from_utf8_lossy(&role);
-            return Err(unsupported(&format!("custom query for {role}")));
+            let query = ChainQuery::Custom {
+                role: String::from_utf8_lossy(&role).into_owned(),
+                data: query.clone(),
+            };
+            return chain.query(ctx, state.store, state.gas, &query).map(Some);
         }
     };
     let query: XContract =
@@ -235,7 +248,7 @@ impl WasmHost {
                 gas: &mut limited,
                 events: &mut Vec::new(),
             };
-            match role_query(state, caller, &query) {
+            match role_query(&*self.chain, ctx, state, caller, &query) {
                 Ok(None) => self.answer(ctx, state, query),
                 Ok(Some(answer)) => Ok(answer),
                 Err(error) => Err(error),
@@ -265,8 +278,9 @@ impl WasmHost {
             bank_query(query)
                 .map(ChainQuery::Bank)
                 .ok_or_else(|| unsupported("unknown BankQuery variant"))?
-        } else if query.custom.0.is_some() {
-            return Err(unsupported("custom"));
+        } else if let Some(data) = query.custom.0 {
+            let role = String::new();
+            ChainQuery::Custom { role, data }
         } else if query.ibc.is_some() {
             return Err(unsupported("unknown IBCQuery variant"));
         } else if let Some(query) = query.staking {
@@ -436,9 +450,10 @@ fn parse_module_keys(request: &[u8]) -> Option<Vec<(&'static str, &[u8])>> {
 #[cfg(test)]
 mod tests {
     use nibiru_node_store::Overlay;
-    use nibiru_node_types::MemStore;
+    use nibiru_node_types::{BlockCtx, MemStore};
 
     use super::*;
+    use crate::vectors_test::TestChain;
 
     #[test]
     fn contracts_with_a_role_find_each_other() {
@@ -456,7 +471,9 @@ mod tests {
                 gas: &mut gas,
                 events: &mut vec![],
             };
-            let answer = role_query(state, caller, &request);
+            let block = BlockCtx::default();
+            let ctx = &Ctx::new(&block);
+            let answer = role_query(&TestChain, ctx, state, caller, &request);
             let answer =
                 answer.map(|a| a.map(|a| String::from_utf8(a).unwrap()));
             (answer.map_err(|e| e.to_string()), gas.used())

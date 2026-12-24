@@ -3,7 +3,7 @@
 // on two nodes and compares.
 //
 //	clients address
-//	clients GRPC_ADDRESS CONTRACT.wasm RECIPIENT VALIDATOR
+//	clients GRPC_ADDRESS CONTRACT.wasm RECIPIENT VALIDATOR FUNTOKEN_DENOM
 package main
 
 import (
@@ -201,7 +201,7 @@ func main() {
 	_, err = n.account(sdk.AccAddress(make([]byte, 20)).String())
 	show("Account, a new address", nil, err)
 
-	coins := sdk.NewCoins(sdk.NewInt64Coin("unibi", 9), sdk.NewInt64Coin("uusdc", 8))
+	coins := sdk.NewCoins(sdk.NewInt64Coin("unibi", 9))
 	hash := n.send("send", &bank.MsgSend{FromAddress: sender, ToAddress: recipient, Amount: coins})
 	code, err := os.ReadFile(file)
 	check(err)
@@ -241,6 +241,9 @@ func main() {
 	}
 	n.send("delegate", &staking.MsgDelegate{
 		DelegatorAddress: sender, ValidatorAddress: validator, Amount: sdk.NewInt64Coin("unibi", 1_000_000),
+	})
+	n.send("undelegate", &staking.MsgUndelegate{
+		DelegatorAddress: sender, ValidatorAddress: validator, Amount: sdk.NewInt64Coin("unibi", 400_000),
 	})
 	n.blocks()
 	n.modules(conn, sender, recipient, validator)
@@ -328,4 +331,6 @@ func (n *node) modules(conn *grpc.ClientConn, sender, recipient, validator strin
 	show("QueryZeroGasActors", actors, err)
 	mapping, err := evm.NewQueryClient(conn).FunTokenMapping(ctx, &evm.QueryFunTokenMappingRequest{Token: "uusdc"})
 	show("FunTokenMapping, a coin without one", mapping, err)
+	mapping, err = evm.NewQueryClient(conn).FunTokenMapping(ctx, &evm.QueryFunTokenMappingRequest{Token: os.Args[5]})
+	show("FunTokenMapping", mapping, err)
 }

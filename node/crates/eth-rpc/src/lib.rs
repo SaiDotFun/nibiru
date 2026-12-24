@@ -12,9 +12,11 @@ mod params;
 mod revert;
 mod rlp;
 mod server;
+mod settings;
 mod subscribe;
 mod tx;
 
 pub use api::{EthApi, Limits};
 pub use error::Result;
 pub use server::{serve, ServerLimits};
+pub use settings::Settings;

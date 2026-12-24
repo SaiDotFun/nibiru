@@ -332,6 +332,38 @@ async fn a_stop_lets_running_requests_end() {
 }
 
 #[tokio::test]
+async fn one_server_answers_at_two_addresses() {
+    let all = recorded();
+    let limits = ServerLimits::default();
+    let (_, server, _) = start(all.bft, all.first, limits.clone()).await;
+    let (mut listeners, mut addresses) = (vec![], vec![]);
+    for _ in 0..2 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        addresses.push(listener.local_addr().unwrap().to_string());
+        listeners.push(listener);
+    }
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let stopped = async {
+        let _ = stopped.await;
+    };
+    let api = server.api.clone();
+    let ended = tokio::spawn(serve(listeners, api, limits, stopped));
+
+    let call = |method: &str, params: Value| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": method,
+            "params": params})
+    };
+    // A filter made at one address is known at the other.
+    let made = ask(&addresses[0], call("eth_newBlockFilter", json!([]))).await;
+    let gone = call("eth_uninstallFilter", json!([made["result"]]));
+    assert_eq!(ask(&addresses[1], gone).await["result"], true);
+
+    stop.send(()).unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended);
+    ended.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_slow_reader_keeps_its_place() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let all = recorded();

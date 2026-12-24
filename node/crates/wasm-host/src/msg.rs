@@ -496,6 +496,7 @@ impl Run for MsgExecuteContract {
         let Call {
             ctx, state, sender, ..
         } = call;
+        let ctx = &ctx.signed_by(&sender);
         let data =
             host.execute(ctx, state, &contract, &sender, &self.msg, &funds)?;
         let data = data.unwrap_or_default();

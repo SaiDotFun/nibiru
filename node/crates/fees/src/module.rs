@@ -400,12 +400,21 @@ impl Transfer {
                     })
                 };
                 let input = party("input", &input)?;
-                let outputs = m
-                    .outputs
-                    .iter()
-                    .map(|o| party("output", o))
-                    .collect::<Result<Vec<_>>>()?;
-                check_totals(&input, &outputs)?;
+                let mut outputs = Vec::with_capacity(m.outputs.len());
+                let mut total: BTreeMap<String, U256> = BTreeMap::new();
+                for output in &m.outputs {
+                    let output = party("output", output)?;
+                    // Go adds each output before it checks the next one, so
+                    // the first problem decides the error.
+                    for coin in &output.coins {
+                        let sum = total.entry(coin.denom.clone()).or_default();
+                        *sum = sum
+                            .checked_add(coin.amount)
+                            .ok_or_else(|| sdk::panicked("integer overflow"))?;
+                    }
+                    outputs.push(output);
+                }
+                check_totals(&input, total)?;
                 Ok(Transfer::Multi { input, outputs })
             }
             url => {
@@ -415,14 +424,7 @@ impl Transfer {
     }
 }
 
-fn check_totals(input: &Party, outputs: &[Party]) -> Result<()> {
-    let mut total: BTreeMap<&str, U256> = BTreeMap::new();
-    for coin in outputs.iter().flat_map(|o| &o.coins) {
-        let sum = total.entry(&coin.denom).or_default();
-        *sum = sum
-            .checked_add(coin.amount)
-            .ok_or_else(|| sdk::panicked("integer overflow"))?;
-    }
+fn check_totals(input: &Party, total: BTreeMap<String, U256>) -> Result<()> {
     if total.len() != input.coins.len() {
         return Err(bank_error(4, "sum inputs != sum outputs"));
     }

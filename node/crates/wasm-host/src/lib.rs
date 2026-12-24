@@ -29,7 +29,9 @@ mod vectors_test;
 pub use address::{decode as decode_address, encode as encode_address};
 pub use error::{sdk, wasm, Code, Error, Result};
 pub use gas::MULTIPLIER;
-pub use host::{Branch, Chain, Config, Ctx, State, WasmHost};
+pub use host::{
+    Branch, Chain, Config, Ctx, RoleCaller, State, WasmHost, MAX_WASM_SIZE,
+};
 pub use msg::{validate_message, ValidateBasic};
 pub use query::ChainQuery;
 pub use wire::validate_contract_json;

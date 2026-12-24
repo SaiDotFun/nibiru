@@ -30,6 +30,7 @@ const QUEUE: usize = 200;
 const READ_TIME: Duration = Duration::from_secs(30);
 const PING_PERIOD: Duration = Duration::from_secs(27);
 const WRITE_TIME: Duration = Duration::from_secs(10);
+const EXITED: &str = "CometBFT exited";
 
 pub async fn upgrade(
     State(server): State<Arc<Server>>,
@@ -49,6 +50,7 @@ pub async fn upgrade(
 }
 
 async fn run(server: Arc<Server>, socket: WebSocket, client: u64) {
+    let mut stopping = server.stopping.subscribe();
     let (mut sink, mut stream) = socket.split();
     let (out, mut waiting) = mpsc::channel::<String>(QUEUE);
     let mut writer = tokio::spawn(async move {
@@ -76,9 +78,21 @@ async fn run(server: Arc<Server>, socket: WebSocket, client: u64) {
     };
     loop {
         // Calls run one after the other, so this waits for each.
+        let stops = async {
+            let _ = stopping.wait_for(|stopping| *stopping).await;
+        };
         let next = tokio::select! {
             next = tokio::time::timeout(READ_TIME, stream.next()) => next,
             _ = &mut writer => return,
+            () = stops => {
+                // Clients take this as the sign to subscribe again. CosmJS does
+                // not notice that its connection closed.
+                if session.cancel_all().await.is_ok() {
+                    drop(session);
+                    let _ = tokio::time::timeout(WRITE_TIME, writer).await;
+                }
+                return;
+            }
         };
         let Ok(Some(Ok(message))) = next else { break };
         let done = match message {
@@ -121,6 +135,19 @@ struct Closed;
 impl Session {
     async fn send(&self, message: String) -> Result<(), Closed> {
         self.out.send(message).await.map_err(|_| Closed)
+    }
+
+    /// Tells the client that its subscriptions end with the node.
+    async fn cancel_all(&mut self) -> Result<(), Closed> {
+        for (_, mut active) in std::mem::take(&mut self.active) {
+            // No event may follow the notice. A relay that had ended has sent
+            // its own.
+            active.relay.abort();
+            if (&mut active.relay).await.is_err() {
+                self.send(canceled(&active.id, EXITED)).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn answer(&mut self, message: &[u8]) -> Result<(), Closed> {
@@ -233,7 +260,7 @@ impl Session {
                             break "internal subscription event buffer is out \
                                    of capacity"
                         }
-                        Err(RecvError::Closed) => break "CometBFT exited",
+                        Err(RecvError::Closed) => break EXITED,
                     };
                     for message in messages.iter() {
                         let Some(frame) = wanted.frame(message) else {
@@ -245,10 +272,7 @@ impl Session {
                         }
                     }
                 };
-                let error = RpcError::server(format!(
-                    "subscription was canceled (reason: {why})"
-                ));
-                let _ = out.send(reply(Some(&id), Err(&error))).await;
+                let _ = out.send(canceled(&id, why)).await;
             });
             Active {
                 id: own_id,
@@ -278,6 +302,11 @@ impl Session {
         }
         Ok(Some("{}".into()))
     }
+}
+
+fn canceled(id: &RawValue, why: &str) -> String {
+    let why = format!("subscription was canceled (reason: {why})");
+    reply(Some(id), Err(&RpcError::server(why)))
 }
 
 /// Waits for the end of the events, so that none follows the reply.
@@ -324,4 +353,4 @@ fn wanted(
 
 #[cfg(test)]
 #[path = "ws_test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -33,7 +33,9 @@ const CAPABILITIES: &str =
     "iterator,staking,stargate,cosmwasm_1_1,cosmwasm_1_2,cosmwasm_1_3,cosmwasm_1_4";
 /// Memory limit of one contract. Consensus depends on it.
 const CONTRACT_MEMORY_MIB: usize = 32;
-pub(crate) const MAX_WASM_SIZE: usize = 800 * 1024;
+/// The largest code, unpacked. The Go app sets this in place of x/wasm's
+/// 800 KiB.
+pub const MAX_WASM_SIZE: usize = 3 * 1024 * 1024;
 const MAX_QUERY_DEPTH: u32 = 10;
 const MODULE_ACCOUNT: &str = "wasm";
 
@@ -105,16 +107,29 @@ pub trait Chain: Send + Sync {
     ) -> Result<()>;
 
     /// Applies a native operation from the contract registered for `role` in
-    /// any other call. [`Ctx::signer`] tells who signed the call.
+    /// any other call.
     fn role_effect(
         &self,
         ctx: &Ctx,
+        caller: RoleCaller,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         events: &mut Vec<Event>,
         role: &str,
         msg: &RawValue,
     ) -> Result<()>;
+}
+
+/// The running call of a contract with a role.
+#[derive(Clone, Copy)]
+pub struct RoleCaller<'a> {
+    pub contract: &'a [u8],
+    /// Who signed the call of exactly this contract. `None` when another
+    /// contract made the call.
+    pub signer: Option<&'a [u8]>,
+    /// The module made the call, with [`WasmHost::call_role`], and not a
+    /// `MsgExecuteContract`.
+    pub from_module: bool,
 }
 
 /// Where a call runs.
@@ -130,18 +145,23 @@ pub struct Ctx<'a> {
     pub(crate) query_depth: u32,
     pub(crate) callback: Option<&'a Callback<'a>>,
     pub(crate) role_call: Option<&'a RoleCall<'a>>,
+    /// Who signed the call of the running contract. Whatever that contract
+    /// starts has no signer, not even a call back to itself.
+    pub(crate) signer: Option<&'a [u8]>,
+    /// A running contract started this.
+    pub(crate) nested: bool,
 }
 
 /// A call whose native events are kept apart from the Wasm events.
 pub(crate) struct RoleCall<'a> {
     pub contract: &'a [u8],
-    pub signer: Option<&'a [u8]>,
     pub events: RefCell<Vec<Event>>,
 }
 
 pub(crate) struct Callback<'a> {
     pub role: &'a str,
     pub contract: Vec<u8>,
+    pub sender: &'a [u8],
     pub events: RefCell<Vec<Event>>,
 }
 
@@ -155,12 +175,32 @@ impl<'a> Ctx<'a> {
             query_depth: 0,
             callback: None,
             role_call: None,
+            signer: None,
+            nested: false,
         }
     }
 
-    /// The signer that [`WasmHost::call_role`] was given.
-    pub fn signer(&self) -> Option<&'a [u8]> {
-        self.role_call.and_then(|call| call.signer)
+    /// The sender that [`WasmHost::execute_callback`] was given.
+    pub fn callback_sender(&self) -> Option<&'a [u8]> {
+        self.callback.map(|call| call.sender)
+    }
+
+    /// For what the running contract starts.
+    pub(crate) fn nested(&self) -> Self {
+        Self {
+            signer: None,
+            nested: true,
+            ..self.clone()
+        }
+    }
+
+    /// For a `MsgExecuteContract` of `sender`, who signed only if no contract
+    /// sent the message.
+    pub(crate) fn signed_by(&self, sender: &'a [u8]) -> Self {
+        Self {
+            signer: (!self.nested).then_some(sender),
+            ..self.clone()
+        }
     }
 
     fn with_policy(&self, policy: Policy) -> Self {
@@ -828,11 +868,12 @@ impl WasmHost {
     ) -> Result<(Option<Vec<u8>>, Vec<Event>)> {
         let call = RoleCall {
             contract,
-            signer,
             events: RefCell::default(),
         };
         let ctx = &Ctx {
             role_call: Some(&call),
+            signer,
+            nested: signer.is_none() && ctx.nested,
             ..ctx.clone()
         };
         let data = match signer {
@@ -1102,6 +1143,7 @@ impl WasmHost {
             let callback = Callback {
                 role,
                 contract,
+                sender,
                 events,
             };
             let ctx = Ctx {

@@ -84,7 +84,8 @@ def differences(vector: dict, result: dict) -> list[str]:
         want = f"{result.get('codespace', '')}/{result['code']}"
         return [] if got == want else [f"code {got}, chain {want}"]
     out = []
-    if int(result["gas_wanted"]) != vector["gas_wanted"]:
+    # The chain writes the 64 bits as a signed number.
+    if int(result["gas_wanted"]) % 2**64 != vector["gas_wanted"]:
         out.append(f"gas wanted {vector['gas_wanted']}, chain {result['gas_wanted']}")
     if int(result["gas_used"]) < vector["gas_used"]:
         out.append(f"gas used {vector['gas_used']} is over the chain's {result['gas_used']}")
@@ -120,8 +121,15 @@ def main() -> None:
             params = sampler.fetch(
                 a.rpc, a.cache, "consensus_params", f"height={t['height']}", a.pause
             )
-            gas = int(params["consensus_params"]["block"]["max_gas"])
-            items.append({**t, "eth_index": eth_seen[t["height"]], "max_gas": gas, "state": {}})
+            block = sampler.fetch(a.rpc, a.cache, "block", f"height={t['height']}", a.pause)
+            proposer = bytes.fromhex(block["block"]["header"]["proposer_address"])
+            items.append({
+                **t,
+                "eth_index": eth_seen[t["height"]],
+                "max_gas": int(params["consensus_params"]["block"]["max_gas"]),
+                "proposer": base64.b64encode(proposer).decode(),
+                "state": {},
+            })
             eth_seen[t["height"]] += ETH_TX in base64.b64decode(t["tx"])
     if a.limit:
         items = items[:: max(1, len(items) // a.limit)][: a.limit]

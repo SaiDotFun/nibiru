@@ -8,6 +8,10 @@
 // the application in memory from genesis. It fails if the application does not
 // reach the hashes that the chain committed. After each transaction it reads
 // the whole state, so it is for localnets.
+//
+// One build may play the binaries before and after an upgrade, switched by an
+// environment variable. -unset-at 47:NAME runs with NAME=1 up to block 46, and
+// then opens the application again without it.
 package main
 
 import (
@@ -19,7 +23,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	dbm "github.com/cometbft/cometbft-db"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -31,18 +38,31 @@ func main() {
 	backend := flag.String("backend", "pebbledb", "db_backend of that node; pebbledb needs -tags pebbledb")
 	from := flag.Int64("from", 0, "first block to record; the default is genesis and every block")
 	to := flag.Int64("to", 0, "last block to record; the default is the last one committed")
+	unsetAt := flag.String("unset-at", "", "HEIGHT:NAME, the block before which to restart without environment variable NAME")
 	flag.Parse()
 	if *home == "" || *out == "" || flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*home, *out, *backend, *from, *to); err != nil {
+	if err := run(*home, *out, *backend, *unsetAt, *from, *to); err != nil {
 		fmt.Fprintln(os.Stderr, "export:", err)
 		os.Exit(1)
 	}
 }
 
-func run(home, out, backend string, from, to int64) (err error) {
+func run(home, out, backend, unsetAt string, from, to int64) (err error) {
+	var restart int64
+	var variable string
+	if unsetAt != "" {
+		height, name, _ := strings.Cut(unsetAt, ":")
+		if restart, err = strconv.ParseInt(height, 10, 64); err != nil || name == "" {
+			return fmt.Errorf("-unset-at %q is not HEIGHT:NAME", unsetAt)
+		}
+		variable = name
+		if err := os.Setenv(variable, "1"); err != nil {
+			return err
+		}
+	}
 	c, err := openChain(home, backend)
 	if err != nil {
 		return err
@@ -66,7 +86,7 @@ func run(home, out, backend string, from, to int64) (err error) {
 		return err
 	}
 	defer os.RemoveAll(appHome)
-	a := newApplication(appHome, c.genesis.ChainID)
+	a := newApplication(appHome, c.genesis.ChainID, dbm.NewMemDB())
 
 	if err := os.Mkdir(out, 0o755); err != nil {
 		return err
@@ -92,7 +112,23 @@ func run(home, out, backend string, from, to int64) (err error) {
 			return err
 		}
 	}
+	if restart != 0 && (restart <= first || restart > to) {
+		return fmt.Errorf("no restart is possible at height %d", restart)
+	}
 	for height := first; height <= to; height++ {
+		if height == restart {
+			if err := os.Unsetenv(variable); err != nil {
+				return err
+			}
+			oldHome := appHome
+			if appHome, err = os.MkdirTemp("", "replay-export-"); err != nil {
+				return err
+			}
+			defer os.RemoveAll(appHome)
+			if a, err = a.restart(oldHome, appHome, c.genesis.ChainID); err != nil {
+				return err
+			}
+		}
 		if height == from && from != first {
 			if err := a.exportState(filepath.Join(out, "state.jsonl"), height-1); err != nil {
 				return err

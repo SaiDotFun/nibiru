@@ -204,6 +204,26 @@ impl ScanStore for MemStore {
         Ok(stream(items.collect(), reverse))
     }
 
+    fn count_txs(
+        &self,
+        kind: &str,
+        key: &str,
+        value: &str,
+        heights: (u64, u64),
+        _: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<u64>> {
+        let mut txs = BTreeSet::new();
+        for item in self.positions(kind, key, value, heights, false)? {
+            let at = item?;
+            if let Some(index) = at.tx {
+                if self.is_canonical(at.height, index)? {
+                    txs.insert((at.height, index));
+                }
+            }
+        }
+        Ok(Some(txs.len() as u64))
+    }
+
     fn is_canonical(&self, height: u64, index: u32) -> Result<bool> {
         Ok(!self.read()?.superseded.contains(&(height, index)))
     }

@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Uses nibirud through gRPC and REST like our apps, next to a Go node.
 
-  clients.py NIBID NIBIRUD CLIENTS CONTRACT.wasm HOME
+  clients.py NIBID NIBIRUD CLIENTS SEED CONTRACT.wasm CHAIN HOME
 
 CLIENTS is `go build ./node/crates/grpc/testdata/clients`, the calls of
 sai-keeper and Heart Monitor. This script makes the web app's REST calls itself.
-CONTRACT is evm/precompile/test/hello_world_counter.wasm. Replaces HOME, which
-holds two throwaway localnets with the same genesis. One line for each call says
-whether the answers are equal: all but hashes, heights and times. The nodes stop
-at the end.
+CONTRACT is evm/precompile/test/hello_world_counter.wasm. CHAIN has `go`, the
+home of a stopped Go localnet whose modules are contracts, and `trace`, the same
+chain exported for nibiru-node-replay. SEED writes that chain into nibirud's
+stores. Replaces HOME, where both nodes go on from that chain. One line for each
+call says whether the answers are equal: all but hashes, heights and times. The
+nodes stop at the end.
+
+In some runs "undelegate" differs by 30 gas: its record holds the block's time,
+whose nanoseconds take one byte less below 268435456.
 """
 
 import base64
@@ -24,15 +29,20 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-NIBID, NIBIRUD, CLIENTS, WASM = sys.argv[1:5]
-HOME = Path(sys.argv[5]).resolve()
-CHAIN = "nibiru-localnet-0"
-KEYRING = ("--keyring-backend", "test")
+NIBID, NIBIRUD, CLIENTS, SEED, WASM = sys.argv[1:6]
+CHAIN, HOME = (Path(p).resolve() for p in sys.argv[6:8])
 NODES = {"go": 48000, "rust": 49000}
 RPC, GRPC, REST = 657, 90, 317
+# From here to 16383 a height has two bytes in a record, so that both nodes count
+# the same gas for it.
+FIRST = 128
 RECIPIENT = "nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl"
 # These differ between two runs of the same node.
-VOLATILE = {"height", "timestamp", "txhash", "time", "signature", "signatures"}
+VOLATILE = {
+    *("height", "block_height", "creation_height", "completion_time", "time"),
+    *("timestamp", "txhash", "signature", "signatures"),
+}
+TIME = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z")
 
 
 def run(*args: Any) -> str:
@@ -44,58 +54,49 @@ def run(*args: Any) -> str:
     return done.stdout or done.stderr
 
 
-def make_homes() -> str:
-    """Returns the address of the validator."""
+def make_homes() -> None:
     shutil.rmtree(HOME, ignore_errors=True)
-    go = ("--home", HOME / "go")
-    run(NIBID, "init", "clients", "--chain-id", CHAIN, *go)
-    run(NIBID, "keys", "add", "validator", *KEYRING, *go)
-    owner = run(NIBID, "keys", "show", "validator", "-a", *KEYRING, *go).strip()
-    for address in (owner, run(CLIENTS, "address").strip()):
-        coins = "10000000000000unibi,10000000000000uusdc"
-        run(NIBID, "genesis", "add-genesis-account", address, coins, *go)
-    path = HOME / "go/config/genesis.json"
-    genesis = json.loads(path.read_text())
-    genesis["app_state"]["sudo"]["sudoers"]["root"] = owner
-    genesis["app_state"]["bank"]["denom_metadata"] = [{
-        "description": "A test coin", "base": "uusdc", "display": "usdc",
-        "name": "USDC", "symbol": "USDC", "uri": "", "uri_hash": "",
-        "denom_units": [
-            {"denom": "uusdc", "exponent": 0, "aliases": []},
-            {"denom": "usdc", "exponent": 6, "aliases": []},
-        ],
-    }]
-    path.write_text(json.dumps(genesis))
-    stake = ("validator", "900000000unibi", "--chain-id", CHAIN)
-    run(NIBID, "genesis", "gentx", *stake, *KEYRING, *go)
-    run(NIBID, "genesis", "collect-gentxs", *go)
-    config = HOME / "go/config/config.toml"
-    fast = 'timeout_commit = "200ms"'
-    config.write_text(re.sub(r'timeout_commit = "\w+"', fast, config.read_text()))
-    app = HOME / "go/config/app.toml"
-    rest = f'"tcp://127.0.0.1:{NODES["go"] + REST}"'
-    app.write_text(re.sub(r'"tcp://[^"]*:1317"', rest, app.read_text()))
-
-    # What nibirud needs changed in a home that `nibid init` made.
+    shutil.copytree(CHAIN / "go", HOME / "go")
     rust = HOME / "rust/config"
     rust.mkdir(parents=True)
-    key = path.parent / "priv_validator_key.json"
-    shutil.copy(key, rust)
-    genesis = json.loads(path.read_text())
-    public = json.loads(key.read_text())["pub_key"]
-    genesis["validators"] = [{"pub_key": public, "power": "900", "name": ""}]
-    (rust / "genesis.json").write_text(json.dumps(genesis))
+    for name in ("genesis.json", "priv_validator_key.json"):
+        shutil.copy(HOME / "go/config" / name, rust)
     base = NODES["rust"]
     (rust / "config.toml").write_text(
         f"[rpc]\nladdr = 'tcp://127.0.0.1:{base + RPC}'\n"
-        "[consensus]\ntimeout_commit = '200ms'\n"
+        "[consensus]\ntimeout_commit = '300ms'\n"
     )
     (rust / "app.toml").write_text(
         f"[grpc]\naddress = '127.0.0.1:{base + GRPC}'\n"
         f"[api]\naddress = 'tcp://127.0.0.1:{base + REST}'\n"
-        f"[json-rpc]\naddress = '127.0.0.1:{base + 545}'\n"
     )
-    return run(NIBID, "keys", "show", "validator", "--bech", "val", "-a", *KEYRING, *go).strip()
+    app = HOME / "go/config/app.toml"
+    rest = f'"tcp://127.0.0.1:{NODES["go"] + REST}"'
+    app.write_text(re.sub(r'"tcp://[^"]*:1317"', rest, app.read_text()))
+
+
+def key(*form: str) -> str:
+    where = ("--keyring-backend", "test", "--home", HOME / "go")
+    return run(NIBID, "keys", "show", "node0", "-a", *form, *where).strip()
+
+
+def fund(node: str, address: str) -> None:
+    coins = "1000000000unibi"
+    url = f"tcp://127.0.0.1:{NODES[node] + RPC}"
+    run(
+        *(NIBID, "tx", "bank", "send", "node0", address, coins, "--node", url),
+        *("--chain-id", "nibiru-localnet-0", "--keyring-backend", "test"),
+        *("--home", HOME / "go", "--fees", "30000unibi", "-y"),
+    )
+    for _ in range(50):
+        found = rest(node, f"/cosmos/bank/v1beta1/balances/{address}")
+        if found.get("balances"):
+            # The next block pays the fee out. Until then, a transfer finds a
+            # balance in the fee collector and costs less gas.
+            wait_for_blocks(node, height(node) + 2)
+            return
+        time.sleep(0.2)
+    raise SystemExit(f"the {node} node does not pay {address}")
 
 
 def start(node: str) -> subprocess.Popen:
@@ -124,11 +125,15 @@ def rest(node: str, path: str, body: Any = None) -> Any:
         return {"status": e.code, "body": json.load(e)}
 
 
-def wait_for_blocks(node: str) -> None:
-    for _ in range(200):
+def height(node: str) -> int:
+    block = rest(node, "/cosmos/base/tendermint/v1beta1/blocks/latest")
+    return int(block["block"]["header"]["height"])
+
+
+def wait_for_blocks(node: str, wanted: int) -> None:
+    for _ in range(250):
         try:
-            block = rest(node, "/cosmos/base/tendermint/v1beta1/blocks/latest")
-            if int(block["block"]["header"]["height"]) > 1:
+            if height(node) >= wanted:
                 return
         except (OSError, KeyError):
             pass
@@ -164,12 +169,19 @@ def web_app(node: str, made: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def use(node: str, validator: str) -> dict[str, Any]:
+def use(node: str, validator: str, owner: str) -> dict[str, Any]:
+    sender = run(CLIENTS, "address").strip()
+    fund(node, sender)
+    coins = rest(node, f"/cosmos/bank/v1beta1/balances/{owner}")["balances"]
+    denom = next(c["denom"] for c in coins if c["denom"].startswith("erc20/"))
     target = f"127.0.0.1:{NODES[node] + GRPC}"
-    text = run(CLIENTS, target, WASM, RECIPIENT, validator)
+    text = run(CLIENTS, target, WASM, RECIPIENT, validator, denom)
     lines = [json.loads(line) for line in text.splitlines()]
     answers = {f"gRPC {a.pop('name')}": a.get("shown", a) for a in lines}
-    made = answers.pop("gRPC for REST") | {"sender": run(CLIENTS, "address").strip()}
+    # The time when the coins are free, encoded.
+    for found, part in (("simulate", "result"), ("GetTx", "tx_response")):
+        answers[f"gRPC undelegate, {found}"].get(part, {}).pop("data", None)
+    made = answers.pop("gRPC for REST") | {"sender": sender}
     answers |= {f"REST {k}": v for k, v in web_app(node, made).items()}
     return {k: comparable(v, made) for k, v in answers.items()}
 
@@ -182,8 +194,10 @@ def comparable(value: Any, made: dict[str, Any]) -> Any:
         return {k: comparable(v, made) for k, v in kept.items()}
     if isinstance(value, list):
         return [comparable(v, made) for v in value]
-    if isinstance(value, str) and made["contract"]:
-        return value.replace(made["contract"], "CONTRACT").replace(made["hash"], "HASH")
+    if isinstance(value, str):
+        value = value.replace(made["hash"], "HASH")
+        value = value.replace(made["contract"] or "no contract", "CONTRACT")
+        return TIME.sub("TIME", value)
     return value
 
 
@@ -199,27 +213,37 @@ def differences(go: Any, rust: Any, at: str = "") -> list[str]:
     return [f"{at}\n      go   {json.dumps(go)[:600]}\n      rust {json.dumps(rust)[:600]}"]
 
 
-begin = time.monotonic()
-validator = make_homes()
-nodes = [start(node) for node in NODES]
-try:
-    for node in NODES:
-        wait_for_blocks(node)
-    with ThreadPoolExecutor() as pool:
-        go, rust = pool.map(lambda node: use(node, validator), NODES)
-finally:
-    for process in nodes:
-        process.terminate()
-    codes = [process.wait(timeout=30) for process in nodes]
-failures = 0
-for name in go | rust:
-    found = differences(go.get(name), rust.get(name))
-    failures += bool(found)
-    print(f"{'DIFFERENT' if found else 'same'}  {name}")
-    for line in found[:6]:
-        print(f"    {line}")
-if codes[1]:
-    failures += 1
-    print(f"nibirud ended with {codes[1]}")
-print(f"{failures} of {len(go | rust)} different, {time.monotonic() - begin:.0f} s")
-sys.exit(failures > 0)
+def main() -> None:
+    begin = time.monotonic()
+    make_homes()
+    owner, validator = key(), key("--bech", "val")
+    nodes = [start("go")]
+    try:
+        wait_for_blocks("go", FIRST)
+        print(run(SEED, CHAIN / "trace", f"http://127.0.0.1:{NODES['go'] + RPC}", HOME / "rust").strip())
+        nodes.append(start("rust"))
+        wait_for_blocks("rust", FIRST)
+        with ThreadPoolExecutor() as pool:
+            go, rust = pool.map(lambda node: use(node, validator, owner), NODES)
+    finally:
+        for process in nodes:
+            process.terminate()
+        codes = [process.wait(timeout=30) for process in nodes]
+    failures = 0
+    for name in go | rust:
+        found = differences(go.get(name), rust.get(name))
+        failures += bool(found)
+        refused = isinstance(go.get(name), dict) and go[name].keys() & {"error", "status"}
+        result = "DIFFERENT" if found else "same error" if refused else "same"
+        print(f"{result}  {name}")
+        for line in found[:6]:
+            print(f"    {line}")
+    if codes[1:] != [0]:
+        failures += 1
+        print(f"nibirud ended with {codes[1:]}")
+    print(f"{failures} of {len(go | rust)} different, {time.monotonic() - begin:.0f} s")
+    sys.exit(failures > 0)
+
+
+if __name__ == "__main__":
+    main()

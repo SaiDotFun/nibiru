@@ -1,5 +1,6 @@
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
@@ -7,11 +8,12 @@ use anyhow::{ensure, Result};
 use nibiru_node_abci::abci::{RequestCommit, RequestFinalizeBlock, ResponseFinalizeBlock};
 use nibiru_node_abci::Application;
 use nibiru_node_commitment::{app_hash, Change, Summary};
-use nibiru_node_store::split_store_key;
+use nibiru_node_store::{split_store_key, store_key};
 use nibiru_node_types::KvRead;
 
 use crate::compare::{
     Comparison, Difference, Phase, GAS_WITHOUT_METER, GAS_WITHOUT_METER_THEN_CONTRACT,
+    EPOCHS, IBC_LOCALHOST_CLIENT,
 };
 use crate::trace::{Phases, Records, Start, Trace};
 
@@ -39,6 +41,10 @@ pub struct Options<'a> {
     /// After a block that differs, start again on Go's records instead of
     /// stopping. Each block is then tested alone.
     pub keep_going: bool,
+    /// With `keep_going`: go on from the node's own state after a difference.
+    /// Only a failure starts it on Go's records again. A wrong record is then
+    /// reported in every block until it is right.
+    pub own_state: bool,
     /// Kinds of difference ([`Difference::what`]) that are intended. The report
     /// lists their heights by name, and they do not stop a run.
     pub intended: &'a [&'a str],
@@ -53,6 +59,45 @@ pub struct Report {
     /// The heights at which each kind of thing differed, once per difference.
     pub different: BTreeMap<String, Vec<u64>>,
     pub intended: BTreeMap<String, Vec<u64>>,
+    /// One entry for each block run.
+    pub phases: Vec<BlockPhases>,
+}
+
+/// Which phases of a block had an unintended difference, to show progress
+/// before whole blocks are equal. The responses and the records that Go wrote
+/// count for their phase. Go's last writer of a record decides, so an early
+/// phase can look equal although a later one hides its difference.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BlockPhases {
+    pub height: u64,
+    pub txs: usize,
+    /// Holds [`Phase::Unknown`] if only the application under test wrote a
+    /// record, or if it failed.
+    pub different: BTreeSet<Phase>,
+    /// The application failed, so nothing was compared.
+    pub failed: bool,
+}
+
+impl BlockPhases {
+    pub fn equal(&self) -> Vec<Phase> {
+        if self.failed {
+            return vec![];
+        }
+        let txs = (0..self.txs).map(Phase::Tx);
+        let all = std::iter::once(Phase::Begin).chain(txs).chain([Phase::End]);
+        all.filter(|p| !self.different.contains(p)).collect()
+    }
+}
+
+impl fmt::Display for BlockPhases {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |phases: Vec<Phase>| match phases.is_empty() {
+            true => "none".to_string(),
+            false => phases.iter().map(Phase::to_string).collect::<Vec<_>>().join(", "),
+        };
+        let different = list(self.different.iter().copied().collect());
+        write!(f, "height {}: equal: {}; different: {different}", self.height, list(self.equal()))
+    }
 }
 
 /// Runs the trace on `node` and passes each unintended difference to `found`, in
@@ -113,7 +158,7 @@ pub fn replay(
         }
     }
 
-    while let Some(block) = trace.next_block()? {
+    while let Some(mut block) = trace.next_block()? {
         let height = block.request.height as u64;
         let txs = block.request.txs.len();
         for (&number, writes) in &block.writes {
@@ -129,10 +174,31 @@ pub fn replay(
         if !ready {
             node.start(&trace.stores, height - 1, &go.records, &wasm)?;
         }
-        go.apply(&block.writes);
-
         let mut c = Comparison { height, found: vec![] };
+        let mut writes = block.writes;
+        if options.intended.contains(&IBC_LOCALHOST_CLIENT) {
+            let client = store_key("ibc", b"clients/09-localhost/clientState");
+            withhold(&mut writes, &mut c, IBC_LOCALHOST_CLIENT, |key| key == client);
+        }
+        if options.intended.contains(&EPOCHS) {
+            let epoch = store_key("epochs", &[1]);
+            withhold(&mut writes, &mut c, EPOCHS, |key| key.starts_with(&epoch));
+            for event in block.response.events.extract_if(.., |e| {
+                ["nibiru.epochs.v1.EventEpochEnd", "nibiru.epochs.v1.EventEpochStart"]
+                    .contains(&&e.r#type[..])
+            }) {
+                c.add(Phase::Begin, EPOCHS, event.r#type, "present".into(), "absent".into());
+            }
+        }
+        go.apply(&writes);
+        ensure!(
+            !options.intended.contains(&EPOCHS)
+                || !go.records.contains_key(&store_key("wasm", b"\x11x/epochs")),
+            "height {height}: x/epochs is a contract, so {EPOCHS:?} cannot be intended",
+        );
+
         let sent = block.request.txs.clone();
+        let mut failed = false;
         match execute(node.app(), block.request) {
             Ok(rust) => {
                 c.responses(&sent, &block.response, &rust);
@@ -151,11 +217,20 @@ pub fn replay(
             Err(e) => {
                 c.add(Phase::Unknown, "failure", String::new(), "none".into(), e);
                 ready = false;
+                failed = true;
             }
         }
+        ready |= options.own_state && !failed;
         writers.clear();
         report.blocks += 1;
         report.txs += txs as u64;
+        let unintended = c.found.iter().filter(|d| !options.intended.contains(&&d.what[..]));
+        report.phases.push(BlockPhases {
+            height,
+            txs,
+            different: unintended.map(|d| d.phase).collect(),
+            failed,
+        });
         if settle(c, options, &mut report, &mut found) {
             report.equal += 1;
         } else if !options.keep_going {
@@ -163,6 +238,16 @@ pub fn replay(
         }
     }
     Ok(report)
+}
+
+/// Takes Go's writes of these records at the start of a block out of it, and
+/// adds each as a difference. The state that Go's records are compared in then
+/// keeps the old value, so a node that writes such a record still differs.
+fn withhold(writes: &mut Phases, c: &mut Comparison, what: &str, of: impl Fn(&[u8]) -> bool) {
+    let Some(begin) = writes.get_mut(&0) else { return };
+    for write in begin.extract_if(.., |w| of(&w.state_key) && w.value.is_some()) {
+        c.bytes(Phase::Begin, what, String::new(), write.value.as_deref(), None);
+    }
 }
 
 /// Counts and passes on what a comparison found. Returns whether all of it

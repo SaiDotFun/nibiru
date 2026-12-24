@@ -286,6 +286,23 @@ fn signature_data(mode: &ModeInfo, signature: &[u8]) -> Result<SignatureData> {
     }
 }
 
+/// Reads a message as Go's `ProtoCodec.Unmarshal` does and returns it in strict
+/// protobuf. It drops the bits of a number above 64, skips unknown fields,
+/// keeps text that is not UTF-8, and checks the interface of each `Any`, which
+/// keeps its value as sent. Read text from the result as bytes. It knows the
+/// registered messages and the requests of all query services. Nesting stops
+/// at 100 levels with an error.
+pub fn canonical(type_name: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+    let ty = schema().find(type_name);
+    let ty = ty.ok_or_else(|| format!("unknown message type {type_name}"));
+    let read = |ty| {
+        let m = Message::decode(ty, bytes, 0)?;
+        m.unpack(0)?;
+        m.encode()
+    };
+    ty.and_then(read).map_err(tx_decode)
+}
+
 /// The accounts that must sign a message, in order, as raw addresses. Go turns
 /// a malformed address into an empty one for most messages, and panics for
 /// the others.

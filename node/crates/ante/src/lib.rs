@@ -18,6 +18,7 @@ pub use cosmos::check_cosmos_tx;
 pub use evm::{check_evm_tx, eth_chain_id, intrinsic_gas};
 pub use keys::{address, verify_single};
 pub use mempool::{EvmMempool, TxKey, MAX_PENDING_TXS_PER_SENDER};
+pub use sudo::{sudo_contract, zero_gas_actors};
 
 /// Why a transaction is being checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

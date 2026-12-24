@@ -14,6 +14,9 @@ pub mod json;
 pub mod jsonrpc;
 mod methods;
 mod native;
+#[cfg(test)]
+mod node_test;
+mod peers;
 mod query;
 mod results;
 mod server;
@@ -23,6 +26,6 @@ mod ws;
 pub use args::Args;
 pub use backend::*;
 pub use go_node::GoNode;
-pub use methods::{Failure, Search};
-pub use native::{NativeNode, Parts};
+pub use methods::{tx_hash, Failure, Search};
+pub use native::{NativeNode, Parts, TxIndex};
 pub use server::{Config, Server};

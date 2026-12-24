@@ -146,7 +146,7 @@ impl<'a, S: Snapshot> Batch<'a, S> {
         }
         for (term, row) in self.rows.0.drain() {
             let key = keys::posting(&term, row.first);
-            self.entries.push(Entry::put(Table::Posting, key, row.bytes));
+            self.entries.push(Entry::put(Table::Posting, key, row.encode()));
         }
     }
 

@@ -21,13 +21,13 @@ use serde_json::value::RawValue;
 
 use crate::error::{sdk, wasm, Error, Result};
 use crate::proto::{
-    AccessConfig, AccessType, CodeInfo, ContractInfo, MsgInstantiateContract,
-    MsgStoreCode,
+    AccessConfig, AccessType, CodeInfo, ContractInfo, MsgExecuteContract,
+    MsgInstantiateContract, MsgStoreCode,
 };
 use crate::vm::Entry;
 use crate::{
     decode_address, encode_address, gojson, wire, Chain, ChainQuery, Config,
-    Ctx, State, WasmHost,
+    Ctx, RoleCaller, State, WasmHost,
 };
 
 #[derive(Deserialize)]
@@ -74,7 +74,7 @@ struct Step {
 }
 
 /// The bank messages and queries of the Go node, and nothing else.
-struct TestChain;
+pub(crate) struct TestChain;
 
 impl TestChain {
     fn check_send_enabled(
@@ -220,6 +220,14 @@ impl Chain for TestChain {
                 Err(Error::undefined("")
                     .with_system(SystemError::UnsupportedRequest { kind }))
             }
+            ChainQuery::Custom { role, .. } => {
+                let kind = match role.as_str() {
+                    "" => "custom".into(),
+                    role => format!("custom query for {role}"),
+                };
+                Err(Error::undefined(kind.clone())
+                    .with_system(SystemError::UnsupportedRequest { kind }))
+            }
             _ => unimplemented!("no vector uses {query:?}"),
         }
     }
@@ -236,13 +244,14 @@ impl Chain for TestChain {
 
     fn role_message(
         &self,
-        _: &Ctx,
+        ctx: &Ctx,
         store: &mut dyn KvWrite,
         _: &mut dyn GasMeter,
         events: &mut Vec<Event>,
         role: &str,
         msg: &RawValue,
     ) -> Result<()> {
+        assert_eq!(ctx.callback_sender(), Some(&[1; 20][..]));
         store.set(&store_key("role", role.as_bytes()), msg.get().as_bytes())?;
         events.push(Event {
             kind: role.into(),
@@ -253,7 +262,8 @@ impl Chain for TestChain {
 
     fn role_effect(
         &self,
-        ctx: &Ctx,
+        _: &Ctx,
+        caller: RoleCaller,
         _: &mut dyn KvWrite,
         _: &mut dyn GasMeter,
         events: &mut Vec<Event>,
@@ -262,8 +272,8 @@ impl Chain for TestChain {
     ) -> Result<()> {
         events.push(Event {
             kind: format!("{role} effect"),
-            attributes: ctx
-                .signer()
+            attributes: caller
+                .signer
                 .map(|signer| ("signer".into(), encode_address(signer)))
                 .into_iter()
                 .collect(),
@@ -626,6 +636,157 @@ fn role_callbacks_commit_or_leave_no_trace() {
     assert!(native_events.len() == 1 && is_effect(&native_events[0]));
     let signer = ("signer".to_string(), encode_address(&alice));
     assert_eq!(native_events[0].attributes, [signer]);
+}
+
+/// Go accepts a signer only for the contract that was called with it.
+#[test]
+fn a_called_contract_does_not_inherit_the_signer() {
+    let alice = [1; 20];
+    let (host, _dir) = new_host("");
+    let block = BlockCtx {
+        chain_id: "test".into(),
+        height: 1,
+        time_unix_nanos: 1,
+        ..Default::default()
+    };
+    let ctx = Ctx::new(&block);
+    let mut store = MemStore::default();
+    store
+        .set(&crate::keys::params(), &open_params().encode_to_vec())
+        .unwrap();
+    let mut gas = TxGas::finite(u64::MAX);
+    let sender = encode_address(&alice);
+    let a = crate::keys::classic_address(1, 1);
+    let b = crate::keys::classic_address(1, 2);
+    let mut run = |name: &str, value: Vec<u8>| {
+        let type_url = format!("/cosmwasm.wasm.v1.{name}");
+        let msg = AnyMsg { type_url, value };
+        Module::execute(&host, &block, &mut store, &mut gas, &sender, &msg)
+            .unwrap();
+    };
+    let code = MsgStoreCode {
+        sender: sender.clone().into(),
+        wasm_byte_code: repo_file("x/wasm/testdata/reflect.wasm"),
+        instantiate_permission: None,
+    };
+    run("MsgStoreCode", code.encode_to_vec());
+    for label in ["a", "b"] {
+        let init = MsgInstantiateContract {
+            sender: sender.clone().into(),
+            code_id: 1,
+            label: label.into(),
+            msg: b"{}".to_vec(),
+            ..Default::default()
+        };
+        run("MsgInstantiateContract", init.encode_to_vec());
+    }
+    store.set(&crate::keys::x_role(&a), b"a").unwrap();
+    store.set(&crate::keys::x_role(&b), b"b").unwrap();
+
+    let state = &mut State {
+        store: &mut Overlay::new(&store as &dyn KvRead),
+        gas: &mut gas,
+        events: &mut vec![],
+    };
+    // Only its owner may use a reflect contract, so B gets A for one.
+    let owner =
+        format!(r#"{{"change_owner":{{"owner":"{}"}}}}"#, encode_address(&a));
+    host.execute(&ctx, state, &b, &alice, owner.as_bytes(), &[])
+        .unwrap();
+    let native = r#"{"custom":{"debug":"x"}}"#;
+    let for_b = Binary::from(
+        format!(r#"{{"reflect_msg":{{"msgs":[{native}]}}}}"#).into_bytes(),
+    );
+    let msg = format!(
+        r#"{{"reflect_msg":{{"msgs":[{native},{{"wasm":{{"execute":{{"contract_addr":"{}","msg":"{}","funds":[]}}}}}}]}}}}"#,
+        encode_address(&b),
+        for_b.to_base64(),
+    );
+    let (_, own) = host
+        .call_role(&ctx, state, &a, Some(&alice), msg.as_bytes())
+        .unwrap();
+    let signer = ("signer".to_string(), encode_address(&alice));
+    assert_eq!(own.len(), 1);
+    assert_eq!(
+        (&own[0].kind[..], &own[0].attributes[..]),
+        ("a effect", &[signer][..])
+    );
+    let called: Vec<_> = state
+        .events
+        .iter()
+        .filter(|e| e.kind == "b effect")
+        .collect();
+    assert_eq!(called.len(), 1);
+    assert!(called[0].attributes.is_empty(), "{:?}", called[0]);
+
+    // A message of the transaction has its sender as the signer of A's call.
+    // What A starts has none, also when A sends such a message.
+    state.events.clear();
+    let execute = MsgExecuteContract {
+        sender: sender.clone().into(),
+        contract: encode_address(&a).into(),
+        msg: msg.into_bytes(),
+        ..Default::default()
+    };
+    let execute = AnyMsg {
+        type_url: "/cosmwasm.wasm.v1.MsgExecuteContract".into(),
+        value: execute.encode_to_vec(),
+    };
+    host.run_message_as(&ctx, state, &alice, &execute).unwrap();
+    let signers = |kind: &str| -> Vec<_> {
+        let events = state.events.iter().filter(|e| e.kind == kind);
+        events.map(|e| e.attributes.clone()).collect()
+    };
+    let signer = ("signer".to_string(), encode_address(&alice));
+    assert_eq!(signers("a effect"), [vec![signer]]);
+    let unsigned: Vec<(String, String)> = vec![];
+    assert_eq!(signers("b effect"), [unsigned]);
+}
+
+#[test]
+fn code_of_up_to_3_mib_is_stored() {
+    let (host, _dir) = new_host("");
+    let block = BlockCtx {
+        chain_id: "test".into(),
+        height: 1,
+        time_unix_nanos: 1,
+        ..Default::default()
+    };
+    let echo = include_str!("../testdata/echo.wat");
+    let echo = wat::parse_str(echo).unwrap();
+    // The bytes that a custom section adds: its ID, its length in four bytes,
+    // an empty name and the padding.
+    let padded = |size: usize| {
+        let rest = size - echo.len() - 5;
+        let length = [0, 7, 14, 21].map(|shift| {
+            let more = if shift < 21 { 0x80 } else { 0 };
+            (rest >> shift) as u8 & 0x7f | more
+        });
+        [&echo[..], &[0], &length, &vec![0; rest]].concat()
+    };
+    let mut store = MemStore::default();
+    store
+        .set(&crate::keys::params(), &open_params().encode_to_vec())
+        .unwrap();
+    let mut upload = |size: usize| {
+        let sender = encode_address(&[1; 20]);
+        let code = MsgStoreCode {
+            sender: sender.clone().into(),
+            wasm_byte_code: padded(size),
+            instantiate_permission: None,
+        };
+        assert_eq!(code.wasm_byte_code.len(), size);
+        let msg = AnyMsg {
+            type_url: "/cosmwasm.wasm.v1.MsgStoreCode".into(),
+            value: code.encode_to_vec(),
+        };
+        let gas = &mut TxGas::finite(u64::MAX);
+        Module::execute(&host, &block, &mut store, gas, &sender, &msg)
+    };
+    upload(800 * 1024 + 1).unwrap();
+    upload(3 * 1024 * 1024).unwrap();
+    let error = upload(3 * 1024 * 1024 + 1).unwrap_err().to_string();
+    assert!(error.contains("longer than 3145728 bytes"), "{error}");
 }
 
 /// A contract that aborts fails in the ordinary way, and so does one whose

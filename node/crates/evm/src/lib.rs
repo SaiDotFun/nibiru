@@ -17,8 +17,8 @@ mod wasm;
 
 pub use ethereum_tx::*;
 pub use exec::{
-    intrinsic_gas, transact, BlockConfig, Evm, Message, MessageError, Receipt,
-    TxOutcome,
+    intrinsic_gas, simulate, transact, BlockConfig, Evm, Message, MessageError,
+    Receipt, TxOutcome,
 };
 pub use funtoken::FunToken;
 pub use journal::{Sdb, EVM_MODULE, EVM_READONLY};
