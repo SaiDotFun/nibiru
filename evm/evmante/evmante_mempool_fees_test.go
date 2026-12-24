@@ -84,7 +84,7 @@ func (s *Suite) TestMempoolGasFeeDecorator() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			anteDec := evmante.NewMempoolGasPriceDecorator(deps.App.EvmKeeper)
 
 			tx := tc.txSetup(&deps)

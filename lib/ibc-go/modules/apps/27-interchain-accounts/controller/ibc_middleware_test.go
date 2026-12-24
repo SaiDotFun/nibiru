@@ -756,6 +756,9 @@ func (suite *InterchainAccountsTestSuite) TestOnTimeoutPacket() {
 }
 
 func (suite *InterchainAccountsTestSuite) TestSingleHostMultipleControllers() {
+	// The test replaces TestVersion, which every test in this package shares.
+	defer func(version string) { TestVersion = version }(TestVersion)
+
 	var (
 		pathAToB *ibctesting.Path
 		pathCToB *ibctesting.Path

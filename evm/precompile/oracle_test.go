@@ -59,7 +59,7 @@ func TestOraclePrecompileFailToPackABI(t *testing.T) {
 }
 
 func TestOraclePrecompileQueriesAdapter(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	evmObj, _ := deps.NewEVM()
 	adapterAddr := instantiateXOracleAdapterFixtureForPrecompile(t, &deps)
 	setXOracleWasmPluginForPrecompile(t, &deps, adapterAddr)
@@ -124,7 +124,7 @@ func TestOraclePrecompileQueriesAdapter(t *testing.T) {
 }
 
 func TestOraclePrecompileSupportsFeeHandlerQuote(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	adapterAddr := instantiateXOracleAdapterFixtureForPrecompile(t, &deps)
 	setXOracleWasmPluginForPrecompile(t, &deps, adapterAddr)
 
@@ -169,7 +169,7 @@ func TestOraclePrecompileSupportsFeeHandlerQuote(t *testing.T) {
 
 func TestOraclePrecompileErrors(t *testing.T) {
 	t.Run("missing adapter address", func(t *testing.T) {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		evmObj, _ := deps.NewEVM()
 		input, err := embeds.SmartContract_Oracle.ABI.Pack(
 			string(precompile.OracleMethod_queryExchangeRate),
@@ -191,7 +191,7 @@ func TestOraclePrecompileErrors(t *testing.T) {
 	})
 
 	t.Run("unsupported pair", func(t *testing.T) {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		evmObj, _ := deps.NewEVM()
 		adapterAddr := instantiateXOracleAdapterFixtureForPrecompile(t, &deps)
 		setXOracleWasmPluginForPrecompile(t, &deps, adapterAddr)
@@ -215,7 +215,7 @@ func TestOraclePrecompileErrors(t *testing.T) {
 	})
 
 	t.Run("empty pair", func(t *testing.T) {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		evmObj, _ := deps.NewEVM()
 		adapterAddr := instantiateXOracleAdapterFixtureForPrecompile(t, &deps)
 		setXOracleWasmPluginForPrecompile(t, &deps, adapterAddr)

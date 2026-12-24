@@ -111,10 +111,6 @@ func (s *BackendSuite) TestGasUsedTransfers() {
 //   - It also checks that each block's gas used covers the tx receipts included
 //     in that block, even when the txs land in different blocks.
 func (s *BackendSuite) TestGasUsedFunTokens() {
-	// Test is broadcasting txs. Lock to avoid nonce conflicts.
-	testMutex.Lock()
-	defer testMutex.Unlock()
-
 	// Create funtoken from erc20
 	erc20Addr, err := eth.NewEIP55AddrFromStr(
 		s.SuccessfulTxDeployContract().Receipt.ContractAddress.Hex(),
@@ -123,7 +119,7 @@ func (s *BackendSuite) TestGasUsedFunTokens() {
 
 	balanceBefore := s.getUnibiBalance(s.evmSenderEthAddr)
 
-	txResp, err := s.cli.ExecTxCmd(
+	txResp, err := s.cosmosCLI.ExecTxCmd(
 		nibidcmd.TxCmd(),
 		[]string{"evm", "create-funtoken", "--erc20=" + erc20Addr.Hex()},
 	)
@@ -222,10 +218,6 @@ func (s *BackendSuite) TestGasUsedFunTokens() {
 
 // TestMultipleMsgsTxGasUsage tests that the gas is correctly consumed per message in a single transaction.
 func (s *BackendSuite) TestMultipleMsgsTxGasUsage() {
-	// Test is broadcasting txs. Lock to avoid nonce conflicts.
-	testMutex.Lock()
-	defer testMutex.Unlock()
-
 	balBefore := s.getUnibiBalance(s.evmSenderEthAddr)
 	nonce := s.getCurrentNonce(s.evmSenderEthAddr)
 

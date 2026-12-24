@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -68,7 +68,7 @@ func DefaultNewNode(config *cfg.Config, logger log.Logger) (*Node, error) {
 		return nil, fmt.Errorf("failed to load or gen node key %s: %w", config.NodeKeyFile(), err)
 	}
 
-	return NewNode(config,
+	return newNodeWithChecks(context.Background(), "", MainnetPlatformError(runtime.GOOS, runtime.GOARCH), true, config,
 		privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()),
 		nodeKey,
 		proxy.DefaultClientCreator(config.ProxyApp, config.ABCI, config.DBDir()),
@@ -505,14 +505,8 @@ func startStateSync(
 ) error {
 	// Without this check, state sync would fail later, and the node would keep
 	// running without ever syncing.
-	if dir := config.TempDir; dir != "" {
-		info, err := os.Stat(dir)
-		if err != nil {
-			return fmt.Errorf("statesync.temp_dir %q is not usable: %w", dir, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("statesync.temp_dir %q is not a directory", dir)
-		}
+	if err := checkStateSyncTempDir(config.TempDir); err != nil {
+		return err
 	}
 
 	ssR.Logger.Info("Starting state sync")

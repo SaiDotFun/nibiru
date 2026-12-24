@@ -7,7 +7,6 @@ import (
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 )
@@ -27,7 +26,7 @@ func (s *Suite) TestCheckPermissions() {
 		mockContractAddrStrs = append(mockContractAddrStrs, mockAddr.String())
 	}
 
-	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiru, _, ctx := setup()
 	nibiru.SudoKeeper.Sudoers.Set(ctx, sudo.Sudoers{
 		Root:  "mockroot",
 		Roles: []sudo.RoleMembers{{Role: sudo.RoleWasmDeployer, Members: mockContractAddrStrs}},
