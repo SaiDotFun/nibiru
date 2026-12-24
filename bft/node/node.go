@@ -16,6 +16,7 @@ import (
 	bc "github.com/NibiruChain/nibiru/v2/bft/blocksync"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	cs "github.com/NibiruChain/nibiru/v2/bft/consensus"
+	"github.com/NibiruChain/nibiru/v2/bft/crypto"
 	"github.com/NibiruChain/nibiru/v2/bft/evidence"
 	"github.com/NibiruChain/nibiru/v2/bft/light"
 
@@ -50,9 +51,10 @@ type Node struct {
 	service.BaseService
 
 	// config
-	config        *cfg.Config
-	genesisDoc    *types.GenesisDoc   // initial validator set
-	privValidator types.PrivValidator // local node's validator key
+	config          *cfg.Config
+	genesisDoc      *types.GenesisDoc   // initial validator set
+	privValidator   types.PrivValidator // nil for enforced observers
+	validatorPubKey crypto.PubKey
 
 	// network
 	transport   *p2p.MultiplexTransport
@@ -307,6 +309,51 @@ func NewNodeWithContext(ctx context.Context,
 	logger log.Logger,
 	options ...Option,
 ) (*Node, error) {
+	return newNodeWithChecks(ctx, "", nil, false, config, privValidator, nodeKey,
+		clientCreator, genesisDocProvider, dbProvider, metricsProvider, logger, options...)
+}
+
+// NewNodeWithBuildCheck starts an embedded node with signing restricted
+// according to the application build and the persisted chain identity.
+func NewNodeWithBuildCheck(expectedChainID string, buildErr error,
+	config *cfg.Config,
+	privValidator types.PrivValidator,
+	nodeKey *p2p.NodeKey,
+	clientCreator proxy.ClientCreator,
+	genesisDocProvider GenesisDocProvider,
+	dbProvider cfg.DBProvider,
+	metricsProvider MetricsProvider,
+	logger log.Logger,
+	options ...Option,
+) (*Node, error) {
+	if expectedChainID == "" {
+		return nil, fmt.Errorf("missing application chain ID")
+	}
+	return newNodeWithChecks(context.Background(), expectedChainID, buildErr, false, config, privValidator, nodeKey,
+		clientCreator, genesisDocProvider, dbProvider, metricsProvider, logger, options...)
+}
+
+func newNodeWithChecks(ctx context.Context, expectedChainID string, buildErr error, split bool,
+	config *cfg.Config,
+	privValidator types.PrivValidator,
+	nodeKey *p2p.NodeKey,
+	clientCreator proxy.ClientCreator,
+	genesisDocProvider GenesisDocProvider,
+	dbProvider cfg.DBProvider,
+	metricsProvider MetricsProvider,
+	logger log.Logger,
+	options ...Option,
+) (*Node, error) {
+	if split && expectedChainID == "" {
+		// The stored genesis takes precedence on restart. Check the configured
+		// chain too, even when the node already has a state database.
+		doc, err := genesisDocProvider()
+		if err != nil {
+			return nil, err
+		}
+		expectedChainID = doc.ChainID
+		genesisDocProvider = func() (*types.GenesisDoc, error) { return doc, nil }
+	}
 	blockStore, stateDB, err := initDBs(config, dbProvider)
 	if err != nil {
 		return nil, err
@@ -321,12 +368,43 @@ func NewNodeWithContext(ctx context.Context,
 		return nil, err
 	}
 
+	reject := func(err error) (*Node, error) {
+		_ = stateDB.Close()
+		_ = blockStore.Close()
+		return nil, err
+	}
+	if state.ChainID != genDoc.ChainID || (expectedChainID != "" && expectedChainID != genDoc.ChainID) {
+		return reject(fmt.Errorf("chain ID mismatch: configured %q, stored genesis %q, state %q", expectedChainID, genDoc.ChainID, state.ChainID))
+	}
+	observer := genDoc.ChainID == types.NibiruMainnetChainID && buildErr != nil
+	var pubKey crypto.PubKey
+	if observer {
+		if split || config.PrivValidatorListenAddr != "" {
+			return reject(fmt.Errorf("cannot start mainnet with a split process or remote signer: %w", buildErr))
+		}
+		pubKey, err = privValidator.GetPubKey()
+		if err != nil {
+			return reject(fmt.Errorf("can't get pubkey: %w", err))
+		}
+		if state.Validators.HasAddress(pubKey.Address()) {
+			return reject(fmt.Errorf("cannot start a mainnet validator: %w", buildErr))
+		}
+		privValidator = nil
+	}
+
 	csMetrics, p2pMetrics, memplMetrics, smMetrics, abciMetrics, bsMetrics, ssMetrics := metricsProvider(genDoc.ChainID)
 
 	// Create the proxyApp and establish connections to the ABCI app (consensus, mempool, query).
 	proxyApp, err := createAndStartProxyAppConns(clientCreator, logger, abciMetrics)
 	if err != nil {
 		return nil, err
+	}
+
+	if split && genDoc.ChainID == types.NibiruMainnetChainID {
+		if err := checkSplitApp(ctx, proxyApp, genDoc.ChainID); err != nil {
+			_ = proxyApp.Stop()
+			return reject(err)
+		}
 	}
 
 	// EventBus and IndexerService must be started before the handshake because
@@ -354,9 +432,11 @@ func NewNodeWithContext(ctx context.Context,
 		}
 	}
 
-	pubKey, err := privValidator.GetPubKey()
-	if err != nil {
-		return nil, fmt.Errorf("can't get pubkey: %w", err)
+	if !observer {
+		pubKey, err = privValidator.GetPubKey()
+		if err != nil {
+			return nil, fmt.Errorf("can't get pubkey: %w", err)
+		}
 	}
 	localAddr := pubKey.Address()
 
@@ -382,6 +462,21 @@ func NewNodeWithContext(ctx context.Context,
 		if err != nil {
 			return nil, fmt.Errorf("cannot load state: %w", err)
 		}
+	}
+
+	if observer {
+		// Replay can change the validator set. Never give consensus a signer,
+		// even if this address becomes a validator later during sync.
+		if state.Validators.HasAddress(localAddr) {
+			_ = eventBus.Stop()
+			if indexerService != nil {
+				_ = indexerService.Stop()
+			}
+			_ = proxyApp.Stop()
+			return reject(fmt.Errorf("cannot start a mainnet validator after replay: %w", buildErr))
+		}
+		logger.Info("Mainnet observer mode enabled. Consensus signing is disabled.",
+			"chain_id", genDoc.ChainID, "reason", buildErr)
 	}
 
 	// Determine whether we should do block sync. This must happen after the handshake, since the
@@ -492,9 +587,10 @@ func NewNodeWithContext(ctx context.Context,
 	addrBook.AddPrivateIDs(splitAndTrimEmpty(config.P2P.PrivatePeerIDs, ",", " "))
 
 	node := &Node{
-		config:        config,
-		genesisDoc:    genDoc,
-		privValidator: privValidator,
+		config:          config,
+		genesisDoc:      genDoc,
+		privValidator:   privValidator,
+		validatorPubKey: pubKey,
 
 		transport: transport,
 		sw:        sw,
@@ -697,10 +793,6 @@ func (n *Node) OnStop() {
 
 // ConfigureRPC makes sure RPC has all the objects it needs to operate.
 func (n *Node) ConfigureRPC() (*rpccore.Environment, error) {
-	pubKey, err := n.privValidator.GetPubKey()
-	if pubKey == nil || err != nil {
-		return nil, fmt.Errorf("can't get pubkey: %w", err)
-	}
 	rpcCoreEnv := rpccore.Environment{
 		ProxyAppQuery:   n.proxyApp.Query(),
 		ProxyAppMempool: n.proxyApp.Mempool(),
@@ -711,7 +803,7 @@ func (n *Node) ConfigureRPC() (*rpccore.Environment, error) {
 		ConsensusState: n.consensusState,
 		P2PPeers:       n.sw,
 		P2PTransport:   n,
-		PubKey:         pubKey,
+		PubKey:         n.validatorPubKey,
 
 		GenDoc:           n.genesisDoc,
 		TxIndexer:        n.txIndexer,
@@ -936,7 +1028,7 @@ func (n *Node) EventBus() *types.EventBus {
 	return n.eventBus
 }
 
-// PrivValidator returns the Node's PrivValidator.
+// PrivValidator returns the node's signer, or nil in enforced observer mode.
 // XXX: for convenience only!
 func (n *Node) PrivValidator() types.PrivValidator {
 	return n.privValidator

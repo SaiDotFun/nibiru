@@ -3,6 +3,7 @@ package jsonrpc_test
 import (
 	"encoding/json"
 	"math/big"
+	"slices"
 	"strings"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
@@ -75,10 +76,19 @@ func (s *BackendSuite) TestTraceBlock() {
 	)
 	s.Require().NoError(err)
 
+	// Other signers may share the block, so expect a trace for each EVM tx in it.
+	block, err := s.backend.EthBlockByNumber(*s.SuccessfulTxTransfer().BlockNumberRpc)
+	s.Require().NoError(err)
+	var hashes []gethcommon.Hash
+	for _, tx := range block.Transactions() {
+		hashes = append(hashes, tx.Hash())
+	}
+	transferHash := s.SuccessfulTxTransfer().Receipt.TxHash
+	transferIndex := slices.Index(hashes, transferHash)
+	s.Require().GreaterOrEqual(transferIndex, 0)
 	// The deployment follows the transfer, sometimes in the same block.
-	hashes := []gethcommon.Hash{s.SuccessfulTxTransfer().Receipt.TxHash}
 	if *s.SuccessfulTxDeployContract().BlockHash == *s.SuccessfulTxTransfer().BlockHash {
-		hashes = append(hashes, s.SuccessfulTxDeployContract().Receipt.TxHash)
+		s.Require().Greater(slices.Index(hashes, s.SuccessfulTxDeployContract().Receipt.TxHash), transferIndex)
 	}
 
 	tmBlockWithoutTx, err := s.backend.TendermintBlockByNumber(1)
@@ -189,9 +199,9 @@ func (s *BackendSuite) TestTraceBlock() {
 				s.Require().NoError(err)
 				s.T().Logf("TraceBlock result: %s", prettyBz)
 				if len(tc.wantHashes) > 0 {
-					typedResult, ok := txTraceResults[0].Result.(map[string]any)
+					typedResult, ok := txTraceResults[transferIndex].Result.(map[string]any)
 					if !ok {
-						s.T().Errorf("failed to parse block result as map[string]any. Got %#v", txTraceResults[0].Result)
+						s.T().Errorf("failed to parse block result as map[string]any. Got %#v", txTraceResults[transferIndex].Result)
 					}
 					traceResult, err := json.Marshal(typedResult)
 					s.Require().NoError(err)
