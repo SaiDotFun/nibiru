@@ -75,15 +75,19 @@ func Check(ctx context.Context, db *pebble.DB, old dbm.DB) (Report, error) {
 		ReadersAndWorkers: "external handles unknown", Recovery: "independent restore unverified",
 		Blockers: []string{"confirm reader and worker shutdown", "demonstrate recovery without application.db"}}
 	keys := map[string]*types.KVStoreKey{}
+	for _, s := range info.StoreInfos {
+		if s.Name == "" || keys[s.Name] != nil {
+			return r, errors.New("invalid frozen store layout")
+		}
+		keys[s.Name] = types.NewKVStoreKey(s.Name)
+	}
 	if r.Promised <= last {
 		r.ProofRange = []int64{r.Promised, last}
 		r.Blockers = append(r.Blockers, "resolve retained IAVL proof obligations")
 		if r.Published <= last {
 			ref.SetLazyLoading(true)
 			ref.SetIAVLDisableFastNode(true)
-			for _, s := range info.StoreInfos {
-				key := types.NewKVStoreKey(s.Name)
-				keys[s.Name] = key
+			for _, key := range keys {
 				ref.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
 			}
 			if err := ref.LoadLatestVersion(); err != nil {
@@ -131,6 +135,20 @@ func verify(db *pebble.DB, ref *rootmulti.Store, keys map[string]*types.KVStoreK
 		return err
 	}
 	defer func() { err = errors.Join(err, reader.Close()) }()
+	// This rehearsal has no store upgrades after import. A changed layout
+	// needs a separate reference before the audit can cover it.
+	if h >= last {
+		seen := make(map[string]bool, len(keys))
+		for _, s := range info.StoreInfos {
+			if keys[s.Name] == nil || seen[s.Name] {
+				return errors.New("unexpected or duplicate flat store")
+			}
+			seen[s.Name] = true
+		}
+		if len(seen) != len(keys) {
+			return errors.New("incomplete flat store layout")
+		}
+	}
 	if h > last {
 		for _, s := range info.StoreInfos {
 			sum, err := lthash.Scan(reader, s.Name)

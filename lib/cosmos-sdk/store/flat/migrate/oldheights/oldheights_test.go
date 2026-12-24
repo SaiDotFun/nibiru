@@ -92,6 +92,18 @@ func TestInteriorGap(t *testing.T) {
 	r := audit()
 	require.EqualValues(t, 1, r.Verified, "%+v", r)
 	require.Empty(t, r.NeedsIAVL)
+	raw, c, err := db.Get(history.CommitInfoKey(6))
+	require.NoError(t, err)
+	original := append([]byte(nil), raw...)
+	require.NoError(t, c.Close())
+	var info types.CommitInfo
+	require.NoError(t, info.Unmarshal(original))
+	info.StoreInfos = info.StoreInfos[:1]
+	broken, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, db.Set(history.CommitInfoKey(6), broken, pebble.Sync))
+	require.Zero(t, audit().Verified)
+	require.NoError(t, db.Set(history.CommitInfoKey(6), original, pebble.Sync))
 	require.NoError(t, db.Delete(history.CommitInfoKey(3), pebble.Sync))
 	r = audit()
 	require.EqualValues(t, 1, r.Published)
