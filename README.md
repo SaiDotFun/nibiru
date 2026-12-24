@@ -114,6 +114,16 @@ The benchmark runs six Go test packages concurrently and prints elapsed
 milliseconds and completed blocks. Each interval starts from a separate
 copy of the stopped test chain. Node startup and compilation are excluded.
 
+#### Prepared Homes
+
+To start several test chains from the same accounts and contracts, prepare one
+home and start copies of it:
+
+```bash
+NIBIRU_LOCALNET_HOME=/tmp/prepared just localnet --setup-only --wasm contract.wasm
+NIBIRU_LOCALNET_HOME=/tmp/chain-1 just localnet --from /tmp/prepared
+```
+
 Ref: [github.com/casey/just](https://github.com/casey/just)
 
 ### Docker Development Environment
