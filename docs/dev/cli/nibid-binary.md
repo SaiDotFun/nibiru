@@ -140,6 +140,18 @@ Use a Go version that satisfies the selected release's `go.mod` requirement.
 
 ### Compile the source code
 
+On Linux, a build with glibc may succeed with these warnings from the static
+WasmVM archive.
+
+```text
+warning: Using 'getaddrinfo' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+warning: Using 'getpwuid_r' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+```
+
+The Rust standard library references both functions. The Go binary handles host
+and user lookups without glibc. Linux releases use musl. Please report linker
+warnings for other functions.
+
 Clone the repository, select the release, and install `nibiru` and the `nibid` symlink:
 
 ```bash
@@ -147,20 +159,6 @@ git clone https://github.com/NibiruChain/nibiru
 cd nibiru
 just install
 ```
-
-On Linux, the build can print two linker warnings like these and still succeed:
-
-```text
-warning: Using 'getaddrinfo' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
-warning: Using 'getpwuid_r' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
-```
-
-They are expected when the C compiler uses glibc, as on Ubuntu. Both functions
-come from the Rust standard library inside the WasmVM archive, and `nibiru`
-doesn't call either one. Go code in `nibiru` looks up host names and users
-without the C library. Released Linux binaries are built with musl instead of
-glibc. A linker warning that names another function is not covered here, so
-please report it.
 
 ## Post-installation
 
