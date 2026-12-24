@@ -208,6 +208,18 @@ func testReads(t *testing.T, fastIndex bool) {
 	require.Equal(t, old.BlockTime(), current.BlockTime())
 	require.Equal(t, want[5], dump(old, bankKey, wasmKey))
 	require.Equal(t, want[5], dump(current, bankKey, wasmKey))
+	var missing, empty bool
+	for _, key := range []types.StoreKey{bankKey, wasmKey} {
+		for i := range byte(20) {
+			k := []byte{1, i}
+			value := old.KVStore(key).Get(k)
+			require.Equal(t, value, current.KVStore(key).Get(k))
+			missing = missing || value == nil
+			empty = empty || (value != nil && len(value) == 0)
+		}
+	}
+	require.True(t, missing && empty, "exercise absent and present-empty values")
+	require.Positive(t, old.GasMeter().GasConsumed())
 	require.Equal(t, old.GasMeter().GasConsumed(), current.GasMeter().GasConsumed())
 	for h := int64(1); h <= last; h++ {
 		check(h)
