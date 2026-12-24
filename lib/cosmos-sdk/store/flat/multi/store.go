@@ -73,6 +73,7 @@ type Store struct {
 	mu             sync.RWMutex // guards the fields below
 	stores         map[types.StoreKey]types.CommitKVStore
 	snapshotHeader snapshotHeader
+	latest         flat.Reader       // immutable reader shared with the working block at the tip
 	lastCommitInfo *types.CommitInfo // nil until loaded
 	source         types.CommitID    // IAVL's last commit, or zero
 
@@ -209,9 +210,19 @@ func (s *Store) CacheMultiStore() types.CacheMultiStore {
 // CacheMultiStoreWithVersion branches the state at the end of a committed
 // height. Transient and memory stores have no history and stay current.
 func (s *Store) CacheMultiStoreWithVersion(version int64) (types.CacheMultiStore, error) {
-	reader, err := s.readers.pin(s.db, version)
-	if err != nil {
-		return nil, err
+	// The working block already pins this version. Retain only its
+	// immutable base so queries never see uncommitted writes.
+	s.mu.RLock()
+	reader := s.latest
+	s.mu.RUnlock()
+	if reader == nil || reader.Height() != version {
+		pinned, err := s.readers.pin(s.db, version)
+		if err != nil {
+			return nil, err
+		}
+		reader = pinned
+	} else if s.readers.isClosed() {
+		return nil, errClosed
 	}
 	return s.branch(func(key types.StoreKey, store types.KVStore) types.KVStore {
 		if store.GetStoreType() != types.StoreTypeIAVL {
@@ -354,6 +365,10 @@ func (s *Store) Commit() types.CommitID {
 		}
 	}
 	s.block.Store(delta.NewBlock(reader))
+	s.latest = nil
+	if version == s.tip {
+		s.latest = reader
+	}
 	s.summaries, s.prepared, s.removed = p.summaries, nil, nil
 	s.lastCommitInfo = &info
 	s.mu.Unlock()
