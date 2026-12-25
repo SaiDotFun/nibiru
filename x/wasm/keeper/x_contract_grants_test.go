@@ -73,7 +73,7 @@ func newXFixtureOn(t *testing.T, base bool) *xFixture {
 			if base {
 				return baseMessenger{old}
 			}
-			f.host = NewXHost(old, nil, nil, nil, nil)
+			f.host = NewXHost(baseMessenger{old}, nil, nil, nil, nil)
 			return f.host
 		}),
 	)
