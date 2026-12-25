@@ -435,6 +435,12 @@ func (s *Shadow) discard() error {
 	} else if !owned || used && !recovering {
 		return fmt.Errorf("%s is not a copy that may be deleted", s.path(flatName))
 	}
+	return s.removeOwnedCopy()
+}
+
+// removeOwnedCopy requires the caller to verify that the database is an
+// owned copy and has never taken over as the node's live store.
+func (s *Shadow) removeOwnedCopy() error {
 	if err := os.RemoveAll(s.path(discardedName)); err != nil {
 		return err
 	}

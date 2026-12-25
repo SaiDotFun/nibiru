@@ -69,3 +69,21 @@ func TestFlatStoreNeedsAReadableGenesis(t *testing.T) {
 	ctx.Viper.Set(flatshadow.StoreFlag, true)
 	require.ErrorContains(t, checkFlatChain(ctx, true), "read chain ID from genesis")
 }
+
+func TestScheduledIgnoresLocalOverrides(t *testing.T) {
+	if !flatshadow.ScheduledEnabled() {
+		t.Skip("requires the scheduled localnet successor")
+	}
+	ctx := sdkserver.NewDefaultContext()
+	ctx.Viper.Set(flags.FlagHome, t.TempDir())
+	ctx.Viper.Set(flags.FlagChainID, "nibiru-localnet-0")
+	ctx.Viper.Set(sdkserver.FlagUnsafeSkipUpgrades, []int{8})
+	ctx.Viper.Set(flatshadow.SwitchFlag, int64(15))
+	ctx.Viper.Set(flatshadow.StoreFlag, true)
+	ctx.Viper.Set(flatshadow.Flag, true)
+	require.NoError(t, chooseStore(ctx, true))
+	require.Equal(t, []int{8}, ctx.Viper.GetIntSlice(sdkserver.FlagUnsafeSkipUpgrades), "the keeper filters skips by plan name")
+	require.Zero(t, ctx.Viper.GetInt64(flatshadow.SwitchFlag))
+	require.False(t, ctx.Viper.GetBool(flatshadow.StoreFlag))
+	require.False(t, ctx.Viper.GetBool(flatshadow.Flag))
+}

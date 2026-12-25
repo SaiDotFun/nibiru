@@ -836,8 +836,8 @@ def rollback(nets, *flags):
          f"{what}: block {height + 1} and its app hash again")
 
 
-def upgrade(nets, next_nibid, scheduled=None):
-    """Pass a height-based upgrade, halt every node there, go on with next_nibid."""
+def schedule_and_halt(nets, name, proposal_id, scheduled=True):
+    """Pass a software upgrade and stop every predecessor at its handoff."""
     first = nets[0]
     account = first.query("auth", "module-account", "gov")
     account = account.get("account", account)
@@ -847,18 +847,18 @@ def upgrade(nets, next_nibid, scheduled=None):
     with open(path, "w") as f:
         json.dump({"messages": [{
             "@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade", "authority": authority,
-            "plan": {"name": UPGRADE, "height": str(U), "info": ""},
-        }], "metadata": "", "deposit": "1000unibi", "title": UPGRADE, "summary": UPGRADE}, f)
+            "plan": {"name": name, "height": str(U), "info": ""},
+        }], "metadata": "", "deposit": "1000unibi", "title": name, "summary": name}, f)
     if not first.tx("gov", "submit-proposal", path):
         raise Failed("the upgrade proposal was not submitted")
     for net in nets:
-        attempt(net.tx, "gov", "vote", "1", "yes")
+        attempt(net.tx, "gov", "vote", str(proposal_id), "yes")
 
     if scheduled:
         wait_all(nets, U - 1)
         print(f"last IAVL height {U-1} observed at {time.monotonic_ns()}", flush=True)
     end = time.time() + 180
-    halted = f'UPGRADE "{UPGRADE}" NEEDED at'
+    halted = f'UPGRADE "{name}" NEEDED at'
     waiting = list(nets)
     while waiting and time.time() < end:
         # The log may escape the quotes.
@@ -866,19 +866,33 @@ def upgrade(nets, next_nibid, scheduled=None):
         time.sleep(0.5)
     if not check(not waiting, f"every node halts for the upgrade at height {U}"):
         raise Failed(f"no halt on {[n.signer for n in waiting]}: "
-                     f"{first.query('gov', 'proposal', '1')}")
+                     f"{first.query('gov', 'proposal', str(proposal_id))}")
     for net in nets:
         info = json.loads(read(f"{net.home}/data/upgrade-info.json"))
-        check((info["name"], int(info["height"])) == (UPGRADE, U), f"{net.signer} wrote {info}")
+        check((info["name"], int(info["height"])) == (name, U), f"{net.signer} wrote {info}")
         # Consensus has stopped after a panic, and the process may have too.
         if net.node.poll() is None:
             net.node.kill()
         net.node.wait()
 
+    return U
+
+
+def upgrade(nets, next_nibid, scheduled=None, *, staged=False):
+    """Pass a height-based upgrade, halt every node there, go on with next_nibid."""
+    first = nets[0]
+    U = schedule_and_halt(nets, UPGRADE, 1, scheduled)
     if scheduled:
         print(f"predecessors exited at {time.monotonic_ns()}", flush=True)
         if scheduled.paired_flat:
             for net in nets:
+                if staged:
+                    # Preserve the whole halted home. Only the controls lack the shadow.
+                    os.rename(net.home, net.home + "-staged")
+                    data = net.home + "-staged/data"
+                    shadow = {"flat.db", "flat-journal.db", "flat-shadow.owned"}
+                    shutil.copytree(net.home + "-staged", net.home,
+                                    ignore=lambda path, names: shadow if path == data else set())
                 shutil.copytree(net.home, net.home + "-handoff")
     result = resume_upgrade(nets, U, next_nibid, scheduled and scheduled.scheduled, scheduled)
     if scheduled and scheduled.paired_flat:
@@ -890,7 +904,39 @@ def upgrade(nets, next_nibid, scheduled=None):
             raise Failed("control failed")
         trial = resume_upgrade(nets, U, scheduled.paired_flat, "flat", scheduled)
         equal(trial, result, "same decided upgrade block and execution results")
+        if staged:
+            root = returned(first, U)
+            verify_flat_restart(nets, U, root)
+            for net in nets:
+                net.stop()
+                os.rename(net.home, net.home + "-direct")
+                os.rename(net.home + "-staged", net.home)
+            print("== staged", flush=True)
+            staged_result = resume_upgrade(nets, U, scheduled.paired_flat, "flat", scheduled)
+            equal(staged_result, result, "staged decided upgrade block and execution results")
+            for net in nets:
+                equal(returned(net, U), root, "staged and direct upgrade roots")
+                output = net.output()
+                check("importing the stopped application again" not in output, "used the staged copy")
+                check("compared the flat copy with IAVL" in output, "compared staged state at activation")
+            verify_flat_restart(nets, U, root)
     return U
+
+
+def verify_flat_restart(nets, height, root):
+    top = max(net.height() for net in nets)
+    for net in nets:
+        net.stop()
+    for net in nets:
+        net.start_node()
+    wait_all(nets, top + 2)
+    for net in nets:
+        net.recovered("scheduled restart")
+        check(os.path.isfile(f"{net.home}/data/flat-store.used"), "flat ownership after restart")
+        equal(returned(net, height), root, "upgrade root after restart")
+        equal(net.query("upgrade", "history"), [{"name": UPGRADE, "block_height": str(height)}],
+              "one durable upgrade after restart")
+    wait_all_sign(nets)
 
 
 def resume_upgrade(nets, U, next_nibid, mode, options):

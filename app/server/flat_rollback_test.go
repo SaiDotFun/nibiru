@@ -299,3 +299,143 @@ func TestRollbackAfterBootstrapState(t *testing.T) {
 		})
 	}
 }
+
+func TestRestorePendingUpgrade(t *testing.T) {
+	for _, extra := range []int64{0, 1} {
+		ctx := flatNode(t, 4, 4, extra)
+		consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+			state, err := states.Load()
+			require.NoError(t, err)
+			before := blocks.LoadBlockMeta(4).Header.AppHash
+			stale := state.AppHash
+			id := blocks.LoadBlockMeta(4).BlockID
+			require.Error(t, restorePendingUpgrade(blocks, states, state, 4, []byte("wrong"), stale))
+			require.Error(t, restorePendingUpgrade(blocks, states, state, 4, before, []byte("wrong")))
+			err = restorePendingUpgrade(blocks, states, state, 4, before, stale)
+			if extra > 0 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			got, err := states.Load()
+			require.NoError(t, err)
+			require.Equal(t, int64(4)+extra, blocks.Height())
+			require.True(t, blocks.LoadBlockMeta(4).BlockID.Equals(id))
+			if extra > 0 {
+				require.Equal(t, int64(4), got.LastBlockHeight)
+				return
+			}
+			require.Equal(t, int64(3), got.LastBlockHeight)
+			require.Equal(t, []byte(before), got.AppHash)
+			require.NoError(t, restorePendingUpgrade(blocks, states, got, 4, before, stale))
+		})
+	}
+}
+
+func TestReplayRestoredSource(t *testing.T) {
+	for _, name := range []string{"ordinary", "partial", "mismatch", "later", "already-flat"} {
+		t.Run(name, func(t *testing.T) {
+			tip := int64(4)
+			if name == "ordinary" {
+				tip = 3
+			}
+			if name == "later" {
+				tip = 5
+			}
+			ctx := flatNode(t, 3, tip, 0)
+			var before, stale []byte
+			consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+				state, err := states.Load()
+				require.NoError(t, err)
+				before = state.AppHash
+				if tip == 3 {
+					return
+				}
+				before = blocks.LoadBlockMeta(4).Header.AppHash
+				state.AppHash = []byte("committed")
+				require.NoError(t, states.Save(state))
+				response := state.AppHash
+				if name == "mismatch" {
+					response = []byte("other")
+				}
+				if name == "later" || name == "already-flat" {
+					stale = []byte("previous IAVL")
+				}
+				require.NoError(t, states.SaveFinalizeBlockResponse(tip, &abci.ResponseFinalizeBlock{AppHash: response}))
+			})
+			err := checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, stale)
+			if name == "mismatch" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			want := tip
+			if name == "partial" {
+				want = 3
+			}
+			require.Equal(t, [3]int64{3, want, tip}, heights(t, ctx))
+		})
+	}
+}
+
+func TestReplayBeforeUpgrade(t *testing.T) {
+	for _, snapshot := range []bool{false, true} {
+		tip := int64(2)
+		if snapshot {
+			tip = 3
+		}
+		ctx := flatNode(t, 3, tip, 3-tip)
+		var before []byte
+		consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+			state, err := states.Load()
+			require.NoError(t, err)
+			before = state.AppHash
+			if !snapshot {
+				before = []byte("app committed U-1")
+			}
+		})
+		path := filepath.Join(ctx.Config.DBDir(), "blockstore.db")
+		if snapshot {
+			require.NoError(t, os.Rename(path, path+".saved"))
+		}
+		require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, nil))
+		if snapshot {
+			require.NoDirExists(t, path)
+			require.NoError(t, os.Rename(path+".saved", path))
+		}
+		require.Equal(t, [3]int64{3, tip, 3}, heights(t, ctx))
+		require.Error(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, nil, nil), "an active store still needs replay blocks")
+	}
+}
+
+func TestReplayWithSuccessor(t *testing.T) {
+	ctx := flatNode(t, 3, 4, 1)
+	var before, stale []byte
+	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+		state, err := states.Load()
+		require.NoError(t, err)
+		before = blocks.LoadBlockMeta(4).Header.AppHash
+		stale = []byte("retained IAVL result")
+		state.AppHash = stale
+		require.NoError(t, states.Save(state))
+	})
+	err := checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, stale)
+	require.ErrorContains(t, err, "cannot restore pending upgrade 4 with block tip 5")
+	require.Equal(t, [3]int64{3, 4, 5}, heights(t, ctx))
+}
+
+func TestReplayFlatResultWithSuccessor(t *testing.T) {
+	ctx := flatNode(t, 4, 4, 1)
+	var before []byte
+	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+		state, err := states.Load()
+		require.NoError(t, err)
+		before = blocks.LoadBlockMeta(4).Header.AppHash
+		require.Equal(t, state.AppHash, []byte(blocks.LoadBlockMeta(5).Header.AppHash))
+		require.NoError(t, states.SaveFinalizeBlockResponse(4, &abci.ResponseFinalizeBlock{AppHash: state.AppHash}))
+	})
+	// Model rebuilding the app from its U-1 backup.
+	require.NoError(t, rollbackFlatApp(ctx, newFlatApp, filepath.Join(ctx.Config.RootDir, "data"), 3))
+	require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, nil))
+	require.Equal(t, [3]int64{3, 4, 5}, heights(t, ctx))
+}
