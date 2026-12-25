@@ -31,6 +31,24 @@ func (v *acceptingPrepareVerifier) PrepareProposalVerifyTxBytes(txBytes []byte) 
 	return nil
 }
 
+// proposalDeps is evmtest.SharedTestDeps for tests that insert transactions
+// into the app's EVM mempool. A store branch does not cover the mempool, so it
+// must be empty at the start and is emptied when the test ends.
+func proposalDeps(t testing.TB) evmtest.TestDeps {
+	t.Helper()
+	deps := evmtest.SharedTestDeps()
+	mempool := deps.App.EvmMempool
+	require.Zero(t, mempool.CountTx(), "transactions left by another test")
+	t.Cleanup(func() {
+		for _, sender := range mempool.Snapshot() {
+			for _, tx := range sender.Txs {
+				require.NoError(t, mempool.RemoveByTxKey(tx.TxKey))
+			}
+		}
+	})
+	return deps
+}
+
 // insertProposalEVMTransaction inserts one EVM transaction into [evm.Mempool]
 // using RPC-shaped encoding: [evm.MsgEthereumTx.From] is empty in the outer
 // bytes, then restored on the decoded message for authenticated insertion.
@@ -62,7 +80,7 @@ func insertProposalEVMTransaction(
 // chain from committed state nonce 10 (slots 10 and 11), omits gapped nonce 13,
 // and returns the original outer bytes captured at insertion.
 func TestEVMPrepareProposalPreservesStateNonceChainBytes(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	account.Nonce = 10
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
@@ -89,7 +107,7 @@ func TestEVMPrepareProposalPreservesStateNonceChainBytes(t *testing.T) {
 // zero-gas sender's nonce-0 transaction remains proposable. Ante creates the
 // account only on deliver; proposal selection must not skip nil accounts.
 func TestEVMPrepareProposalTreatsMissingAccountAsNonceZero(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	require.Nil(t, deps.EvmKeeper.GetAccount(deps.Ctx(), deps.Sender.EthAddr))
 	tx0 := insertProposalEVMTransaction(t, &deps, 0, 1)
 
@@ -109,7 +127,7 @@ func TestEVMPrepareProposalTreatsMissingAccountAsNonceZero(t *testing.T) {
 // TestEVMPrepareProposalPassesThroughNonEVMOrder proves the non-EVM proposal
 // lane preserves CometBFT's relative order from RequestPrepareProposal.Txs.
 func TestEVMPrepareProposalPassesThroughNonEVMOrder(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	buildNonEVM := func(memo string) []byte {
 		builder := deps.App.GetTxConfig().NewTxBuilder()
 		builder.SetMemo(memo)
@@ -139,7 +157,7 @@ func TestEVMPrepareProposalPassesThroughNonEVMOrder(t *testing.T) {
 // raw length. Two txs whose raw lengths exactly fill MaxTxBytes exceed it once
 // encoded, so only the first is selected.
 func TestEVMPrepareProposalCountsProtoEncodedTxSize(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	buildNonEVM := func(memo string) []byte {
 		builder := deps.App.GetTxConfig().NewTxBuilder()
 		builder.SetMemo(memo)
@@ -169,7 +187,7 @@ func TestEVMPrepareProposalCountsProtoEncodedTxSize(t *testing.T) {
 // senders, higher-priority executable heads are selected first, without
 // breaking within-sender nonce order.
 func TestEVMPrepareProposalPrioritizesExecutableSenderHeads(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	setAccount := func() {
 		account := evmstate.NewEmptyAccount()
 		require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
@@ -257,7 +275,7 @@ func buildProposalWasmTx(
 // contract, keeps its place after the EVM transactions. Relative CometBFT
 // order is preserved within each lane.
 func TestEVMPrepareProposalSelectsZeroGasActorTxsFirst(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -326,7 +344,7 @@ func requireEVMPrefixAfter(t *testing.T, lead []byte, evmTxs, txs [][]byte) {
 // RequestPrepareProposal.MaxTxBytes, the oracle write, which fits the
 // priority-lane cap, is proposed first and EVM transactions fill the rest.
 func TestEVMPrepareProposalZeroGasLaneWinsScarceSpace(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTxs := insertProposalEVMTransactions(t, &deps, 8)
@@ -385,7 +403,7 @@ func setSaiProposalActors(deps *evmtest.TestDeps) saiProposalActors {
 // after the price writes, so it executes against the price written in the
 // same block. Relative CometBFT order holds within each lane.
 func TestEVMPrepareProposalOracleLaneBeforeZeroGasLane(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -429,7 +447,7 @@ func TestEVMPrepareProposalOracleLaneBeforeZeroGasLane(t *testing.T) {
 // the zero-gas lane. A `set_prices` call from an unlisted sender gets no
 // priority at all.
 func TestEVMPrepareProposalOracleLaneFallbackRequiresPriceWrites(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -477,7 +495,7 @@ func TestEVMPrepareProposalOracleLaneFallbackRequiresPriceWrites(t *testing.T) {
 // even though the keeper fill arrived first. EVM transactions, which alone
 // would overflow the block, fill the remaining space.
 func TestEVMPrepareProposalOracleLaneWinsScarceSpace(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTxs := insertProposalEVMTransactions(t, &deps, 8)
@@ -511,7 +529,7 @@ func TestEVMPrepareProposalOracleLaneWinsScarceSpace(t *testing.T) {
 // rest of the flood is skipped, and the EVM and default lanes keep their
 // room.
 func TestEVMPrepareProposalCapsPriorityLaneBytes(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -644,7 +662,7 @@ func buildSequencedProposalWasmTx(
 // is promoted to the zero-gas lane ahead of B, and both land before EVM. The
 // feeder's price write is unaffected and still leads the block.
 func TestEVMPrepareProposalKeepsSignerOrderAcrossLanes(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -681,7 +699,7 @@ func TestEVMPrepareProposalKeepsSignerOrderAcrossLanes(t *testing.T) {
 // write still precedes the keeper and EVM lanes and both pass the sequence
 // check.
 func TestEVMPrepareProposalPromotesFeederTxBeforePriceWrite(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -719,7 +737,7 @@ func TestEVMPrepareProposalPromotesFeederTxBeforePriceWrite(t *testing.T) {
 // ahead of it, and both land before EVM instead of the fill being pushed
 // behind EVM.
 func TestEVMPrepareProposalKeepsFeePayerOrderAcrossLanes(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -752,7 +770,7 @@ func TestEVMPrepareProposalKeepsFeePayerOrderAcrossLanes(t *testing.T) {
 // dropped on its own instead of emptying the proposal through the
 // handler-level recover.
 func TestEVMPrepareProposalDropsUnclassifiableCandidate(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -783,7 +801,7 @@ func TestEVMPrepareProposalDropsUnclassifiableCandidate(t *testing.T) {
 // oracle or zero-gas lane that fails verification is skipped without blocking
 // later candidates in the same or later lanes.
 func TestEVMPrepareProposalSkipsRejectedLaneCandidates(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)
@@ -820,7 +838,7 @@ func TestEVMPrepareProposalSkipsRejectedLaneCandidates(t *testing.T) {
 // default-lane tx fits. ProcessProposal sums declared gas the same way, so
 // charging less here would produce blocks that fail ProcessProposal.
 func TestEVMPrepareProposalZeroGasLanesUseDeclaredGas(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	_ = insertProposalEVMTransaction(t, &deps, 0, 100)

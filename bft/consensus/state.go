@@ -145,7 +145,7 @@ type State struct {
 	// for reporting metrics
 	metrics *Metrics
 
-	// offline state sync height indicating to which height the node synced offline
+	// height of a state sync that no stored block follows yet, or 0
 	offlineStateSyncHeight int64
 }
 
@@ -229,8 +229,8 @@ func StateMetrics(metrics *Metrics) StateOption {
 	return func(cs *State) { cs.metrics = metrics }
 }
 
-// OfflineStateSyncHeight indicates the height at which the node
-// statesync offline - before booting sets the metrics.
+// OfflineStateSyncHeight sets the height of a state sync that no stored block
+// follows yet. The commit of that height has no vote extensions.
 func OfflineStateSyncHeight(height int64) StateOption {
 	return func(cs *State) { cs.offlineStateSyncHeight = height }
 }
@@ -349,6 +349,15 @@ func (cs *State) OnStart() error {
 			switch {
 			case err == nil:
 				break LOOP
+
+			case sm.NeedsRestart(err, cs.Height):
+				// The same end state as when receiveRoutine stops.
+				cs.Logger.Error("Consensus stopped: the node must restart", "height", cs.Height, "err", err)
+				if err := cs.evsw.Start(); err != nil {
+					cs.Logger.Error("failed to start eventSwitch", "err", err)
+				}
+				cs.onReceiveExit()
+				return nil
 
 			case !IsDataCorruptionError(err):
 				cs.Logger.Error("error on catchup replay; proceeding to start state anyway", "err", err)
@@ -792,22 +801,13 @@ func (cs *State) newStep() {
 // Updates (state transitions) happen on timeouts, complete proposals, and 2/3 majorities.
 // State must be locked before any internal state is updated.
 func (cs *State) receiveRoutine(maxSteps int) {
-	onExit := func(cs *State) {
-		// NOTE: the internalMsgQueue may have signed messages from our
-		// priv_val that haven't hit the WAL, but its ok because
-		// priv_val tracks LastSig
-
-		// close wal now that we're done writing to it
-		if err := cs.wal.Stop(); err != nil {
-			cs.Logger.Error("failed trying to stop WAL", "error", err)
-		}
-
-		cs.wal.Wait()
-		close(cs.done)
-	}
-
 	defer func() {
 		if r := recover(); r != nil {
+			if stop, ok := r.(restartStop); ok {
+				cs.Logger.Error("Consensus stopped: the node must restart", "height", cs.Height, "err", stop.error)
+				cs.onReceiveExit()
+				return
+			}
 			cs.Logger.Error("CONSENSUS FAILURE!!!", "err", r, "stack", string(debug.Stack()))
 			// stop gracefully
 			//
@@ -817,7 +817,7 @@ func (cs *State) receiveRoutine(maxSteps int) {
 			// might be worthwhile to explore a mechanism for manual resuming via
 			// some console or secure RPC system, but for now, halting the chain upon
 			// unexpected consensus bugs sounds like the better option.
-			onExit(cs)
+			cs.onReceiveExit()
 		}
 	}()
 
@@ -875,11 +875,30 @@ func (cs *State) receiveRoutine(maxSteps int) {
 			cs.handleTimeout(ti, rs)
 
 		case <-cs.Quit():
-			onExit(cs)
+			cs.onReceiveExit()
 			return
 		}
 	}
 }
+
+// onReceiveExit closes the WAL and lets Wait return.
+func (cs *State) onReceiveExit() {
+	// NOTE: the internalMsgQueue may have signed messages from our
+	// priv_val that haven't hit the WAL, but its ok because
+	// priv_val tracks LastSig
+
+	// close wal now that we're done writing to it
+	if err := cs.wal.Stop(); err != nil {
+		cs.Logger.Error("failed trying to stop WAL", "error", err)
+	}
+
+	cs.wal.Wait()
+	close(cs.done)
+}
+
+// restartStop unwinds from finalizeCommit to receiveRoutine or catchupReplay,
+// so that no caller in between votes, changes step or writes to the WAL.
+type restartStop struct{ error }
 
 // state transitions on complete-proposal, 2/3-any, 2/3-one
 func (cs *State) handleMsg(mi msgInfo) {
@@ -1791,6 +1810,9 @@ func (cs *State) finalizeCommit(height int64) {
 		cs.CommitRound,
 		observe,
 	)
+	if sm.NeedsRestart(err, height) {
+		panic(restartStop{err})
+	}
 	if err != nil {
 		panic(fmt.Sprintf("failed to apply block; error %v", err))
 	}

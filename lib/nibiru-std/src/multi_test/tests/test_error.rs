@@ -8,11 +8,15 @@ fn instantiating_error_should_work() {
         Error::empty_attribute_key("alpha").to_string()
     );
     assert_eq!(
-        "Attribute key starts with reserved prefix _: gamma",
+        "Empty attribute value. Key: beta",
+        Error::empty_attribute_value("beta").to_string()
+    );
+    assert_eq!(
+        "Attribute key starts with reserved prefix _: 'gamma'",
         Error::reserved_attribute_key("gamma").to_string()
     );
     assert_eq!(
-        "Event type too short: event_type",
+        "Event type too short: 'event_type'",
         Error::event_type_too_short("event_type").to_string()
     );
     assert_eq!(

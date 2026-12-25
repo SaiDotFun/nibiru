@@ -26,7 +26,8 @@ description: >-
 | spendable-balances | Query for account spendable balances by address |
 | send-enabled | Query for send enabled entries |
 | [total](#nibiru-q-bank-total) | Query the total supply of coins of the chain |
-| denom-metadata | Query the client metadata for coin denominations |
+| denom-metadata | Query the client metadata for one coin denomination |
+| denoms-metadata | List the client metadata for all coin denominations, one page at a time |
 
 ---
 

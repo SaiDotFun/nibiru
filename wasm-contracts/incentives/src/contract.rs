@@ -210,6 +210,12 @@ fn execute_withdraw_rewards(
     let mut last_paid_epoch = 0;
     let mut to_distribute: Vec<Coin> = vec![];
     for epoch in epochs_to_pay {
+        last_paid_epoch = epoch.epoch_identifier;
+        // No lock counted for this epoch, so there is no share to compute.
+        if epoch.total_locked.is_zero() {
+            continue;
+        }
+
         // query lockup to check if the user has some qualified locks
         let epoch_qualified_locks: Vec<Lock> = deps.querier.query_wasm_smart(
             LOCKUP_ADDR.load(deps.storage).unwrap(),
@@ -255,8 +261,6 @@ fn execute_withdraw_rewards(
                 },
             )
         }
-
-        last_paid_epoch = epoch.epoch_identifier;
     }
 
     if last_paid_epoch == 0 {

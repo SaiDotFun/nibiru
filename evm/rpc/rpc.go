@@ -2,6 +2,7 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math/big"
@@ -53,7 +54,8 @@ func EthHeaderFromTendermint(
 	header cmttypes.Header, bloom gethcore.Bloom, baseFeeWei *big.Int,
 ) *gethcore.Header {
 	txHash := gethcore.EmptyRootHash
-	if len(header.DataHash) == 0 {
+	noTxs := cmttypes.Data{}
+	if len(header.DataHash) != 0 && !bytes.Equal(header.DataHash, noTxs.Hash()) {
 		txHash = gethcommon.BytesToHash(header.DataHash)
 	}
 

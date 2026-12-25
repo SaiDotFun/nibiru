@@ -11,16 +11,12 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
-	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	evmcli "github.com/NibiruChain/nibiru/v2/evm/cli"
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/localnet"
@@ -29,9 +25,6 @@ import (
 )
 
 func (s *BackendSuite) TestWasm20AliasHappyPath() {
-	testMutex.Lock()
-	defer testMutex.Unlock()
-
 	ctx := context.Background()
 	validator := s.cli.FromAddr.String()
 	queryClient := evm.NewQueryClient(s.cli.ClientCtx)
@@ -46,20 +39,29 @@ func (s *BackendSuite) TestWasm20AliasHappyPath() {
 
 	plugins, _, err := evm.WasmPluginAddrsByName(params.Params.WasmPlugins)
 	s.Require().NoError(err)
-	if plugins[evm.WasmPluginNameWasm20Registry] == nil {
-		registry := s.instantiateAliasTestContract(evmtest.Wasm20AliasRegistryFixture,
-			"{}")
+	missingRegistry := plugins[evm.WasmPluginNameWasm20Registry] == nil
+
+	// Only the sudo root may upload code, so the validator signs that.
+	uploads := []sdk.Msg{&wasmtypes.MsgStoreCode{Sender: validator, WASMByteCode: wasmtestdata.ReflectContractWasm}}
+	if missingRegistry {
+		uploads = append(uploads, &wasmtypes.MsgStoreCode{Sender: validator, WASMByteCode: evmtest.Wasm20AliasRegistryFixture})
+	}
+	codeIDs := s.aliasTestEventAttributes(s.execAliasTestMsgs(s.cli, uploads...), "store_code", "code_id")
+	s.Require().Len(codeIDs, len(uploads))
+
+	if missingRegistry {
+		registry := s.instantiateAliasTestContract(codeIDs[1])
 		params.Params.WasmPlugins = append(params.Params.WasmPlugins, evm.WasmPlugin{
 			Name: evm.WasmPluginNameWasm20Registry, Addr: registry,
 		})
-		s.broadcastAliasTestMsg(&evm.MsgUpdateParams{Authority: validator, Params: params.Params})
+		s.execAliasTestMsgs(s.cli, &evm.MsgUpdateParams{Authority: validator, Params: params.Params})
 	}
 
 	gasAfter, err := s.cli.EvmRpcClient.EstimateGas(ctx, probe)
 	s.Require().NoError(err)
 	s.T().Logf("ordinary EVM transfer estimate before and after registry setup: %d / %d gas", gasBefore, gasAfter)
 
-	contract := s.instantiateAliasTestContract(wasmtestdata.ReflectContractWasm, "{}")
+	contract := s.instantiateAliasTestContract(codeIDs[0])
 	forward, err := queryClient.EthAccount(ctx, &evm.QueryEthAccountRequest{Address: contract})
 	s.Require().NoError(err)
 	s.Require().True(common.IsHexAddress(forward.EthAddress))
@@ -68,7 +70,12 @@ func (s *BackendSuite) TestWasm20AliasHappyPath() {
 	s.Require().Equal(contract, reverse.Bech32Address)
 	alias := common.HexToAddress(forward.EthAddress)
 
-	hash := s.SendNibiViaEthTransfer(alias, native, false)
+	// Fund the contract with NIBI over EVM and, through the public Cosmos CLI,
+	// with WNIBI. The signers differ, so both can land in one block.
+	hash := s.SendNibiViaEthTransfer(alias, native)
+	wrapped := params.Params.CanonicalWnibi
+	_, err = s.cosmosCLI.ExecTxCmd(evmcli.CmdConvertCoinToEvm(), []string{contract, "3unibi"}, aliasTestGas...)
+	s.Require().NoError(err)
 	_, _, receipt, _ := WaitForReceipt(s, hash)
 	s.Require().NotNil(receipt)
 	s.Require().Equal(gethtypes.ReceiptStatusSuccessful, receipt.Status)
@@ -76,10 +83,6 @@ func (s *BackendSuite) TestWasm20AliasHappyPath() {
 	s.Require().NoError(err)
 	s.Require().Equal(native.String(), nativeBalance.BalanceWei)
 
-	// Fund the Wasm contract with WNIBI through the public Cosmos CLI.
-	wrapped := params.Params.CanonicalWnibi
-	_, err = s.cli.ExecTxCmd(evmcli.CmdConvertCoinToEvm(), []string{contract, "3unibi"}, localnet.WithTxGas("auto"))
-	s.Require().NoError(err)
 	balance, err := queryClient.Balance(ctx, &evm.QueryBalanceRequest{Address: contract, Token: wrapped.Hex()})
 	s.Require().NoError(err)
 	s.Require().Equal(evm.NativeToWei(big.NewInt(3)).String(), balance.Erc20.BalanceBase)
@@ -89,8 +92,8 @@ func (s *BackendSuite) TestWasm20AliasHappyPath() {
 		s.Require().NoError(err)
 		msgJSON := fmt.Sprintf(`{"reflect_msg":{"msgs":[{"stargate":{"type_url":"%s","value":"%s"}}]}}`,
 			sdk.MsgTypeURL(msg), base64.StdEncoding.EncodeToString(binary))
-		s.broadcastAliasTestMsg(&wasmtypes.MsgExecuteContract{
-			Sender: validator, Contract: contract, Msg: wasmtypes.RawContractMessage(msgJSON),
+		s.execAliasTestMsgs(s.cosmosCLI, &wasmtypes.MsgExecuteContract{
+			Sender: s.cosmosCLI.FromAddr.String(), Contract: contract, Msg: wasmtypes.RawContractMessage(msgJSON),
 		})
 	}
 	execute(&evm.MsgWasm20ApproveERC20{
@@ -130,45 +133,36 @@ func (s *BackendSuite) TestWasm20AliasHappyPath() {
 	s.Require().Equal(native.String(), remaining.String())
 }
 
-func (s *BackendSuite) broadcastAliasTestMsg(msg sdk.Msg) *sdk.TxResponse {
-	cmd := &cobra.Command{
-		Use: "broadcast",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, err := client.GetClientTxContext(cmd)
-			if err != nil {
-				return err
-			}
-			return tx.GenerateOrBroadcastTxCLI(ctx, cmd.Flags(), msg)
-		},
-	}
-	flags.AddTxFlagsToCmd(cmd)
-	response, err := s.cli.ExecTxCmd(cmd, nil, localnet.WithTxGas("auto"))
+// aliasTestGas estimates gas, since contract calls vary with the contract.
+var aliasTestGas = []localnet.TxOption{localnet.WithTxGas("auto"), localnet.WithTxGasAdjustment("1.5")}
+
+// execAliasTestMsgs sends msgs from signer in one transaction.
+func (s *BackendSuite) execAliasTestMsgs(signer localnet.CLI, msgs ...sdk.Msg) *sdk.TxResponse {
+	response, err := signer.ExecTxCmd(localnet.NewMsgTxCmd(msgs...), nil, aliasTestGas...)
 	s.Require().NoError(err)
 	return response
 }
 
-func (s *BackendSuite) instantiateAliasTestContract(code []byte, message string) string {
-	validator := s.cli.FromAddr.String()
-	uploaded := s.broadcastAliasTestMsg(&wasmtypes.MsgStoreCode{Sender: validator, WASMByteCode: code})
-	codeID, err := strconv.ParseUint(s.aliasTestEventAttribute(uploaded, "store_code", "code_id"), 10, 64)
+func (s *BackendSuite) instantiateAliasTestContract(codeID string) string {
+	id, err := strconv.ParseUint(codeID, 10, 64)
 	s.Require().NoError(err)
-	instantiated := s.broadcastAliasTestMsg(&wasmtypes.MsgInstantiateContract{
-		Sender: validator, CodeID: codeID, Label: "evm-alias-localnet", Msg: wasmtypes.RawContractMessage(message),
+	instantiated := s.execAliasTestMsgs(s.cosmosCLI, &wasmtypes.MsgInstantiateContract{
+		Sender: s.cosmosCLI.FromAddr.String(), CodeID: id, Label: "evm-alias-localnet", Msg: wasmtypes.RawContractMessage("{}"),
 	})
-	return s.aliasTestEventAttribute(instantiated, "instantiate", "_contract_address")
+	return s.aliasTestEventAttributes(instantiated, "instantiate", "_contract_address")[0]
 }
 
-func (s *BackendSuite) aliasTestEventAttribute(response *sdk.TxResponse, kind, key string) string {
+func (s *BackendSuite) aliasTestEventAttributes(response *sdk.TxResponse, kind, key string) (values []string) {
 	for _, event := range response.Events {
 		if event.Type != kind {
 			continue
 		}
 		for _, attribute := range event.Attributes {
 			if string(attribute.Key) == key {
-				return string(attribute.Value)
+				values = append(values, string(attribute.Value))
 			}
 		}
 	}
-	s.T().Fatalf("missing %s.%s on %s: %v", kind, key, response.TxHash, response.Events)
-	return ""
+	s.Require().NotEmptyf(values, "missing %s.%s on %s: %v", kind, key, response.TxHash, response.Events)
+	return values
 }
