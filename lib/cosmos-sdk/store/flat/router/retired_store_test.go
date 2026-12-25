@@ -3,6 +3,7 @@
 package router_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -27,7 +29,11 @@ func TestReadsBelowADroppedStore(t *testing.T) {
 			old := baseapp.NewBaseApp("router", log.NewNopLogger(), iavlDB, nil)
 			old.MountStores(bankKey, wasmKey, memKey, types.NewKVStoreKey("gone"))
 			require.NoError(t, old.LoadLatestVersion())
-			for range 5 {
+			for range 3 {
+				block(old)
+			}
+			root := bytes.Clone(old.LastCommitID().Hash)
+			for range 2 {
 				block(old)
 			}
 			iavl := openApp(t, iavlDB, false)
@@ -51,6 +57,21 @@ func TestReadsBelowADroppedStore(t *testing.T) {
 			require.NotEmpty(t, dump(ctx, bankKey))
 			res := n.app.Query(abci.RequestQuery{Path: "/store/bank/key", Data: []byte{1, 1}, Height: 3})
 			require.Zero(t, res.Code, res.Log)
+			gone := n.app.Query(abci.RequestQuery{Path: "/store/gone/key", Data: []byte{1, 1}, Height: 3})
+			require.NotZero(t, gone.Code)
+
+			// Verify an inclusion proof against the original height 3 commit.
+			it := ctx.KVStore(bankKey).Iterator(nil, nil)
+			defer it.Close()
+			for it.Valid() && len(it.Value()) == 0 {
+				it.Next()
+			}
+			require.True(t, it.Valid())
+			proof := n.app.Query(abci.RequestQuery{Path: "/store/bank/key", Data: it.Key(), Height: 3, Prove: true})
+			require.Zero(t, proof.Code, proof.Log)
+			require.Equal(t, it.Value(), proof.Value)
+			require.NotNil(t, proof.ProofOps)
+			require.NoError(t, rootmulti.DefaultProofRuntime().VerifyValue(proof.ProofOps, root, "/bank/"+string(it.Key()), proof.Value))
 		})
 	}
 }
