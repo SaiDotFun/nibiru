@@ -62,13 +62,12 @@ export function loadConfig(): BundlerConfig {
 }
 
 function envOverrides(): RawConfig {
-  const toBool = (value?: string) => {
-    if (value === undefined) return undefined
-    const normalized = value.trim().toLowerCase()
+  const toBool = (name: string) => {
+    const normalized = process.env[name]?.trim().toLowerCase()
     if (!normalized) return undefined
     if (["1", "true", "yes", "y", "on"].includes(normalized)) return true
     if (["0", "false", "no", "n", "off"].includes(normalized)) return false
-    return undefined
+    throw new Error(`${name} must be true or false, got "${process.env[name]}"`)
   }
   const toBigInt = (value?: string) => (value ? BigInt(value) : undefined)
   const toInt = (value?: string) => (value ? Number.parseInt(value, 10) : undefined)
@@ -87,15 +86,15 @@ function envOverrides(): RawConfig {
     port: toInt(process.env.BUNDLER_PORT),
     metricsPort: toInt(process.env.METRICS_PORT),
     maxBodyBytes: toInt(process.env.MAX_BODY_BYTES),
-    authRequired: toBool(process.env.BUNDLER_REQUIRE_AUTH),
+    authRequired: toBool("BUNDLER_REQUIRE_AUTH"),
     rateLimitPerMinute: toInt(process.env.RATE_LIMIT),
     apiKeys,
     maxQueue: toInt(process.env.MAX_QUEUE),
     queueConcurrency: toInt(process.env.QUEUE_CONCURRENCY),
     logLevel: (process.env.LOG_LEVEL as LogLevel | undefined) ?? undefined,
-    enablePasskeyHelpers: toBool(process.env.ENABLE_PASSKEY_HELPERS),
+    enablePasskeyHelpers: toBool("ENABLE_PASSKEY_HELPERS"),
     dbUrl: process.env.DB_URL,
-    validationEnabled: toBool(process.env.VALIDATION_ENABLED),
+    validationEnabled: toBool("VALIDATION_ENABLED"),
     gasBumpPercent: process.env.GAS_BUMP ? Number(process.env.GAS_BUMP) : undefined,
     gasBumpWei: toBigInt(process.env.GAS_BUMP_WEI),
     submissionTimeoutMs: toInt(process.env.SUBMISSION_TIMEOUT_MS),
