@@ -134,8 +134,6 @@ func TestStatusRPC(t *testing.T) {
 }
 
 func testStatusDuringRestart(t *testing.T, cfg *cmtcfg.Config) {
-	// BFT opens state immediately after blockstore. Stop there, before genesis.
-	require.NoError(t, os.WriteFile(filepath.Join(cfg.DBDir(), "state.db"), nil, 0600))
 	reader, err := cmtcfg.OpenDBReadOnly("blockstore", cfg)
 	require.NoError(t, err)
 	closeReader := sync.OnceFunc(func() { require.NoError(t, reader.Close()) })
@@ -152,6 +150,8 @@ func testStatusDuringRestart(t *testing.T, cfg *cmtcfg.Config) {
 	for lines.Scan() {
 		log.Write(lines.Bytes())
 		if bytes.Contains(lines.Bytes(), []byte("retrying block store open")) {
+			// Let startup check the database directories before planting the state error.
+			require.NoError(t, os.WriteFile(filepath.Join(cfg.DBDir(), "state.db"), nil, 0600))
 			closeReader()
 		}
 	}
