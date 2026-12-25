@@ -395,9 +395,11 @@ func (s *Shadow) damagedCopy(err error) bool {
 	if pebble.IsCorruptionError(err) {
 		return true
 	}
-	if !errors.Is(err, os.ErrNotExist) &&
-		!strings.Contains(err.Error(), "(type 2) unknown to the objstorage provider: file does not exist") &&
-		!(strings.Contains(err.Error(), "object size mismatch (") && strings.Contains(err.Error(), "(disk) !=") && strings.Contains(err.Error(), "(MANIFEST)")) {
+	msg := err.Error()
+	missing := errors.Is(err, os.ErrNotExist) || strings.Contains(msg, "(type 2) unknown to the objstorage provider: file does not exist")
+	wrongSize := strings.Contains(msg, "object size mismatch (") &&
+		strings.Contains(msg, "(disk) !=") && strings.Contains(msg, "(MANIFEST)")
+	if !missing && !wrongSize {
 		return false
 	}
 	current, statErr := os.Lstat(filepath.Join(s.path(flatName), "CURRENT"))
