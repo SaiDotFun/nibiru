@@ -684,9 +684,56 @@ fn only_the_adapter_ends_blocks() {
     let mut chain = Chain::new(params());
     for sender in ["proposer", GOV] {
         assert_eq!(
+            chain.execute(sender, ExecuteMsg::FailClosing {}),
+            Err(ContractError::NotAdapter)
+        );
+        assert_eq!(
             chain.execute(sender, ExecuteMsg::EndBlock {}),
             Err(ContractError::NotAdapter)
         );
     }
     assert!(chain.execute("adapter", ExecuteMsg::EndBlock {}).is_ok());
+}
+
+#[test]
+fn failed_close_leaves_the_next_proposal_due() {
+    for (amount, kind) in [(40, "inactive_proposal"), (100, "active_proposal")] {
+        let mut chain = Chain::new(params());
+        chain.submit(amount).unwrap();
+        chain.submit(100).unwrap();
+        chain.env.block.time = chain.env.block.time.plus_seconds(2 * HOUR);
+        // A first-step rollback leaves no closing cursor.
+        let events = chain
+            .execute("adapter", ExecuteMsg::FailClosing {})
+            .unwrap();
+        assert_eq!(
+            attribute(&events, kind, "proposal_result"),
+            ["proposal_failed"]
+        );
+        assert_eq!(attribute(&events, kind, "proposal_id"), ["7"]);
+        chain.end_block_after(0);
+        assert_eq!(chain.proposal(7).status, ProposalStatus::Failed);
+        assert_eq!(chain.proposal(8).status, ProposalStatus::Passed);
+        assert_eq!(chain.executed, [8]);
+        assert_eq!(chain.gov_balance, amount);
+        assert_eq!(chain.refunds["proposer"], 100);
+        assert!(!chain.anything_due());
+    }
+}
+
+#[test]
+fn failed_deposit_step_clears_the_saved_cursor() {
+    let mut chain = Chain::new(params());
+    chain.submit(100).unwrap();
+    chain.submit(100).unwrap();
+    chain.env.block.time = chain.env.block.time.plus_seconds(2 * HOUR);
+    chain.step();
+    assert!(CLOSING.exists(&chain.deps.storage));
+    chain
+        .execute("adapter", ExecuteMsg::FailClosing {})
+        .unwrap();
+    assert!(!CLOSING.exists(&chain.deps.storage));
+    chain.end_block_after(0);
+    assert_eq!(chain.executed, [8]);
+    assert_eq!(chain.gov_balance, 100);
 }

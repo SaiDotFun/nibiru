@@ -27,6 +27,13 @@ const PAGE: usize = 50;
 
 const TALLIES: Map<u64, Tally> = Map::new("tallies");
 
+pub(crate) fn clear(
+    storage: &mut dyn nibiru_std::cw::Storage,
+    proposal_id: u64,
+) {
+    TALLIES.remove(storage, proposal_id);
+}
+
 /// The final result of a proposal's vote.
 #[cw_serde]
 pub struct TallyOutcome {
@@ -142,7 +149,7 @@ fn step_by(
     {
         return Ok(None);
     }
-    TALLIES.remove(deps.storage, proposal_id);
+    clear(deps.storage, proposal_id);
     Ok(tally.outcome)
 }
 

@@ -53,6 +53,8 @@ pub enum ExecuteMsg {
     /// may send it. At the end of every block it repeats this until `closing`
     /// is unset and neither queue starts with an expired proposal.
     EndBlock {},
+    /// The adapter reports a rolled-back close step for the first due proposal.
+    FailClosing {},
 }
 
 #[cw_serde]
