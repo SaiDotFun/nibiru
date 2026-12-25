@@ -321,3 +321,40 @@ func TestSnapshotRestoreRefusesCommittedState(t *testing.T) {
 	require.NoError(t, store.LoadLatestVersion())
 	require.Equal(t, id, store.LastCommitID())
 }
+
+// Only a finished restore leaves a record. The older binary did the same import
+// without BeginRestore and FinishRestore, and could stop before the extensions.
+func TestRestoredCommit(t *testing.T) {
+	source := newMultiStoreWithGeneratedData(dbm.NewMemDB(), 2, 10)
+	id := source.LastCommitID()
+	for _, older := range []bool{false, true} {
+		target := rootmulti.NewStore(dbm.NewMemDB(), log.NewNopLogger())
+		for _, key := range source.StoreKeysByName() {
+			target.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
+		}
+		require.NoError(t, target.LoadLatestVersion())
+		if !older {
+			require.NoError(t, target.BeginRestore())
+		}
+		chunks := make(chan io.ReadCloser, 100)
+		go func() {
+			writer := snapshots.NewStreamWriter(chunks)
+			defer writer.Close()
+			require.NoError(t, source.Snapshot(uint64(id.Version), writer))
+		}()
+		reader, err := snapshots.NewStreamReader(chunks)
+		require.NoError(t, err)
+		_, err = target.Restore(uint64(id.Version), snapshottypes.CurrentFormat, reader)
+		require.NoError(t, err)
+		require.Equal(t, id, target.LastCommitID())
+		got, err := target.RestoredCommit()
+		require.NoError(t, err)
+		require.Zero(t, got, "older binary: %v", older)
+		if !older {
+			require.NoError(t, target.FinishRestore())
+			got, err = target.RestoredCommit()
+			require.NoError(t, err)
+			require.Equal(t, id, got)
+		}
+	}
+}

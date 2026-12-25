@@ -140,7 +140,16 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	offer, err := join.ABCIServer().OfferSnapshot(t.Context(), &abci.RequestOfferSnapshot{Snapshot: &wire, AppHash: trusted.Hash})
 	require.NoError(t, err)
 	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
-	require.NoError(t, flatshadow.CheckJoin(join.CommitMultiStore()))
+	restored := func(app interface {
+		CommitMultiStore() storetypes.CommitMultiStore
+	}) storetypes.CommitID {
+		id, err := app.CommitMultiStore().(interface {
+			RestoredCommit() (storetypes.CommitID, error)
+		}).RestoredCommit()
+		require.NoError(t, err)
+		return id
+	}
+	require.Zero(t, restored(join))
 	onHeader := flatshadow.SnapshotHeader(join.CommitMultiStore())
 	require.NotNil(t, onHeader)
 	onHeader(h.Height, trusted.Hash, h.Time)
@@ -161,9 +170,12 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(joinHome, "data", "application.db"))
 	require.Equal(t, trusted, flat.LastCommitID())
 	require.Equal(t, trusted, join.LastCommitID())
-	// If BFT had not bootstrapped before the restart, another state sync
-	// would overwrite finished state. The node must stop before serving.
-	require.ErrorContains(t, flatshadow.CheckJoin(join.CommitMultiStore()), "flat.db already has height 8")
+	// If BFT had not bootstrapped before the restart, state sync resumes
+	// from this record instead of restoring over finished state.
+	require.Equal(t, trusted, restored(join))
+	require.NoError(t, flatshadow.CheckJoin(join.CommitMultiStore()))
+	require.Zero(t, restored(flat), "a switched node restored nothing")
+	require.ErrorContains(t, flatshadow.CheckJoin(flat.CommitMultiStore()), "flat.db already has height 8")
 	queryAtSnapshot := func(height int64) {
 		t.Helper()
 		from, err := flat.CreateQueryContext(height, false)

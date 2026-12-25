@@ -37,7 +37,8 @@ import (
 const (
 	latestVersionKey  = "s/latest"
 	restorePendingKey = "s/restore-pending"
-	commitInfoKeyFmt  = "s/%d" // s/<version>
+	restoredKey       = "s/restored" // CommitID of a complete restore
+	commitInfoKeyFmt  = "s/%d"       // s/<version>
 )
 
 const iavlDisablefastNodeDefault = false
@@ -924,9 +925,33 @@ func (rs *Store) BeginRestore() error {
 	return rs.db.SetSync([]byte(restorePendingKey), []byte{1})
 }
 
-// FinishRestore makes this database loadable after the extensions succeed.
+// FinishRestore makes this database loadable after the extensions succeed, and
+// records in it which commit was restored completely.
 func (rs *Store) FinishRestore() error {
-	return rs.db.DeleteSync([]byte(restorePendingKey))
+	id := rs.LastCommitID()
+	record, err := id.Marshal()
+	if err != nil {
+		return err
+	}
+	batch := rs.db.NewBatch()
+	defer batch.Close()
+	if err := batch.Set([]byte(restoredKey), record); err != nil {
+		return err
+	}
+	if err := batch.Delete([]byte(restorePendingKey)); err != nil {
+		return err
+	}
+	return batch.WriteSync()
+}
+
+// RestoredCommit returns the commit that this database got from a complete
+// restore, extensions included, or none. An older binary leaves no record.
+func (rs *Store) RestoredCommit() (id types.CommitID, err error) {
+	record, err := rs.db.Get([]byte(restoredKey))
+	if err != nil || record == nil {
+		return id, err
+	}
+	return id, id.Unmarshal(record)
 }
 
 // Restore implements snapshottypes.Snapshotter.

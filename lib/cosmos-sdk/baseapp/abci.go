@@ -1049,6 +1049,25 @@ func handleQueryApp(app *BaseApp, path []string, req abci.RequestQuery) abci.Res
 				Value:     []byte(app.version),
 			}
 
+		case "restored":
+			// State sync asks this after a restart, see Reactor.Sync in bft/statesync.
+			// The value is the height and app hash of a complete restore.
+			store, ok := app.cms.(interface {
+				RestoredCommit() (storetypes.CommitID, error)
+			})
+			if !ok {
+				return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrLogic, "the store keeps no restore record"), app.trace)
+			}
+			id, err := store.RestoredCommit()
+			if err != nil {
+				return sdkerrors.QueryResult(sdkerrors.Wrap(err, "read the restore record"), app.trace)
+			}
+			return abci.ResponseQuery{
+				Codespace: sdkerrors.RootCodespace,
+				Height:    req.Height,
+				Value:     append(sdk.Uint64ToBigEndian(uint64(id.Version)), id.Hash...),
+			}
+
 		default:
 			return sdkerrors.QueryResult(sdkerrors.Wrapf(sdkerrors.ErrUnknownRequest, "unknown query: %s", path), app.trace)
 		}

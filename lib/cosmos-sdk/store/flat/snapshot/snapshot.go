@@ -275,17 +275,22 @@ func Finish(db *pebble.DB) error {
 	return db.Delete(unfinishedKey, pebble.Sync)
 }
 
-// DiscardUnfinished removes every flat record if a restore installed state but
-// Finish never ran, and reports whether it did. Call it before loading a flat
-// store, so an interrupted restore starts over from an empty one.
-func DiscardUnfinished(db *pebble.DB) (bool, error) {
+// Unfinished reports whether a restore installed state but Finish never ran.
+func Unfinished(db *pebble.DB) (bool, error) {
 	_, closer, err := db.Get(unfinishedKey)
 	if errors.Is(err, pebble.ErrNotFound) {
 		return false, nil
 	} else if err != nil {
 		return false, err
 	}
-	if err := closer.Close(); err != nil {
+	return true, closer.Close()
+}
+
+// DiscardUnfinished removes every flat record if a restore installed state but
+// Finish never ran, and reports whether it did. Call it before loading a flat
+// store, so an interrupted restore starts over from an empty one.
+func DiscardUnfinished(db *pebble.DB) (bool, error) {
+	if unfinished, err := Unfinished(db); err != nil || !unfinished {
 		return false, err
 	}
 	start, end := []byte{flat.NSLive}, []byte{flat.NSMeta + 1}

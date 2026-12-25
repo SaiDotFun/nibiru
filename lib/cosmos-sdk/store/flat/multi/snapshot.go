@@ -2,10 +2,12 @@ package multi
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/cockroachdb/pebble"
 	protoio "github.com/cosmos/gogoproto/io"
 	"github.com/cosmos/gogoproto/proto"
 
@@ -121,3 +123,27 @@ func (s *Store) RestoreVerified(
 
 // FinishRestore implements snapshottypes.VerifiedSnapshotter.
 func (s *Store) FinishRestore() error { return snapshot.Finish(s.db) }
+
+// RestoredCommit returns the commit that this store got from a complete restore,
+// extensions included, or none. The hash is only known while that commit is the
+// latest, which is the only time that state sync asks.
+func (s *Store) RestoredCommit() (types.CommitID, error) {
+	value, closer, err := s.db.Get(RestoredKey())
+	if errors.Is(err, pebble.ErrNotFound) {
+		return types.CommitID{}, nil
+	} else if err != nil {
+		return types.CommitID{}, err
+	}
+	defer closer.Close()
+	if len(value) != 8 {
+		return types.CommitID{}, fmt.Errorf("invalid restored height %X", value)
+	}
+	if unfinished, err := snapshot.Unfinished(s.db); err != nil || unfinished {
+		return types.CommitID{}, err
+	}
+	id := types.CommitID{Version: int64(binary.BigEndian.Uint64(value))}
+	if last := s.LastCommitID(); last.Version == id.Version {
+		id = last
+	}
+	return id, nil
+}
