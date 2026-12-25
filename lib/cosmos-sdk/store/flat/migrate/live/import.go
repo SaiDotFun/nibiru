@@ -1,7 +1,7 @@
 // Package live copies the live records of an IAVL application database at one
 // height into a flat database.
 //
-// The work is cut into subtrees of about 65,000 records. Import walks each one
+// The work is cut into subtrees of up to 4,096 records by default. Import walks each one
 // once. The walk checks every node hash up to the store root in the commit
 // info, and only then writes the record, counts it and adds it to the subtree's
 // summary. After all are written, a second phase reads the flat database back
@@ -26,7 +26,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -49,12 +48,14 @@ const (
 )
 
 const (
-	defaultShardRecords = 1 << 16
-	batchBytes          = 1 << 20
+	defaultImportWorkers = 16
+	defaultShardRecords  = 1 << 16 // comparison and the previous import limit
+	importShardRecords   = 1 << 12
+	batchBytes           = 1 << 20
 )
 
 // Options configures Import. The zero value imports the source's latest height
-// with half of the available CPUs.
+// with a fixed number of concurrent disk readers.
 type Options struct {
 	// Height to import. Zero means the latest, or the height already started.
 	Height int64
@@ -127,37 +128,56 @@ func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result,
 	}
 	im := &importer{dst: dst, opts: opts}
 	if im.opts.Workers <= 0 {
-		im.opts.Workers = max(1, runtime.GOMAXPROCS(0)/2)
+		im.opts.Workers = defaultImportWorkers
 	}
 	if im.opts.shardRecords == 0 {
-		im.opts.shardRecords = defaultShardRecords
+		im.opts.shardRecords = importShardRecords
 	}
 	appHash := info.Hash()
 	// Older binaries also listed memory stores, which have no state.
 	info.StoreInfos = slices.DeleteFunc(info.StoreInfos, func(s storetypes.StoreInfo) bool {
 		return s.CommitId.Version == 0 && len(s.CommitId.Hash) == 0
 	})
-	for _, store := range info.StoreInfos {
-		t, err := openTree(src, store.Name, info.Version, store.CommitId.Hash)
-		if err != nil {
-			return nil, err
-		}
-		shards, left, err := t.shards(im.opts.shardRecords)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range shards {
-			j := &job{shard: s}
-			if err := j.load(dst); err != nil {
-				return nil, copyRead(j.store, err)
+	// Discovery uses the same limit as copy and readback. Keep each store
+	// in its original slot so publication does not depend on read order.
+	discovery, scan := errgroup.WithContext(ctx)
+	discovery.SetLimit(im.opts.Workers)
+	stores := make([][]*job, len(info.StoreInfos))
+	for i, store := range info.StoreInfos {
+		discovery.Go(func() error {
+			if err := scan.Err(); err != nil {
+				return err
 			}
-			im.jobs = append(im.jobs, j)
-			im.total += s.size
-			left -= s.size
-		}
-		if left != 0 {
-			return nil, fmt.Errorf("%w: the root of store %q commits to %d more records than its subtrees",
-				flat.ErrCorrupt, store.Name, left)
+			t, err := openTree(src, store.Name, info.Version, store.CommitId.Hash)
+			if err != nil {
+				return err
+			}
+			shards, left, err := t.split(scan, im.opts.shardRecords, dst, discovery)
+			if err != nil {
+				return err
+			}
+			for _, s := range shards {
+				j := &job{shard: s}
+				if err := j.load(dst); err != nil {
+					return copyRead(t.store, err)
+				}
+				stores[i] = append(stores[i], j)
+				left -= s.size
+			}
+			if left != 0 {
+				return fmt.Errorf("%w: the root of store %q commits to %d more records than its subtrees",
+					flat.ErrCorrupt, store.Name, left)
+			}
+			return nil
+		})
+	}
+	if err := discovery.Wait(); err != nil {
+		return nil, err
+	}
+	for _, jobs := range stores {
+		im.jobs = append(im.jobs, jobs...)
+		for _, j := range jobs {
+			im.total += j.size
 		}
 	}
 	if err := im.run(ctx, "copy", stateCopied, im.copy); err != nil {

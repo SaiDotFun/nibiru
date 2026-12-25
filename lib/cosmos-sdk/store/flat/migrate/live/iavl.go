@@ -14,6 +14,7 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	levelerrors "github.com/syndtr/goleveldb/leveldb/errors"
 	"github.com/syndtr/goleveldb/leveldb/storage"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlnode"
@@ -115,31 +116,65 @@ type shard struct {
 // shards cuts the tree into subtrees of at most limit records. It also returns
 // how many records the root commits to.
 func (t *tree) shards(limit int64) ([]shard, int64, error) {
+	return t.split(context.Background(), limit, nil, nil)
+}
+
+// On resume, keep a proven parent intact. Its summary cannot be split among children.
+func (t *tree) split(ctx context.Context, limit int64, dst dbm.DB, workers *errgroup.Group) ([]shard, int64, error) {
 	if t.root == nil {
 		return nil, 0, nil
 	}
 	var total int64
 	var out []shard
-	var cut func(hash, start, end []byte) error
-	cut = func(hash, start, end []byte) error {
+	var cut func(out *[]shard, hash, start, end []byte) error
+	cut = func(out *[]shard, hash, start, end []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n, err := t.node(hash)
 		if err != nil {
 			return err
 		}
-		if total == 0 { // the root comes first
+		if start == nil && end == nil {
 			total = n.Size
 		}
-		if n.Size <= limit || n.Height == 0 {
-			out = append(out, shard{tree: t, hash: hash, root: n, size: n.Size, start: start, end: end})
+		s := shard{tree: t, hash: hash, root: n, size: n.Size, start: start, end: end}
+		keep := n.Size <= limit || n.Height == 0
+		if !keep && dst != nil && n.Size <= defaultShardRecords {
+			j := job{shard: s}
+			if err := j.load(dst); err != nil {
+				return copyRead(t.store, err)
+			}
+			keep = j.state >= stateCopied
+		}
+		if keep {
+			*out = append(*out, s)
 			return nil
 		}
 		// A branch's key is the smallest key on its right side.
-		if err := cut(n.Left, start, n.Key); err != nil {
+		// Never wait for a free worker while holding one. If the pool
+		// is full, continue in order on this goroutine.
+		if workers != nil {
+			var right []shard
+			done := make(chan error, 1)
+			if workers.TryGo(func() error {
+				done <- cut(&right, n.Right, n.Key, end)
+				return nil
+			}) {
+				leftErr := cut(out, n.Left, start, n.Key)
+				if err := errors.Join(leftErr, <-done); err != nil {
+					return err
+				}
+				*out = append(*out, right...)
+				return nil
+			}
+		}
+		if err := cut(out, n.Left, start, n.Key); err != nil {
 			return err
 		}
-		return cut(n.Right, n.Key, end)
+		return cut(out, n.Right, n.Key, end)
 	}
-	if err := cut(t.root, nil, nil); err != nil {
+	if err := cut(&out, t.root, nil, nil); err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil

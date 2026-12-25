@@ -241,15 +241,18 @@ func TestResumeWalksWhatIsLeft(t *testing.T) {
 
 	opts := Options{Workers: 2, shardRecords: testShard}
 	for name, tc := range map[string]struct {
-		state  byte
-		damage bool // change flat records that the marker covers
-		walks  bool
+		state   byte
+		damage  bool // change flat records that the marker covers
+		walks   bool
+		smaller bool
 	}{
-		"proven, not read back":          {state: stateCopied},
-		"proven, damaged before restart": {state: stateCopied, damage: true, walks: true},
-		"read back":                      {state: stateVerified},
-		"verified by an older binary":    {state: stateOldVerified},
-		"copied by an older binary":      {state: stateOldCopied, damage: true, walks: true},
+		"smaller sections after copy":         {state: stateCopied, smaller: true},
+		"smaller sections after verification": {state: stateVerified, smaller: true},
+		"proven, not read back":               {state: stateCopied},
+		"proven, damaged before restart":      {state: stateCopied, damage: true, walks: true},
+		"read back":                           {state: stateVerified},
+		"verified by an older binary":         {state: stateOldVerified},
+		"copied by an older binary":           {state: stateOldCopied, damage: true, walks: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dst := dbm.NewMemDB()
@@ -268,7 +271,11 @@ func TestResumeWalksWhatIsLeft(t *testing.T) {
 				require.NoError(t, dst.Set(append(bytes.Clone(live), bytes.Repeat([]byte{0xff}, 9)...), []byte("extra")))
 			}
 			src := countReads(c.db)
-			res, err := Import(t.Context(), src, dst, opts)
+			resume := opts
+			if tc.smaller {
+				resume.shardRecords /= 4 // preserve the proven parent even after resizing
+			}
+			res, err := Import(t.Context(), src, dst, resume)
 			require.NoError(t, err)
 			requireImported(t, c, dst, height)
 			if tc.walks {
