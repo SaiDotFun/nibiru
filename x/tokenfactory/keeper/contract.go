@@ -73,7 +73,9 @@ func ContractSender() sdk.AccAddress {
 	return authtypes.NewModuleAddress("x-tokenfactory-adapter")
 }
 
-func (k Keeper) contract() xcontract.Contract[xcontract.None] {
+// Contract describes the embedded x-tokenfactory contract, for upgrades that
+// activate several contracts at once. Such an upgrade calls GrantContract next.
+func (k Keeper) Contract() xcontract.Contract[xcontract.None] {
 	return xcontract.Contract[xcontract.None]{
 		Wasm:    k.wasm,
 		Role:    ContractRole,
@@ -124,20 +126,26 @@ func (k Keeper) contractRecords(ctx sdk.Context, emit xcontract.Emit) error {
 // enabling upgrade.
 func (k Keeper) ActivateContract(ctx sdk.Context) error {
 	cache, commit := ctx.CacheContext()
-	if err := k.contract().Activate(cache); err != nil {
+	if err := k.Contract().Activate(cache); err != nil {
 		return err
 	}
-	if err := k.wasm.SetXGrant(cache, ContractRole, contractGrant); err != nil {
+	if err := k.GrantContract(cache); err != nil {
 		return err
 	}
 	commit()
 	return nil
 }
 
+// GrantContract lets the registered contract perform bank operations when
+// accounts execute it directly.
+func (k Keeper) GrantContract(ctx sdk.Context) error {
+	return k.wasm.SetXGrant(ctx, ContractRole, contractGrant)
+}
+
 // InitContract checks an instance restored by Wasm genesis against the
 // module's genesis. It installs the contract only when create is true.
 func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
-	return k.contract().Init(ctx, create)
+	return k.Contract().Init(ctx, create)
 }
 
 // executeContract runs one action as the account that signed the protobuf

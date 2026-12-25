@@ -19,6 +19,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
 const (
@@ -329,19 +330,32 @@ func (s *TestSuite) TestDirectExecution() {
 	gov := testutil.GovModuleAddr().String()
 	s.ErrorContains(run(s.ctx, admin, `{"mint":{"denom":"`+denom+`","amount":"4","mint_to":"`+gov+`"}}`), "may not mint to")
 
-	// Other coins need the holder's own signature on a direct call.
+	// Other coins burn only from the sender of the running message.
 	s.Require().NoError(testapp.FundAccount(s.app.BankKeeper, s.ctx, holder,
 		sdk.NewCoins(sdk.NewInt64Coin("unibi", 10))))
 	burn := `{"burn_native":{"denom":"unibi","amount":"4"}}`
-	s.ErrorContains(run(s.ctx, holder, burn), "needs a signed transaction")
-	builder := s.encConfig.TxConfig.NewTxBuilder()
-	s.Require().NoError(builder.SetMsgs(&wasmtypes.MsgExecuteContract{
+	s.ErrorContains(run(s.ctx, holder, burn), "is not the signer of this call")
+	_, err = wasmkeeper.NewMsgServerImpl(&s.app.WasmKeeper).ExecuteContract(s.GoCtx(), &wasmtypes.MsgExecuteContract{
 		Sender: holder.String(), Contract: contract.String(), Msg: []byte(burn),
-	}))
-	tx, err := s.encConfig.TxConfig.TxEncoder()(builder.GetTx())
+	})
 	s.Require().NoError(err)
-	signed := s.ctx.WithTxBytes(tx)
-	s.ErrorContains(run(signed, stranger, burn), "did not sign a call")
-	s.Require().NoError(run(signed, holder, burn))
 	s.EqualValues(6, s.app.BankKeeper.GetBalance(s.ctx, holder, "unibi").Amount.Int64())
+}
+
+// TestActivateWithOtherContracts activates the way a joint upgrade does.
+func (s *TestSuite) TestActivateWithOtherContracts() {
+	jointCtx, _ := s.ctx.CacheContext()
+	aloneCtx, _ := s.ctx.CacheContext()
+	k, addr := s.activateContract(aloneCtx)
+	s.Require().ErrorIs(k.GrantContract(jointCtx), wasmtypes.ErrNotFound)
+	s.Require().NoError(xcontract.ActivateAll(jointCtx, k.Contract()))
+	s.Require().NoError(k.GrantContract(jointCtx))
+
+	joint, active := k.ContractAddr(jointCtx)
+	s.Require().True(active)
+	s.Equal(addr, joint)
+	s.Equal(k.ExportGenesis(aloneCtx), k.ExportGenesis(jointCtx))
+	grant := s.app.WasmKeeper.XGrantOf(jointCtx, tfkeeper.ContractRole)
+	s.Equal(s.app.WasmKeeper.XGrantOf(aloneCtx, tfkeeper.ContractRole), grant)
+	s.Equal([]string{"tf/*"}, grant.BurnFromAny)
 }
