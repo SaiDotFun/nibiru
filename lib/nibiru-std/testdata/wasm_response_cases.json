@@ -38,6 +38,7 @@
     {"failure": "query", "error": "codespace: wasm, code: 9"},
     {"failure": "migrate", "error": "codespace: wasm, code: 11"},
     {"failure": "event", "error": "codespace: wasm, code: 21"},
-    {"failure": "missing contract", "error": "codespace: wasm, code: 22"}
+    {"failure": "missing contract", "error": "codespace: wasm, code: 22"},
+    {"failure": "missing code", "error": "codespace: wasm, code: 28"}
   ]
 }

@@ -328,6 +328,7 @@ fn contracts_see_the_error_codes_of_the_chain() {
         let target = suite.target.to_string();
         let msg = match case.failure.as_str() {
             "instantiate" => Probe::Send(suite.instantiate(suite.code_id)),
+            "missing code" => Probe::Send(suite.instantiate(suite.code_id + 1)),
             "execute" => Probe::Send(suite.execute_target(&Probe::Fail {})),
             "migrate" => Probe::Send(
                 WasmMsg::Migrate {
@@ -375,6 +376,56 @@ fn a_query_names_a_missing_contract() {
         "Generic error: Querier system error: No such contract: {contract}"
     );
     assert_eq!(suite.seen_errors(&Probe::Query { contract }), [want]);
+}
+
+#[test]
+fn code_ids_do_not_have_to_be_consecutive() {
+    let mut suite = ProbeSuite::new();
+    let creator = suite.owner.clone();
+    let contract = || {
+        Box::new(
+            ContractWrapper::new(
+                |_: DepsMut, _: Env, _: MessageInfo, _: Empty| {
+                    StdResult::Ok(Response::<Empty>::new())
+                },
+                |_: DepsMut, _: Env, _: MessageInfo, _: Empty| {
+                    StdResult::Ok(Response::<Empty>::new())
+                },
+                |_: Deps, _: Env, _: Empty| StdResult::Ok(Binary::default()),
+            )
+            .with_migrate(|_: DepsMut, _: Env, _: Empty| {
+                StdResult::Ok(Response::<Empty>::new())
+            }),
+        )
+    };
+    for code_id in [10, 20] {
+        suite
+            .app
+            .store_code_with_id(creator.clone(), code_id, contract())
+            .unwrap();
+    }
+
+    let owner = suite.owner.clone();
+    let admin = Some(owner.to_string());
+    let address = suite
+        .app
+        .instantiate_contract(10, owner.clone(), &Empty {}, &[], "label", admin)
+        .unwrap();
+    suite
+        .app
+        .migrate_contract(owner, address, &Empty {}, 20)
+        .unwrap();
+
+    // ID 2 is missing although three codes are stored.
+    assert_eq!(
+        suite.seen_errors(&Probe::Send(suite.instantiate(2))),
+        ["codespace: wasm, code: 28"]
+    );
+    // The chain rejects ID 0 with a code of the SDK.
+    assert_eq!(
+        suite.seen_errors(&Probe::Send(suite.instantiate(0))),
+        ["codespace: undefined, code: 1"]
+    );
 }
 
 #[test]

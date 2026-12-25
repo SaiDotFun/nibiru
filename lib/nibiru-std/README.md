@@ -104,9 +104,11 @@ Wasm keeper does not:
   `codespace: wasm, code: N`, as on chain, not the error text. A query to an
   address without a contract still names the address. Your test gets the full
   error from `App`.
-- When another module fails, such as bank, the contract sees
-  `codespace: undefined, code: 1`. The chain reports that module's own code, so
-  do not match on this text.
+- `codespace: undefined, code: 1` stands for a failure whose code this library
+  does not know. Every failure of another module, such as bank, gives this text,
+  and so do some failures of the Wasm module, such as a migration without admin
+  rights or of a missing contract. The chain reports the real code, so do not
+  match on this text.
 
 File `testdata/wasm_response_cases.json` lists these rules as cases. A Rust test
 and a Go test in `x/wasm/keeper` both run it.

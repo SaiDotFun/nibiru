@@ -212,6 +212,8 @@ func (s *responseSuite) fail(t *testing.T, failure string) string {
 			return nil, 0, secret
 		}
 		return s.send(t, wvm.CosmosMsg{Wasm: &wvm.WasmMsg{Instantiate: &wvm.InstantiateMsg{CodeID: s.codeID, Msg: msg, Label: "probe"}}}).Err
+	case "missing code":
+		return s.send(t, wvm.CosmosMsg{Wasm: &wvm.WasmMsg{Instantiate: &wvm.InstantiateMsg{CodeID: s.codeID + 1, Msg: msg, Label: "probe"}}}).Err
 	case "execute":
 		return s.send(t, s.executeTarget()).Err
 	case "migrate":

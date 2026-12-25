@@ -41,9 +41,10 @@ pub(crate) const QUERY_FAILED: u32 = 9;
 const MIGRATE_FAILED: u32 = 11;
 const INVALID_EVENT: u32 = 21;
 const NO_SUCH_CONTRACT: u32 = 22;
+const NO_SUCH_CODE: u32 = 28;
 
-/// What a contract sees when a module other than wasm fails. The chain reports
-/// that module's own code here, which this library does not know.
+/// What a contract sees for a failure whose code this library does not know, such
+/// as one of another module. The chain reports the real code here.
 pub(crate) const UNKNOWN_MODULE_ERROR: &str = "codespace: undefined, code: 1";
 
 /// A structure representing a privileged message.
@@ -711,9 +712,7 @@ where
                 let contract_addr = api.addr_validate(&contract_addr)?;
 
                 // check admin status and update the stored code_id
-                if new_code_id as usize > self.code_data.len() {
-                    bail!("Cannot migrate contract to unregistered code id");
-                }
+                self.code_data(new_code_id)?;
                 let mut data = self.contract_data(storage, &contract_addr)?;
                 if data.admin != Some(sender) {
                     bail!("Only admin can migrate contract: {:?}", data.admin);
@@ -1006,15 +1005,16 @@ where
         salt: impl Into<Option<Binary>>,
     ) -> AnyResult<Addr> {
         // check if the contract's code with specified code_id exists
-        if code_id as usize > self.code_data.len() {
-            bail!("Cannot init contract with unregistered code id");
-        }
+        let code_data = match code_id {
+            // The chain rejects ID 0 before it looks for the code.
+            0 => self.code_data(code_id)?,
+            _ => self.track_failure(NO_SUCH_CODE, self.code_data(code_id))?,
+        };
 
         // generate a new contract address
         let instance_id = self.instance_count(storage) as u64;
         let addr = if let Some(salt_binary) = salt.into() {
             // generate predictable contract address when salt is provided
-            let code_data = self.code_data(code_id)?;
             let canonical_addr = &api.addr_canonicalize(creator.as_ref())?;
             self.address_generator.predictable_contract_address(
                 api,
