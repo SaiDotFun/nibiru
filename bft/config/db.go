@@ -28,10 +28,26 @@ type DBContext struct {
 // DBProvider takes a DBContext and returns an instantiated DB.
 type DBProvider func(*DBContext) (dbm.DB, error)
 
+// SetDBBackend records the engine used by an existing consensus database.
+func (cfg *Config) SetDBBackend(name, engine string) {
+	if cfg.dbBackends == nil {
+		cfg.dbBackends = make(map[string]string)
+	}
+	cfg.dbBackends[name] = engine
+}
+
+// BackendFor returns the configured default for new databases.
+func (cfg *Config) BackendFor(name string) dbm.BackendType {
+	if engine := cfg.dbBackends[name]; engine != "" {
+		return dbm.BackendType(engine)
+	}
+	return dbm.BackendType(cfg.DBBackend)
+}
+
 // DefaultDBProvider returns a database using the DBBackend and DBDir
 // specified in the Config.
 func DefaultDBProvider(ctx *DBContext) (dbm.DB, error) {
-	dbType := dbm.BackendType(ctx.Config.DBBackend)
+	dbType := ctx.Config.BackendFor(ctx.ID)
 
 	return OpenDBWithLogger(ctx.ID, dbType, ctx.Config.DBDir(), nil)
 }

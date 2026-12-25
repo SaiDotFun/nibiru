@@ -21,6 +21,7 @@ import (
 	"github.com/syndtr/goleveldb/leveldb"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 )
@@ -387,16 +388,73 @@ func TestBeforeStartUsesExistingEngine(t *testing.T) {
 	requireFile(t, home, "config/config.toml", testConfig)
 	requireFile(t, home, "config/app.toml", testApp)
 
-	// An active index must agree with the rest of the consensus databases.
+	// The index uses its own engine while the other databases stay on Pebble.
 	index := filepath.Join(home, "data", "tx_index.db")
 	require.NoError(t, os.RemoveAll(index))
 	writeLevel(t, index, records{"a": "b"})
 	ctx = serverContext(home, false)
-	require.ErrorContains(t, BeforeStart(ctx, true), "tx_index.db")
-	require.Equal(t, "goleveldb", ctx.Config.DBBackend)
+	require.NoError(t, BeforeStart(ctx, true))
+	require.Equal(t, "pebbledb", ctx.Config.DBBackend)
+	require.Equal(t, dbm.GoLevelDBBackend, ctx.Config.BackendFor("tx_index"))
+	require.Equal(t, dbm.PebbleDBBackend, ctx.Config.BackendFor("state"))
+	db, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "tx_index", Config: ctx.Config})
+	require.NoError(t, err)
+	value, err := db.Get([]byte("a"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("b"), value)
+	require.NoError(t, db.Close())
+	ctx = serverContext(home, false)
 	ctx.Config.TxIndex.Indexer = "null"
 	require.NoError(t, BeforeStart(ctx, true))
 	require.Equal(t, "pebbledb", ctx.Config.DBBackend)
+}
+
+func TestBeforeStartAuxiliaryDatabases(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, "data")
+	writeLevel(t, filepath.Join(data, "application.db"), records{"key": "old"})
+	writeLevel(t, filepath.Join(data, "blockstore.db"), records{"key": "block"})
+	for _, name := range []string{"evidence", "snapshots/metadata", "evmindexer"} {
+		dir := filepath.Join(data, filepath.Dir(name))
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		db, err := dbm.NewDB(filepath.Base(name), dbm.PebbleDBBackend, dir)
+		require.NoError(t, err)
+		require.NoError(t, db.SetSync([]byte("key"), []byte(name)))
+		require.NoError(t, db.Close())
+	}
+
+	for _, flat := range []bool{false, true} {
+		if flat {
+			markFlat(t, home)
+		}
+		ctx := serverContext(home, false)
+		ctx.Viper.Set("json-rpc.enable-indexer", true)
+		require.NoError(t, BeforeStart(ctx, true))
+		require.Equal(t, dbm.GoLevelDBBackend, sdkserver.GetAppDBBackend(ctx.Viper))
+		require.Equal(t, dbm.GoLevelDBBackend, ctx.Config.BackendFor("blockstore"))
+		for _, name := range []string{"evidence", "snapshots/metadata", "evmindexer"} {
+			backend := sdkserver.AppDBBackendFor(ctx.Viper, filepath.Base(name))
+			if name == "evidence" {
+				backend = ctx.Config.BackendFor(name)
+			}
+			require.Equal(t, dbm.PebbleDBBackend, backend)
+			db, err := dbm.NewDB(filepath.Base(name), backend, filepath.Join(data, filepath.Dir(name)))
+			require.NoError(t, err)
+			value, err := db.Get([]byte("key"))
+			require.NoError(t, err)
+			require.Equal(t, name, string(value))
+			require.NoError(t, db.Close())
+		}
+	}
+
+	// An inactive index need not be readable.
+	require.NoError(t, os.WriteFile(filepath.Join(data, "evmindexer.db", "000099.ldb"), nil, 0o600))
+	ctx := serverContext(home, false)
+	ctx.Viper.Set("json-rpc.enable-indexer", true)
+	require.ErrorIs(t, BeforeStart(ctx, true), dbdetect.ErrUnrecognized)
+	require.NoError(t, BeforeStart(ctx, false))
+	ctx.Viper.Set("grpc-only", true)
+	require.NoError(t, BeforeStart(ctx, true))
 }
 
 func TestBeforeStartIndependentEngines(t *testing.T) {

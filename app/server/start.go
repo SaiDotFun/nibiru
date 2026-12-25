@@ -586,7 +586,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			proxy.NewLocalClientCreator(app.ABCIServer()),
 			genDocProvider,
 			func(db *cmtcfg.DBContext) (dbm.DB, error) {
-				return cmtcfg.OpenDBWithLogger(db.ID, dbm.BackendType(db.Config.DBBackend), db.Config.DBDir(), logger)
+				return cmtcfg.OpenDBWithLogger(db.ID, db.Config.BackendFor(db.ID), db.Config.DBDir(), logger)
 			},
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
@@ -643,7 +643,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 	var evmIdxer eth.EVMTxIndexer
 	if conf.JSONRPC.EnableIndexer {
-		idxDB, err := cmtcfg.OpenDBWithLogger("evmindexer", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), logger)
+		idxDB, err := cmtcfg.OpenDBWithLogger("evmindexer", sdkserver.AppDBBackendFor(ctx.Viper, "evmindexer"), filepath.Join(home, "data"), logger)
 		if err != nil {
 			logger.Error("failed to open evm indexer DB", "error", err.Error())
 			return err

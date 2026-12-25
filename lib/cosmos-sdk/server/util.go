@@ -402,8 +402,24 @@ func WaitForQuitSignals() ErrorCode {
 	return ErrorCode{Code: int(sig.(syscall.Signal)) + 128}
 }
 
-// GetAppDBBackend gets the backend type to use for the application DBs.
+// GetAppDBBackend returns the backend for application.db.
 func GetAppDBBackend(opts types.AppOptions) dbm.BackendType {
+	return AppDBBackendFor(opts, "application")
+}
+
+// Only startup can supply this type. Configuration strings must not select
+// a different engine for an individual database.
+type detectedBackend string
+
+func (ctx *Context) SetAppDBBackend(name, engine string) {
+	ctx.Viper.Set("detected-backend-"+name, detectedBackend(engine))
+}
+
+func AppDBBackendFor(opts types.AppOptions, name string) dbm.BackendType {
+	if engine, ok := opts.Get("detected-backend-" + name).(detectedBackend); ok {
+		return dbm.BackendType(engine)
+	}
+
 	rv := cast.ToString(opts.Get("app-db-backend"))
 	if len(rv) == 0 {
 		rv = cast.ToString(opts.Get("db_backend"))
@@ -564,7 +580,7 @@ func GetSnapshotStore(appOpts types.AppOptions, loggers ...tmlog.Logger) (*snaps
 		return nil, fmt.Errorf("failed to create snapshots directory: %w", err)
 	}
 
-	snapshotDB, err := cmtcfg.OpenDBWithLogger("metadata", GetAppDBBackend(appOpts), snapshotDir, logger)
+	snapshotDB, err := cmtcfg.OpenDBWithLogger("metadata", AppDBBackendFor(appOpts, "metadata"), snapshotDir, logger)
 	if err != nil {
 		return nil, err
 	}

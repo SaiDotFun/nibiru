@@ -3,11 +3,13 @@ package dbconvert
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
+
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 )
@@ -42,7 +44,7 @@ func BeforeStart(ctx *sdkserver.Context, withBFT bool) error {
 		return err
 	}
 	if !ctx.Viper.GetBool(FlagConvert) && !unfinished {
-		return checkEngines(ctx, dbs)
+		return checkEngines(ctx, dbs, withBFT)
 	}
 	if err := Run(o); err != nil {
 		return err
@@ -71,62 +73,75 @@ func usePebble(ctx *sdkserver.Context, o Options) {
 	}
 }
 
-// checkEngines selects one engine per setting. Inspect all active directories
-// before changing either setting, since the app can inherit the BFT backend.
-func checkEngines(ctx *sdkserver.Context, dbs []database) error {
+// checkEngines checks all active directories before changing any settings.
+// Each existing database keeps its own engine, even across snapshot restores.
+func checkEngines(ctx *sdkserver.Context, dbs []database, withBFT bool) error {
+	embedded := withBFT && !ctx.Viper.GetBool("grpc-only")
 	closed := map[string]bool{
-		"evmindexer.db":      !ctx.Viper.GetBool("json-rpc.enable-indexer"),
-		"tx_index.db":        ctx.Config.TxIndex.Indexer != "kv",
-		"event_search_v1.db": ctx.Config.Storage.DiscardABCIResponses,
+		"evmindexer":      !embedded || !ctx.Viper.GetBool("json-rpc.enable-indexer"),
+		"tx_index":        ctx.Config.TxIndex.Indexer != "kv",
+		"event_search_v1": ctx.Config.Storage.DiscardABCIResponses,
 	}
-	type choice struct {
-		name   string
+	home := ctx.Viper.GetString(flags.FlagHome)
+	type detected struct {
+		id     string
 		engine dbdetect.Engine
+		bft    bool
 	}
-	found := make(map[string]choice)
+	var active []detected
 	for _, db := range dbs {
-		if closed[filepath.Base(db.name)] {
+		id := strings.TrimSuffix(filepath.Base(db.name), ".db")
+		// Startup gets its chain ID from genesis. A second blockstore under
+		// the default data directory is only relevant to explicit conversion.
+		if db.bft && (!embedded || filepath.Dir(filepath.Join(home, db.name)) != filepath.Clean(ctx.Config.DBDir())) {
+			continue
+		}
+		if closed[id] {
 			continue
 		}
 		engine, err := dbdetect.DetectEngine(db.path)
 		if err != nil {
 			return fmt.Errorf("%s: %w", db.name, err)
 		}
-		if engine == dbdetect.None {
-			continue
+		if engine != dbdetect.None {
+			active = append(active, detected{id, engine, db.bft})
 		}
-		key := appBackendKey
-		if db.bft {
-			key = bftBackendKey
-		}
-		if prev, ok := found[key]; ok && prev.engine != engine {
-			return fmt.Errorf("%s cannot open both %s (%s) and %s (%s) with one engine",
-				key, prev.name, prev.engine, db.name, engine)
-		}
-		found[key] = choice{db.name, engine}
 	}
 
-	// Resolve the default first, then check the effective application setting.
-	for _, key := range []string{bftBackendKey, appBackendKey} {
-		db, ok := found[key]
-		if !ok {
-			continue
-		}
-		configured := ctx.Config.DBBackend
-		if key == appBackendKey {
-			configured = string(sdkserver.GetAppDBBackend(ctx.Viper))
-		}
-		if configured == string(db.engine) || (configured == "cleveldb" && db.engine == dbdetect.GoLevelDB) {
-			continue
-		}
-		ctx.Logger.Error("WARNING: using database engine from disk for this run only",
-			"database", db.name, "setting", key, "configured", configured, "using", string(db.engine))
-		ctx.Viper.Set(key, string(db.engine))
-		if key == bftBackendKey {
+	// Resolve the consensus default first. The app inherits it when unset.
+	for _, db := range active {
+		if db.id == "blockstore" && mismatch(ctx.Config.DBBackend, db.engine) {
+			warnBackend(ctx, db.id, "config.toml", bftBackendKey, ctx.Config.DBBackend, db.engine)
 			ctx.Config.DBBackend = string(db.engine)
+			ctx.Viper.Set(bftBackendKey, string(db.engine))
+		}
+	}
+	for _, db := range active {
+		if db.bft {
+			if mismatch(ctx.Config.DBBackend, db.engine) {
+				warnBackend(ctx, db.id, "config.toml", bftBackendKey, ctx.Config.DBBackend, db.engine)
+				ctx.Config.SetDBBackend(db.id, string(db.engine))
+			}
+			continue
+		}
+		// A frozen application.db has its own reader. Its format must
+		// never select the engine for snapshots or the EVM index.
+		configured := string(sdkserver.AppDBBackendFor(ctx.Viper, db.id))
+		if mismatch(configured, db.engine) {
+			warnBackend(ctx, db.id, "app.toml", appBackendKey, configured, db.engine)
+			ctx.SetAppDBBackend(db.id, string(db.engine))
 		}
 	}
 	return nil
+}
+
+func mismatch(configured string, engine dbdetect.Engine) bool {
+	return configured != string(engine) && !(configured == "cleveldb" && engine == dbdetect.GoLevelDB)
+}
+
+func warnBackend(ctx *sdkserver.Context, id, file, key, configured string, engine dbdetect.Engine) {
+	ctx.Logger.Error("WARNING: using database engine from disk for this run only; offline commands still use the setting",
+		"database", id, "file", file, "setting", key, "configured", configured, "using", string(engine))
 }
 
 // Command converts a stopped node's databases without starting it, so that a
