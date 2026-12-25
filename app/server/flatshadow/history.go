@@ -44,7 +44,7 @@ func (db retainedSource) Get(key []byte) ([]byte, error) {
 	}
 	// An unbounded point lookup can touch a damaged s/latest table
 	// even for a different key. Retry just the requested key.
-	it, err := db.DB.Iterator(key, append(bytes.Clone(key), 0))
+	it, err := db.Iterator(key, append(bytes.Clone(key), 0))
 	if err != nil {
 		return nil, err
 	}

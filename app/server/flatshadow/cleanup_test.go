@@ -297,3 +297,27 @@ func TestRetryWritableAfterCloseError(t *testing.T) {
 	requireRecord(t, old)
 	require.NoError(t, old.Close())
 }
+
+func TestCleanupFinishesWithoutRemovingLinkedHistory(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	last := n.app.LastCommitID()
+	require.NoError(t, n.db.Close())
+	dir := t.TempDir()
+	link := filepath.Join(dir, "application.db")
+	require.NoError(t, os.Symlink(filepath.Join(n.dir, "application.db"), link))
+	old := openOldDB(t, dir)
+	w := newHistoryWorker(dir)
+	w.source = old
+	s := historyStore{Store: &router.Store{}, db: withFrozen{raw: openRaw(t, dir), frozen: old, worker: w}, logger: log.NewNopLogger()}
+	c, err := s.newCleanup(last.Version, nil)
+	require.NoError(t, err)
+	require.True(t, c.linked)
+	require.NoError(t, c.finish(t.Context()))
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	require.Equal(t, os.ModeSymlink, info.Mode().Type())
+	source, err := openSource(old, s.logger)
+	require.NoError(t, err)
+	require.Equal(t, last, source.last)
+}
