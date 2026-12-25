@@ -485,15 +485,41 @@ func TestAuditDamagedIAVL(t *testing.T) {
 	require.NotEmpty(t, leaf)
 	require.NoError(t, f.db.Delete([]byte(leaf)))
 	require.Error(t, f.compare(f.db, 3))
-	hash, _, err := Audit(t.Context(), f.db, f.flat, 3)
+	var events []AuditStatus
+	retry := func(store string, status AuditStatus) {
+		if store == "wasm" {
+			events = append(events, status)
+		}
+	}
+	hash, _, err := AuditWithRetry(t.Context(), f.db, f.flat, 3, retry)
+	require.Equal(t, []AuditStatus{Suspect, Resolved}, events)
 	require.NoError(t, err)
 	require.Equal(t, f.hashes[3], hash)
+	// Now bank fails before wasm. The index still recovers wasm, but
+	// its success must not release a signer waiting on bank.
+	bank, _ := liveNodes(t, f.db, []string{"bank"}, 3)
+	for key := range bank {
+		data, err := f.db.Get([]byte(key))
+		require.NoError(t, err)
+		require.NoError(t, f.db.Delete([]byte(key)))
+		events = nil
+		_, counts, err := AuditWithRetry(t.Context(), f.db, f.flat, 3, retry)
+		require.ErrorIs(t, err, ErrSourceDamage)
+		require.Contains(t, counts, "wasm")
+		require.NotContains(t, counts, "bank")
+		require.Equal(t, []AuditStatus{Suspect}, events)
+		require.NoError(t, f.db.Set([]byte(key), data))
+		break
+	}
+	require.NotEmpty(t, bank)
 	// An unavailable branch has no such substitute. This cannot indict flat.
 	for key := range branches {
 		require.NoError(t, f.db.Delete([]byte(key)))
 		break
 	}
-	_, _, err = Audit(t.Context(), f.db, f.flat, 3)
+	events = nil
+	_, _, err = AuditWithRetry(t.Context(), f.db, f.flat, 3, retry)
+	require.Equal(t, []AuditStatus{Suspect, SourceDamaged}, events)
 	require.ErrorIs(t, err, ErrIncomplete)
 	require.ErrorIs(t, err, ErrSourceDamage)
 	require.NotErrorIs(t, err, ErrCopyCorrupt)

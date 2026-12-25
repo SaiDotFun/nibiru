@@ -55,6 +55,23 @@ func copyRead(store string, err error) error {
 // Audit reads the records themselves on both sides. The caller pins height
 // against pruning. Each store gets its own short-lived flat snapshot.
 func Audit(ctx context.Context, src Source, db *pebble.DB, height int64) ([]byte, map[string]int64, error) {
+	return AuditWithRetry(ctx, src, db, height, nil)
+}
+
+// AuditStatus reports the result of checking a store.
+type AuditStatus uint8
+
+const (
+	Suspect AuditStatus = iota
+	Resolved
+	SourceDamaged
+)
+
+// AuditWithRetry reports a suspect store before attempting confirmation.
+// A successful check of that same store resolves the suspicion. The callback
+// is serial and does not decide what counts as damage. An empty store
+// reports the result of reading the import and commit metadata.
+func AuditWithRetry(ctx context.Context, src Source, db *pebble.DB, height int64, retry func(store string, status AuditStatus)) ([]byte, map[string]int64, error) {
 	raw, closer, err := db.Get(multi.SourceKey())
 	if err != nil {
 		return nil, nil, copyRead("import/source", err)
@@ -66,7 +83,7 @@ func Audit(ctx context.Context, src Source, db *pebble.DB, height int64) ([]byte
 	if info.Version != height {
 		return nil, nil, fmt.Errorf("import height %d, expected %d", info.Version, height)
 	}
-	return AuditAt(ctx, src, db, info.CommitID(), 1, nil)
+	return auditAt(ctx, src, db, info.CommitID(), 1, nil, retry)
 }
 
 func auditRoots(src Source, expected types.CommitID) (map[string][]byte, error) {
@@ -87,12 +104,16 @@ func auditRoots(src Source, expected types.CommitID) (map[string][]byte, error) 
 // AuditAt also works before handoff, when a staged copy still records the
 // height at which it originally started following IAVL.
 func AuditAt(ctx context.Context, src Source, db *pebble.DB, expected types.CommitID, workers int, progress func(string, int64)) ([]byte, map[string]int64, error) {
+	return auditAt(ctx, src, db, expected, workers, progress, nil)
+}
+
+func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.CommitID, workers int, progress func(string, int64), retry func(string, AuditStatus)) ([]byte, map[string]int64, error) {
 	height := expected.Version
 	roots, err := auditRoots(src, expected)
-	if err != nil && (errors.Is(err, flat.ErrCorrupt) || sourceCorruption(err)) {
+	if err != nil && (errors.Is(err, flat.ErrCorrupt) || IsSourceCorruption(err)) {
 		first := err
 		roots, err = auditRoots(src, expected)
-		if err != nil && err.Error() == first.Error() && (errors.Is(err, flat.ErrCorrupt) || sourceCorruption(err)) {
+		if err != nil && err.Error() == first.Error() && (errors.Is(err, flat.ErrCorrupt) || IsSourceCorruption(err)) {
 			return nil, nil, fmt.Errorf("%w at %d: %w", ErrSourceDamage, height, err)
 		}
 	}
@@ -102,6 +123,9 @@ func AuditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 	hashes, err := copiedHashes(db, height)
 	if err != nil {
 		return nil, nil, copyRead("commit info", err)
+	}
+	if retry != nil {
+		retry("", Resolved)
 	}
 	names := maps.Clone(roots)
 	maps.Copy(names, hashes)
@@ -128,7 +152,7 @@ func AuditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 				}
 				view, err := history.NewReader(db, height)
 				if err != nil {
-					return 0, nil, copyRead(name, err)
+					return 0, nil, flatRead(name, nil, err)
 				}
 				var count int64
 				var summary lthash.Summary
@@ -149,6 +173,9 @@ func AuditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 				return count, nil, nil
 			}
 			n, d, err := check(hashes, false)
+			if retry != nil && ctx.Err() == nil && (errors.Is(err, errBadNode) || errors.Is(err, ErrCopyCorrupt) || d != nil) {
+				retry(name, Suspect)
+			}
 			// If the tree has an unreadable leaf, accept an alternate copy
 			// only if it proves the exact hash committed by the parent.
 			fallback := errors.Is(err, errBadNode)
@@ -165,6 +192,9 @@ func AuditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 					// Keep checking the remaining stores. Any difference there
 					// takes precedence over an incomplete source.
 					mu.Lock()
+					if retry != nil {
+						retry(name, SourceDamaged)
+					}
 					unavailable = append(unavailable, fmt.Errorf("%s: %w", name, err))
 					mu.Unlock()
 					return nil
@@ -190,6 +220,9 @@ func AuditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 			}
 			mu.Lock()
 			counts[name] = n
+			if retry != nil && len(unavailable) == 0 {
+				retry(name, Resolved)
+			}
 			if progress != nil {
 				progress(name, n)
 			}

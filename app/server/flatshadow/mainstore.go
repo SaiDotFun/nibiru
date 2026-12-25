@@ -52,11 +52,22 @@ func OpenStore(dataDir string, stateSync bool, logger log.Logger) (dbm.DB, error
 	if err := s.checkStore(db, raw, stateSync); err != nil {
 		return nil, errors.Join(fmt.Errorf("--%s: %s: %w", StoreFlag, s.path(flatName), err), db.Close())
 	}
+	w := newHistoryWorker(dataDir)
+	if err := w.restoreRetry(db, raw); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
 	if err := own(dataDir); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	return db, nil
+	return activeStore{db, w}, nil
 }
+
+type activeStore struct {
+	database
+	worker *historyWorker
+}
+
+func (db activeStore) DB() *pebble.DB { return db.database.(pebbleBacked).DB() }
 
 // own records that the flat database is the node's state from here on. A crash
 // between the steps leaves neither mark, which is right: no block has run, and

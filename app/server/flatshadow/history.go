@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -68,17 +69,26 @@ func WithRetainedHistory(db dbm.DB, dataDir string) (dbm.DB, error) {
 	default:
 		return nil, errors.Join(fmt.Errorf("invalid NIBIRU_BACKFILL_MODE %q", mode), old.frozen.Close())
 	}
-	old.worker = &historyWorker{mode: mode}
+	old.worker = workerFor(db)
+	if old.worker == nil {
+		old.worker = newHistoryWorker(dataDir)
+	}
+	old.worker.mode = mode
 	return old, nil
 }
 
 // Both shutdown paths join the same worker, including startup failures before
 // the server obtains the application's Close function.
 type historyWorker struct {
-	mode   string
-	once   sync.Once
-	cancel context.CancelFunc
-	done   chan struct{}
+	retryUntil atomic.Pointer[time.Time]
+	retryKey   string // owned by the comparison goroutine
+	blocked    atomic.Bool
+	dir        string
+	failed     chan error
+	mode       string
+	once       sync.Once
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 func (w *historyWorker) stop() {

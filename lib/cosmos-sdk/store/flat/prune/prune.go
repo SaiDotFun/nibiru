@@ -86,6 +86,10 @@ type comparisonReceipt struct {
 	Records map[string]int64
 }
 
+// ComparisonDeadlineKey holds the local signing deadline after a read error.
+// It is cleared atomically with the successful comparison.
+func ComparisonDeadlineKey() []byte { return flat.MetaKey("switch/comparison-deadline") }
+
 var passedKey = flat.MetaKey("switch/compared")
 var incompleteKey = flat.MetaKey("switch/incomplete")
 
@@ -128,6 +132,9 @@ func FinishComparison(db *pebble.DB, height int64, hash []byte, counts map[strin
 	}
 	b := db.NewBatch()
 	defer b.Close()
+	if err := b.Delete(ComparisonDeadlineKey(), nil); err != nil {
+		return err
+	}
 	if err := b.Set(passedKey, raw, nil); err != nil {
 		return err
 	}

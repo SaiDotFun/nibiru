@@ -45,7 +45,8 @@ func (t *tree) dbKey(kind byte, key []byte) []byte {
 	return append(out, key...)
 }
 
-func sourceCorruption(err error) bool {
+// IsSourceCorruption distinguishes damaged tables from transient I/O errors.
+func IsSourceCorruption(err error) bool {
 	var block *levelerrors.ErrCorrupted
 	var file *storage.ErrCorrupted
 	return pebble.IsCorruptionError(err) || errors.As(err, &block) || errors.As(err, &file)
@@ -57,7 +58,7 @@ func openTree(src Source, store string, version int64, want []byte) (*tree, erro
 	t := &tree{src: src, store: store, prefix: []byte("s/k:" + store + "/"), version: version}
 	root, err := src.Get(t.dbKey('r', binary.BigEndian.AppendUint64(nil, uint64(version))))
 	if err != nil {
-		if sourceCorruption(err) {
+		if IsSourceCorruption(err) {
 			err = fmt.Errorf("%w: %w", errBadNode, err)
 		}
 		return nil, fmt.Errorf("store %q: read root: %w", store, err)
@@ -81,11 +82,14 @@ func openTree(src Source, store string, version int64, want []byte) (*tree, erro
 
 var errBadNode = errors.New("unreadable IAVL node")
 
+// IsBadNode distinguishes missing or corrupt source nodes from transient I/O.
+func IsBadNode(err error) bool { return errors.Is(err, errBadNode) }
+
 // node reads the node named by hash and checks that its content has that hash.
 func (t *tree) node(hash []byte) (iavlnode.Node, error) {
 	raw, err := t.src.Get(t.dbKey('n', hash))
 	if err != nil {
-		if sourceCorruption(err) {
+		if IsSourceCorruption(err) {
 			err = fmt.Errorf("%w: %w", errBadNode, err)
 		}
 		return iavlnode.Node{}, fmt.Errorf("store %q: read node %X: %w", t.store, hash, err)

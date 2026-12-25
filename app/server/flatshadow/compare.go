@@ -233,6 +233,10 @@ func (s *Shadow) markDiffers(reason error) (err error) {
 // marker needs no new inode or data block for the diagnostic.
 func (s *Shadow) keepRefusal(cause error) error {
 	err := os.Link(filepath.Join(s.dataDir, ownedFile), filepath.Join(s.dataDir, differsFile))
+	if errors.Is(err, os.ErrNotExist) {
+		// After ownership passes, only the used marker remains.
+		err = os.Link(filepath.Join(s.dataDir, usedFile), filepath.Join(s.dataDir, differsFile))
+	}
 	if err == nil || errors.Is(err, os.ErrExist) {
 		err = syncDir(s.dataDir)
 	}
