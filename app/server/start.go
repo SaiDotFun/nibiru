@@ -360,6 +360,10 @@ func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 		attach = flatshadow.WithRetainedHistory
 	}
 	both, err := attach(db, dataDir)
+	if err != nil && flatshadow.ScheduledEnabled() {
+		ctx.Logger.Error("retained IAVL history unavailable, using flat state only", "err", err)
+		return db, nil
+	}
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
