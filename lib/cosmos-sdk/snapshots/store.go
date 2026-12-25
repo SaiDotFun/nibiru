@@ -21,6 +21,8 @@ import (
 const (
 	// keyPrefixSnapshot is the prefix for snapshot database keys
 	keyPrefixSnapshot byte = 0x01
+	// keyRestored holds the height of the last complete restore
+	keyRestored byte = 0x02
 )
 
 // Store is a snapshot store, containing snapshot metadata and binary chunks.
@@ -47,6 +49,28 @@ func NewStore(db db.DB, dir string) (*Store, error) {
 		dir:    dir,
 		saving: make(map[uint64]bool),
 	}, nil
+}
+
+// setRestored records that the state at height and all its extensions were restored.
+func (s *Store) setRestored(height uint64) error {
+	return s.db.SetSync([]byte{keyRestored}, binary.BigEndian.AppendUint64(nil, height))
+}
+
+// clearRestored forgets the last complete restore, before the next one changes the state.
+func (s *Store) clearRestored() error {
+	return s.db.DeleteSync([]byte{keyRestored})
+}
+
+// restored returns the height of the last complete restore, or 0.
+func (s *Store) restored() (uint64, error) {
+	value, err := s.db.Get([]byte{keyRestored})
+	if err != nil || value == nil {
+		return 0, err
+	}
+	if len(value) != 8 {
+		return 0, sdkerrors.Wrapf(sdkerrors.ErrLogic, "invalid restored height %X", value)
+	}
+	return binary.BigEndian.Uint64(value), nil
 }
 
 // Delete deletes a snapshot.

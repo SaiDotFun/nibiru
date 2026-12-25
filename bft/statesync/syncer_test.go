@@ -1,6 +1,8 @@
 package statesync
 
 import (
+	"context"
+	"encoding/binary"
 	"errors"
 	"testing"
 	"time"
@@ -680,7 +682,7 @@ func TestSyncer_verifyApp(t *testing.T) {
 			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
 
 			connQuery.On("Info", mock.Anything, proxy.RequestInfo).Return(tc.response, tc.err)
-			resp, err := syncer.verifyApp(s, appVersion)
+			resp, err := syncer.verifyApp(context.Background(), s, appVersion)
 			if tc.expectErr == nil {
 				require.Same(t, tc.response, resp)
 			} else {
@@ -706,39 +708,49 @@ func toABCI(s *snapshot) *abci.Snapshot {
 }
 
 // The node stopped after the app restored a snapshot and before it saved its own state.
-func TestSyncer_resume(t *testing.T) {
-	commit := &types.Commit{Height: 7}
+func TestReactor_Sync_Resume(t *testing.T) {
+	id := types.BlockID{Hash: make([]byte, 32), PartSetHeader: types.PartSetHeader{Total: 1, Hash: make([]byte, 32)}}
+	commit := &types.Commit{Height: 7, BlockID: id}
+	record := func(height uint64) *abci.ResponseQuery {
+		return &abci.ResponseQuery{Value: binary.BigEndian.AppendUint64(nil, height)}
+	}
 	for name, tc := range map[string]struct {
-		height  int64
-		appHash string
-		lost    error // The provider's answer.
-		resumed bool
-		err     error
+		height   int64
+		appHash  string
+		restored *abci.ResponseQuery // The app's record of a complete restore.
+		state    int64               // The height of the provider's state.
+		lost     error               // The provider's answer.
+		err      error
 	}{
-		"empty app":       {},
-		"restored app":    {height: 7, appHash: "app_hash", resumed: true},
-		"untrusted state": {height: 7, appHash: "other", err: errVerifyFailed},
-		"no provider":     {height: 7, appHash: "app_hash", lost: light.ErrNoWitnesses, err: light.ErrNoWitnesses},
+		"empty app":           {err: errNoSnapshots}, // it goes on to discovery
+		"restored app":        {height: 7, appHash: "app_hash", restored: record(7), state: 7},
+		"unfinished restore":  {height: 7, appHash: "app_hash", restored: record(0), state: 7, err: errUnfinishedRestore},
+		"another restore":     {height: 7, appHash: "app_hash", restored: record(6), state: 7, err: errUnfinishedRestore},
+		"app without records": {height: 7, appHash: "app_hash", restored: &abci.ResponseQuery{Code: 6}, state: 7, err: errUnfinishedRestore},
+		"untrusted state":     {height: 7, appHash: "other", restored: record(7), state: 7, err: errVerifyFailed},
+		"other height":        {height: 7, appHash: "app_hash", restored: record(7), state: 8, err: errVerifyFailed},
+		"no provider":         {height: 7, appHash: "app_hash", restored: record(7), state: 7, lost: light.ErrNoWitnesses, err: light.ErrNoWitnesses},
 	} {
 		t.Run(name, func(t *testing.T) {
-			trusted := sm.State{LastBlockHeight: 7}
+			trusted := sm.State{LastBlockHeight: tc.state, LastBlockID: id, AppHash: []byte("app_hash")}
 			trusted.Version.Consensus.App = testAppVersion
 			provider := &mocks.StateProvider{}
-			provider.On("AppHash", mock.Anything, uint64(7)).Return([]byte("app_hash"), tc.lost)
-			provider.On("State", mock.Anything, uint64(7)).Return(trusted, nil)
+			provider.On("State", mock.Anything, uint64(7)).Return(trusted, tc.lost)
 			provider.On("Commit", mock.Anything, uint64(7)).Return(commit, nil)
 			query := &proxymocks.AppConnQuery{}
 			query.On("Info", mock.Anything, proxy.RequestInfo).Return(&abci.ResponseInfo{
 				AppVersion: testAppVersion, LastBlockHeight: tc.height, LastBlockAppHash: []byte(tc.appHash),
 				NextBlockCommitWait: &abci.CommitWait{},
 			}, nil)
-			s := newSyncer(*config.DefaultStateSyncConfig(), log.NewNopLogger(),
-				&proxymocks.AppConnSnapshot{}, query, provider)
+			query.On("Query", mock.Anything, &abci.RequestQuery{Path: "/app/restored"}).Return(tc.restored, nil)
+			// A call to the snapshot connection has no answer here and would panic.
+			r := NewReactor(*config.DefaultStateSyncConfig(), &proxymocks.AppConnSnapshot{}, query, NopMetrics())
+			r.SetLogger(log.NewNopLogger())
+			r.SetSwitch(p2p.NewSwitch(config.DefaultP2PConfig(), nil))
 
-			state, got, resumed, err := s.resume()
+			state, got, err := r.Sync(provider, 0)
 			require.ErrorIs(t, err, tc.err)
-			require.Equal(t, tc.resumed, resumed)
-			if tc.resumed {
+			if tc.err == nil {
 				require.EqualValues(t, 7, state.LastBlockHeight)
 				require.Equal(t, commit, got)
 			}

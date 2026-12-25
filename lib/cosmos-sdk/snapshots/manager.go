@@ -363,6 +363,9 @@ func (m *Manager) doRestoreSnapshot(snapshot types.Snapshot, chChunks <-chan io.
 		return payload.Payload, nil
 	}
 
+	if err := m.store.clearRestored(); err != nil {
+		return sdkerrors.Wrap(err, "clear the last restored height")
+	}
 	nextItem, err = m.multistore.Restore(snapshot.Height, snapshot.Format, streamReader)
 	if err != nil {
 		return sdkerrors.Wrap(err, "multistore restore")
@@ -389,8 +392,12 @@ func (m *Manager) doRestoreSnapshot(snapshot types.Snapshot, chChunks <-chan io.
 			return sdkerrors.Wrapf(err, "extension %s don't exhausted payload stream", metadata.Name)
 		}
 	}
-	return nil
+	return sdkerrors.Wrap(m.store.setRestored(snapshot.Height), "record the restored height")
 }
+
+// RestoredHeight returns the height of the last restore that also finished its
+// extensions, or 0. The multistore reports its height before they are written.
+func (m *Manager) RestoredHeight() (uint64, error) { return m.store.restored() }
 
 // RestoreChunk adds a chunk to an active snapshot restoration, mirroring ABCI ApplySnapshotChunk.
 // Chunks must be given until the restore is complete, returning true, or a chunk errors.

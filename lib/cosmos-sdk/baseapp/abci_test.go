@@ -596,6 +596,13 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 	respOffer := targetSuite.baseApp.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: snapshot})
 	require.Equal(t, abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_ACCEPT}, respOffer)
 
+	restored := func() uint64 {
+		res := targetSuite.baseApp.Query(abci.RequestQuery{Path: "/app/restored"})
+		require.True(t, res.IsOK(), res.Log)
+		return sdk.BigEndianToUint64(res.Value)
+	}
+	require.Zero(t, restored())
+
 	// We should be able to pass an invalid chunk and get a verify failure, before
 	// reapplying it.
 	respApply := targetSuite.baseApp.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{
@@ -626,6 +633,7 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 			Result: abci.ResponseApplySnapshotChunk_ACCEPT,
 		}, respApply)
 	}
+	require.EqualValues(t, targetSuite.baseApp.LastBlockHeight(), restored())
 
 	// the target should now have the same hash as the source
 	require.Equal(t, srcSuite.baseApp.LastCommitID(), targetSuite.baseApp.LastCommitID())

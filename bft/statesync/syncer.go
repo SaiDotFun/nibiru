@@ -3,6 +3,7 @@ package statesync
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
@@ -45,6 +46,8 @@ var (
 	errTimeout = errors.New("timed out waiting for chunk")
 	// errNoSnapshots is returned by SyncAny() if no snapshots are found and discovery is disabled.
 	errNoSnapshots = errors.New("no suitable snapshots found")
+	// errUnfinishedRestore is returned by resume() when the app has state but no record of a complete restore.
+	errUnfinishedRestore = errors.New("the app has state from a snapshot that it did not finish restoring")
 )
 
 // syncer runs a state sync against an ABCI app. Use either SyncAny() to automatically attempt to
@@ -242,9 +245,10 @@ func (s *syncer) SyncAny(discoveryTime time.Duration, retryHook func()) (sm.Stat
 }
 
 // resume returns the state and commit for a snapshot that the app restored before
-// the node stopped, if the node had not saved its own state by then. The app's hash
-// must match the light client's, as after a restore. It returns false if the app has
-// no state. After an error no snapshot can help, because the app is not empty.
+// the node stopped, if the node had not saved its own state by then. The app must
+// have recorded that the restore finished, because its hash does not cover the
+// contract files. It returns false if the app has no state. After an error no
+// snapshot can help, because the app is not empty.
 func (s *syncer) resume() (sm.State, *types.Commit, bool, error) {
 	ctx, cancel := context.WithTimeout(context.TODO(), 30*time.Second)
 	defer cancel()
@@ -256,22 +260,27 @@ func (s *syncer) resume() (sm.State, *types.Commit, bool, error) {
 	if info.LastBlockHeight <= 0 {
 		return sm.State{}, nil, false, nil
 	}
-	state, commit, err := s.adopt(ctx, uint64(info.LastBlockHeight))
+	height := uint64(info.LastBlockHeight)
+	res, err := s.connQuery.Query(ctx, &abci.RequestQuery{Path: "/app/restored"})
+	if err != nil {
+		return sm.State{}, nil, false, fmt.Errorf("query ABCI app: %w", err)
+	}
+	if res.Code != 0 || !bytes.Equal(res.Value, binary.BigEndian.AppendUint64(nil, height)) {
+		return sm.State{}, nil, false, fmt.Errorf("%w: height %d, reset the node's data and join again",
+			errUnfinishedRestore, height)
+	}
+	state, commit, err := s.adopt(ctx, height)
 	if err != nil {
 		return sm.State{}, nil, false, fmt.Errorf("the app already holds height %d and takes no snapshot, "+
-			"restart to try again or reset the node's data: %w", info.LastBlockHeight, err)
+			"restart to try again with trust_height at or below it, or reset the node's data: %w", height, err)
 	}
-	s.logger.Info("Resumed from the snapshot that the app restored earlier", "height", info.LastBlockHeight)
+	s.logger.Info("Resumed from the snapshot that the app restored earlier", "height", height)
 	return state, commit, true, nil
 }
 
 // adopt checks the app at height against the light client, and returns the light
 // client's state and commit for it.
 func (s *syncer) adopt(ctx context.Context, height uint64) (sm.State, *types.Commit, error) {
-	appHash, err := s.stateProvider.AppHash(ctx, height)
-	if err != nil {
-		return sm.State{}, nil, fmt.Errorf("fetch app hash: %w", err)
-	}
 	state, err := s.stateProvider.State(ctx, height)
 	if err != nil {
 		return sm.State{}, nil, fmt.Errorf("fetch state: %w", err)
@@ -280,7 +289,10 @@ func (s *syncer) adopt(ctx context.Context, height uint64) (sm.State, *types.Com
 	if err != nil {
 		return sm.State{}, nil, fmt.Errorf("fetch commit: %w", err)
 	}
-	info, err := s.verifyApp(&snapshot{Height: height, trustedAppHash: appHash}, state.Version.Consensus.App)
+	if state.LastBlockHeight != int64(height) || commit.Height != int64(height) || !commit.BlockID.Equals(state.LastBlockID) {
+		return sm.State{}, nil, fmt.Errorf("%w: the state and commit are not for height %d", errVerifyFailed, height)
+	}
+	info, err := s.verifyApp(ctx, &snapshot{Height: height, trustedAppHash: state.AppHash}, state.Version.Consensus.App)
 	if err != nil {
 		return sm.State{}, nil, err
 	}
@@ -359,7 +371,7 @@ func (s *syncer) Sync(snapshot *snapshot, chunks *chunkQueue) (sm.State, *types.
 		return sm.State{}, nil, err
 	}
 
-	info, err := s.verifyApp(snapshot, state.Version.Consensus.App)
+	info, err := s.verifyApp(context.TODO(), snapshot, state.Version.Consensus.App)
 	if err != nil {
 		return sm.State{}, nil, err
 	}
@@ -539,8 +551,8 @@ func (s *syncer) requestChunk(snapshot *snapshot, chunk uint32) {
 }
 
 // verifyApp checks the snapshot against the app and returns its verified Info.
-func (s *syncer) verifyApp(snapshot *snapshot, appVersion uint64) (*abci.ResponseInfo, error) {
-	resp, err := s.connQuery.Info(context.TODO(), proxy.RequestInfo)
+func (s *syncer) verifyApp(ctx context.Context, snapshot *snapshot, appVersion uint64) (*abci.ResponseInfo, error) {
+	resp, err := s.connQuery.Info(ctx, proxy.RequestInfo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query ABCI app for appHash: %w", err)
 	}

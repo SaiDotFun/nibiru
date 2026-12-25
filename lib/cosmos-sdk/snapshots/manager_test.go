@@ -187,6 +187,12 @@ func TestManager_Restore(t *testing.T) {
 		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
 	})
 	require.NoError(t, err)
+	restored := func() uint64 {
+		height, err := manager.RestoredHeight()
+		require.NoError(t, err)
+		return height
+	}
+	require.Zero(t, restored())
 
 	// While the restore is in progress, any other operations fail
 	_, err = manager.Create(4)
@@ -215,6 +221,7 @@ func TestManager_Restore(t *testing.T) {
 
 	assert.Equal(t, expectItems, target.items)
 	assert.Equal(t, 10, len(extSnapshotter.state))
+	require.EqualValues(t, 3, restored())
 
 	// The snapshot is saved in local snapshot store
 	snapshots, err := store.List()
@@ -255,4 +262,42 @@ func TestManager_TakeError(t *testing.T) {
 
 	_, err = manager.Create(1)
 	require.Error(t, err)
+}
+
+// failingExtension stops a restore after the multistore has its state.
+type failingExtension struct{ *extSnapshotter }
+
+func (failingExtension) RestoreExtension(uint64, uint32, types.ExtensionPayloadReader) error {
+	return errors.New("disk full")
+}
+
+// A restore that stops in an extension leaves no record, also if an earlier one had finished.
+func TestManager_RestoredHeight_Unfinished(t *testing.T) {
+	store := setupStore(t)
+	chunks := snapshotItems([][]byte{{1, 2, 3}}, newExtSnapshotter(10))
+	restore := func(ext types.ExtensionSnapshotter) (*mockSnapshotter, uint64, error) {
+		target := &mockSnapshotter{prunedHeights: make(map[int64]struct{})}
+		manager := snapshots.NewManager(store, opts, target, nil, log.NewNopLogger())
+		require.NoError(t, manager.RegisterExtensions(ext))
+		require.NoError(t, manager.Restore(types.Snapshot{
+			Height: 3, Format: types.CurrentFormat, Hash: []byte{1, 2, 3}, Chunks: uint32(len(chunks)),
+			Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+		}))
+		var err error
+		for _, chunk := range chunks {
+			_, err = manager.RestoreChunk(chunk)
+		}
+		height, readErr := manager.RestoredHeight()
+		require.NoError(t, readErr)
+		return target, height, err
+	}
+
+	_, height, err := restore(newExtSnapshotter(0))
+	require.NoError(t, err)
+	require.EqualValues(t, 3, height)
+
+	target, height, err := restore(failingExtension{newExtSnapshotter(0)})
+	require.ErrorContains(t, err, "disk full")
+	require.NotEmpty(t, target.items, "the multistore was restored")
+	require.Zero(t, height)
 }

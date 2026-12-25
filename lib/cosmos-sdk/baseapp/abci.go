@@ -1005,6 +1005,21 @@ func handleQueryApp(app *BaseApp, path []string, req abci.RequestQuery) abci.Res
 				Value:     []byte(app.version),
 			}
 
+		case "restored":
+			// State sync asks this after a restart, see Reactor.Sync in bft/statesync.
+			if app.snapshotManager == nil {
+				return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrLogic, "snapshot manager not configured"), app.trace)
+			}
+			height, err := app.snapshotManager.RestoredHeight()
+			if err != nil {
+				return sdkerrors.QueryResult(sdkerrors.Wrap(err, "read the restored height"), app.trace)
+			}
+			return abci.ResponseQuery{
+				Codespace: sdkerrors.RootCodespace,
+				Height:    req.Height,
+				Value:     sdk.Uint64ToBigEndian(height),
+			}
+
 		default:
 			return sdkerrors.QueryResult(sdkerrors.Wrapf(sdkerrors.ErrUnknownRequest, "unknown query: %s", path), app.trace)
 		}
