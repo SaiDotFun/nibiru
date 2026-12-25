@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,10 +12,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
@@ -37,6 +42,7 @@ import (
 	abciserver "github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
@@ -121,32 +127,34 @@ which accepts a path for the resulting pprof file.
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverCtx := sdkserver.GetServerContextFromCmd(cmd)
-			skipCheck, _ := cmd.Flags().GetBool(node.SkipMainnetBuildCheckFlag)
-			if skipCheck {
-				serverCtx.Logger.Error(node.SkipMainnetBuildCheckWarning)
-			}
 			withTM, _ := cmd.Flags().GetBool(WithTendermint)
-			if !withTM && serverCtx.Viper.GetString(flags.FlagChainID) == "" {
-				// The separate BFT process may already have the block store open.
-				genesis, err := cmttypes.GenesisDocFromFile(serverCtx.Config.GenesisFile())
-				if err != nil {
-					return fmt.Errorf("read chain ID from genesis: %w", err)
-				}
-				serverCtx.Viper.Set(flags.FlagChainID, genesis.ChainID)
+			chainID, err := startupChainID(serverCtx, withTM)
+			if err != nil {
+				return err
 			}
-
+			serverCtx.Viper.Set(flags.FlagChainID, chainID)
 			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
-			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
+			serverCtx.Logger.Info("libwasmvm build", "chain_id", chainID, "platform", runtime.GOOS+"/"+runtime.GOARCH, "version", vm.Version, "compiler", vm.Compiler,
 				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
 
-			if !skipCheck {
-				buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
-				if buildErr == nil {
-					buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
-				}
-				if err := checkAppMainnetBuild(serverCtx, withTM, buildErr); err != nil {
+			buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
+			if buildErr == nil {
+				buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
+			}
+			if !withTM {
+				if err := node.CheckChainBuild(chainID, buildErr); err != nil {
 					return err
 				}
+			}
+
+			if err := checkFlatChain(serverCtx, withTM); err != nil {
+				return err
+			}
+			if err := dbconvert.BeforeStart(serverCtx, withTM); err != nil {
+				return err
+			}
+			if err := chooseStore(serverCtx, withTM); err != nil {
+				return err
 			}
 
 			clientCtx, err := client.GetClientQueryContext(cmd)
@@ -174,14 +182,12 @@ which accepts a path for the resulting pprof file.
 			serverCtx.Logger.Info("starting ABCI with Tendermint")
 
 			// amino is needed here for backwards compatibility of REST routes
-			err = startInProcess(serverCtx, clientCtx, opts)
-			errCode, ok := err.(sdkserver.ErrorCode)
-			if !ok {
-				return err
+			err = startInProcess(serverCtx, clientCtx, opts, buildErr)
+			if errCode, ok := err.(sdkserver.ErrorCode); ok {
+				serverCtx.Logger.Debug(fmt.Sprintf("received quit signal: %d", errCode.Code))
+				cmd.SilenceUsage, cmd.SilenceErrors = true, true
 			}
-
-			serverCtx.Logger.Debug(fmt.Sprintf("received quit signal: %d", errCode.Code))
-			return nil
+			return exitError(err)
 		},
 	}
 
@@ -203,6 +209,9 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().Uint(sdkserver.FlagInvCheckPeriod, 0, "Assert registered invariants every N blocks")
 	cmd.Flags().Uint64(sdkserver.FlagMinRetainBlocks, 0, "Minimum block height offset during ABCI commit to prune Tendermint blocks")
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
+
+	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
+	addFlatFlags(cmd)
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
 	cmd.Flags().Bool(GRPCEnable, config.DefaultGRPCEnable, "Define if the gRPC server should be enabled")
@@ -245,12 +254,148 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
-func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
+// checkFlatChain refuses the flat flags on chains that they would harm. The
+// store has another app hash than the chain, so only a localnet may use it or
+// switch to it. The copy changes nothing for the node, but it is untested at
+// the size of mainnet and testnet. Remove it with the upgrade that activates
+// the flat store.
+func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
+	if ctx.Viper.GetInt64(flatshadow.SwitchFlag) != 0 {
+		return flatshadow.RequireLocalnet(flatshadow.SwitchFlag, ctx.Config.GenesisFile())
+	}
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		return flatshadow.RequireLocalnet(flatshadow.StoreFlag, ctx.Config.GenesisFile())
+	}
+	if !ctx.Viper.GetBool(flatshadow.Flag) {
+		return nil
+	}
+	chainID := ctx.Viper.GetString(flags.FlagChainID)
+	if embedded {
+		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
+		if err != nil {
+			return fmt.Errorf("--%s: read chain ID from genesis: %w", flatshadow.Flag, err)
+		}
+		chainID = genesis.ChainID
+	}
+	if chainID == cmttypes.NibiruMainnetChainID || strings.HasPrefix(chainID, "nibiru-testnet-") {
+		return fmt.Errorf("--%s cannot be used on %s yet", flatshadow.Flag, chainID)
+	}
+	return nil
+}
+
+// chooseStore finishes a switch to the flat store that is due, and selects that
+// store for this run if the node has switched, whatever the flags say.
+func chooseStore(ctx *sdkserver.Context, embedded bool) error {
+	chainID := ctx.Viper.GetString(flags.FlagChainID)
+	activation, err := upgrades.FlatUpgrade(chainID)
+	if err != nil {
+		return err
+	}
+	if flatshadow.ScheduledEnabled() {
+		if ctx.Viper.GetInt64(flatshadow.SwitchFlag) != 0 || ctx.Viper.GetBool(flatshadow.Flag) || ctx.Viper.GetBool(flatshadow.StoreFlag) {
+			ctx.Logger.Info("ignoring local flat flags on the scheduled successor", "chain_id", chainID)
+		}
+		ctx.Viper.Set(flatshadow.SwitchFlag, int64(0))
+		ctx.Viper.Set(flatshadow.Flag, false)
+		ctx.Viper.Set(flatshadow.StoreFlag, false)
+	}
+	height := ctx.Viper.GetInt64(flatshadow.SwitchFlag)
+	if height != 0 && ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		return fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.SwitchFlag)
+	}
+	if height != 0 && (height < 2 || !embedded) {
+		return fmt.Errorf("--%s needs a height above 1 and --%s", flatshadow.SwitchFlag, WithTendermint)
+	}
+	dataDir := filepath.Join(ctx.Viper.GetString(flags.FlagHome), "data")
+	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	openApp := func() (dbm.DB, error) {
+		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
+	}
+	var flat bool
+	if activation != nil {
+		if !embedded {
+			return fmt.Errorf("scheduled flat upgrade requires embedded consensus")
+		}
+		flat, err = flatshadow.ChooseActivation(stopCtx, dataDir, chainID, ctx.Config.StateSync.Enable, openApp, ctx.Logger, func(first int64, before, stale []byte) error {
+			return checkFlatReplay(ctx.Config, chainID, first, before, stale)
+		})
+		if flat && err == nil {
+			ctx.Viper.Set(flatshadow.OldHeightsFlag, true)
+		}
+	} else {
+		flat, err = flatshadow.ChooseStore(stopCtx, dataDir, height, ctx.Viper.GetBool(flatshadow.CompareFlag), openApp, ctx.Logger)
+	}
+	if err != nil {
+		return err
+	}
+	if flat {
+		ctx.Logger.Info("this node has switched to the flat store")
+		ctx.Viper.Set(flatshadow.StoreFlag, true)
+		ctx.Viper.Set(flatshadow.Flag, false)
+	} else if height != 0 && !ctx.Viper.GetBool(flatshadow.Flag) {
+		return fmt.Errorf("--%s needs --%s", flatshadow.SwitchFlag, flatshadow.Flag)
+	}
+	return nil
+}
+
+// openAppDB opens the database that holds the application state.
+func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
+	dataDir := filepath.Join(home, "data")
+	if !ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		// application.db is still at the height before the switch, and running
+		// the next block on it would fork this node from its own state.
+		if flat, err := flatshadow.OwnsStore(dataDir); err != nil {
+			return nil, err
+		} else if flat {
+			return nil, fmt.Errorf("this node's state is in %s: start it with --%s",
+				filepath.Join(dataDir, "flat.db"), flatshadow.StoreFlag)
+		}
+		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
+	}
+	if ctx.Viper.GetBool(flatshadow.Flag) {
+		return nil, fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.Flag)
+	}
+	db, err := flatshadow.OpenStore(dataDir, ctx.Config.StateSync.Enable, ctx.Logger)
+	if err != nil || !ctx.Viper.GetBool(flatshadow.OldHeightsFlag) {
+		return db, err
+	}
+	attach := flatshadow.WithOldHeights
+	if flatshadow.ScheduledEnabled() {
+		attach = flatshadow.WithRetainedHistory
+	}
+	both, err := attach(db, dataDir)
+	if err != nil && flatshadow.ScheduledEnabled() {
+		ctx.Logger.Error("retained IAVL history unavailable, using flat state only", "err", err)
+		return db, nil
+	}
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return both, nil
+}
+
+// recordCleanStop lets the next start remove the originals of converted
+// databases. stopErr is what the node returned: a signal is a clean stop.
+func recordCleanStop(logger log.Logger, home string, stopErr error, committedBlock bool) {
+	if _, stopped := stopErr.(sdkserver.ErrorCode); !stopped || !committedBlock {
+		return
+	}
+	if err := dbconvert.MarkCleanStop(home); err != nil {
+		logger.Error("failed to record the clean stop", "error", err.Error())
+	}
+}
+
+func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
 
-	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
+	// Registered first, so it runs after the database has closed.
+	committedBlock := false
+	defer func() { recordCleanStop(ctx.Logger, home, err, committedBlock) }()
+
+	db, err := openAppDB(ctx, home)
 	if err != nil {
 		return err
 	}
@@ -268,6 +413,15 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		closeStore, err := flatshadow.CloseStore(app)
+		if err != nil {
+			_ = app.Close()
+			return err
+		}
+		defer func() { _ = closeStore() }()
+	}
+	defer app.Close() // after the node or server stops, before the database closes
 
 	conf, err := config.GetConfig(ctx.Viper)
 	if err != nil {
@@ -290,12 +444,15 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 
 	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
 
-	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
+	svr, err := abciserver.NewServer(addr, transport, standaloneApp{app.ABCIServer(), ctx.Viper.GetString(flags.FlagChainID)})
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
 
 	svr.SetLogger(ctx.Logger.With("server", "abci"))
+
+	startHeight := app.CommitMultiStore().LastCommitID().Version
+	defer func() { committedBlock = app.CommitMultiStore().LastCommitID().Version > startHeight }()
 
 	err = svr.Start()
 	if err != nil {
@@ -303,7 +460,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	}
 
 	defer func() {
-		if err = svr.Stop(); err != nil {
+		if err := svr.Stop(); err != nil {
 			tmos.Exit(err.Error())
 		}
 	}()
@@ -313,12 +470,23 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 }
 
 // legacyAminoCdc is used for the legacy REST API
-func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions) (err error) {
+func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions, buildErr error) (err error) {
 	cfg := ctx.Config
 	home := cfg.RootDir
 	logger := ctx.Logger
 
-	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
+	// Closed after the last IAVL block, which can be before startup has finished.
+	switchDue := make(chan struct{})
+
+	// Keep the signal handler until all databases have closed.
+	sigs := make(chan os.Signal, 1)
+	defer signal.Stop(sigs)
+
+	// Record a clean stop after every database has closed.
+	committedBlock := false
+	defer func() { recordCleanStop(logger, home, err, committedBlock) }()
+
+	db, err := openAppDB(ctx, home)
 	if err != nil {
 		logger.Error("failed to open DB", "error", err.Error())
 		return err
@@ -349,6 +517,15 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		closeStore, err := flatshadow.CloseStore(app)
+		if err != nil {
+			_ = app.Close()
+			return err
+		}
+		defer func() { _ = closeStore() }()
+	}
+	defer app.Close() // after the node or server stops, before the database closes
 	if err := warmWasmCache(app, home); err != nil {
 		return err
 	}
@@ -380,28 +557,63 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	} else {
 		logger.Info("starting node with ABCI Tendermint in-process")
 
-		tmNode, err = node.NewNode(
+		if ctx.Viper.GetBool(flatshadow.Flag) {
+			switchAt := ctx.Viper.GetInt64(flatshadow.SwitchFlag)
+			shadow, err := flatshadow.Start(app, db, filepath.Join(home, "data"), switchAt, logger)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if err := shadow.Stop(); err != nil {
+					logger.Error("failed to close the flat copy", "error", err.Error())
+				}
+			}()
+			if switchAt != 0 {
+				// After the capture, so that the copy has the last block.
+				if err := flatshadow.AttachGate(app, switchAt, func() {
+					logger.Info("stopping to switch to the flat store; start the node again if no supervisor does", "height", switchAt, "exit_code", flatshadow.SwitchExitCode)
+					if note := shadow.Note(); note != "" {
+						logger.Error(note, "height", switchAt)
+					}
+					stopForSwitch(switchDue, switchStopLimit, os.Exit, logger)
+				}); err != nil {
+					return err
+				}
+			}
+		}
+
+		tmNode, err = node.NewNodeWithBuildCheck(
+			ctx.Viper.GetString(flags.FlagChainID), buildErr,
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
 			nodeKey,
 			proxy.NewLocalClientCreator(app.ABCIServer()),
 			genDocProvider,
 			func(db *cmtcfg.DBContext) (dbm.DB, error) {
-				return cmtcfg.OpenDBWithLogger(db.ID, dbm.BackendType(db.Config.DBBackend), db.Config.DBDir(), logger)
+				return cmtcfg.OpenDBWithLogger(db.ID, db.Config.BackendFor(db.ID), db.Config.DBDir(), logger)
 			},
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
 			node.WithRPCMetrics(recorder),
 			node.WithCommitObserver(blocks.observe),
+			node.WithSnapshotHeader(flatshadow.SnapshotHeader(app.CommitMultiStore())),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
-			return err
+			return orSwitch(switchDue, err)
 		}
+
+		if tmNode.StartsWithStateSync() && ctx.Viper.GetBool(flatshadow.StoreFlag) {
+			if err := flatshadow.CheckJoin(app.CommitMultiStore()); err != nil {
+				return err
+			}
+		}
+		startHeight := tmNode.BlockStore().Height()
+		defer func() { committedBlock = tmNode.BlockStore().Height() > startHeight }()
 
 		if err := tmNode.Start(); err != nil {
 			logger.Error("failed start tendermint server", "error", err.Error())
-			return err
+			return orSwitch(switchDue, err)
 		}
 
 		defer func() {
@@ -410,6 +622,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			}
 		}()
 	}
+
+	// Ethereum RPC can answer a request before startup reaches waitForStop.
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 
 	// Add the tx service to the gRPC router. We only need to register this
 	// service if API or gRPC or JSONRPC is enabled, and avoid doing so in the general
@@ -435,7 +650,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 	var evmIdxer eth.EVMTxIndexer
 	if conf.JSONRPC.EnableIndexer {
-		idxDB, err := cmtcfg.OpenDBWithLogger("evmindexer", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), logger)
+		idxDB, err := cmtcfg.OpenDBWithLogger("evmindexer", sdkserver.AppDBBackendFor(ctx.Viper, "evmindexer"), filepath.Join(home, "data"), logger)
 		if err != nil {
 			logger.Error("failed to open evm indexer DB", "error", err.Error())
 			return err
@@ -511,18 +726,10 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			apiSrv.SetTelemetry(metrics)
 		}
 
-		errCh := make(chan error)
-		go func() {
-			if err := apiSrv.Start(conf.Config); err != nil {
-				errCh <- err
-			}
-		}()
-
-		select {
-		case err := <-errCh:
+		if err := apiSrv.Listen(conf.Config); err != nil {
 			return err
-		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
+		go func() { _ = apiSrv.Serve(conf.Config) }() // logs why it stopped
 
 		defer apiSrv.Close()
 	}
@@ -533,13 +740,17 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	)
 
 	if conf.GRPC.Enable {
-		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, conf.GRPC, recorder)
+		grpcSrv, err = servergrpc.StartGRPCServer(ctx.Logger, clientCtx, app, conf.GRPC, recorder)
 		if err != nil {
 			return err
 		}
 		defer grpcSrv.Stop()
+		// The client dialed this port before it was bound and is backing off.
+		if clientCtx.GRPCClient != nil {
+			clientCtx.GRPCClient.ResetConnectBackoff()
+		}
 		if conf.GRPCWeb.Enable {
-			grpcWebSrv, err = servergrpc.StartGRPCWeb(grpcSrv, conf.Config)
+			grpcWebSrv, err = servergrpc.StartGRPCWeb(ctx.Logger, grpcSrv, conf.Config)
 			if err != nil {
 				ctx.Logger.Error("failed to start grpc-web http server", "error", err.Error())
 				return err
@@ -597,7 +808,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	// we do not need to start Rosetta or handle any Tendermint related processes.
 	if gRPCOnly {
 		// wait for signal capture and gracefully return
-		return sdkserver.WaitForQuitSignals()
+		return waitForStop(nil, sigs)
 	}
 
 	var rosettaSrv crgserver.Server
@@ -649,8 +860,53 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
 	}
-	// Wait for SIGINT or SIGTERM signal
-	return sdkserver.WaitForQuitSignals()
+	return waitForStop(switchDue, sigs)
+}
+
+// exitError is what the process exits with. After a signal that is 0.
+func exitError(err error) error {
+	if code, ok := err.(sdkserver.ErrorCode); ok && code.Code != flatshadow.SwitchExitCode {
+		return nil
+	}
+	return err
+}
+
+// switchStopLimit is longer than an orderly stop takes: its servers and the flat
+// copy have limits of their own, about 55 s in all.
+const switchStopLimit = 2 * time.Minute
+
+// stopForSwitch asks the start command to stop the node, and ends the process if
+// it still runs after limit. Otherwise a node whose stop hangs would stay up
+// without making blocks. The switch survives a kill at any point.
+func stopForSwitch(switchDue chan<- struct{}, limit time.Duration, exit func(int), logger log.Logger) {
+	close(switchDue)
+	time.AfterFunc(limit, func() {
+		logger.Error("the node did not stop for the switch in time; ending the process", "limit", limit.String())
+		exit(flatshadow.SwitchExitCode)
+	})
+}
+
+// orSwitch replaces an error of a node that has reached the switch height while
+// it started. The handshake replays blocks, and it drops the type of the error
+// with which the application refuses the switch height.
+func orSwitch(switchDue <-chan struct{}, err error) error {
+	select {
+	case <-switchDue:
+		return sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}
+	default:
+		return err
+	}
+}
+
+// waitForStop waits for SIGINT, SIGTERM or the switch to the flat store, which
+// is a clean stop with an exit code of its own.
+func waitForStop(switchDue <-chan struct{}, sigs <-chan os.Signal) sdkserver.ErrorCode {
+	select {
+	case s := <-sigs:
+		return sdkserver.ErrorCode{Code: int(s.(syscall.Signal)) + 128}
+	case <-switchDue:
+		return sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}
+	}
 }
 
 // OpenIndexerDB opens the custom eth indexer db, using the same db backend as the main app
@@ -677,7 +933,7 @@ func OpenEVMIndexer(
 	select {
 	case err := <-errCh:
 		return nil, nil, err
-	case <-time.After(types.ServerStartTime): // assume server started successfully
+	case <-evmIndexerService.ready:
 	}
 	return evmIndexer, evmIndexerService, nil
 }

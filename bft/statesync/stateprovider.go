@@ -185,6 +185,11 @@ func (s *lightClientStateProvider) State(ctx context.Context, height uint64) (sm
 		return sm.State{}, fmt.Errorf("unable to fetch consensus parameters for height %v: %w",
 			nextLightBlock.Height, err)
 	}
+	// The light client verifies the parameters for the height in the answer.
+	if result.BlockHeight != currentLightBlock.Height {
+		return sm.State{}, fmt.Errorf("got consensus parameters for height %v instead of %v",
+			result.BlockHeight, currentLightBlock.Height)
+	}
 	state.ConsensusParams = result.ConsensusParams
 	state.LastHeightConsensusParamsChanged = currentLightBlock.Height
 

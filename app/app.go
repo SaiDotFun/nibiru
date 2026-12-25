@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/node"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/tmservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -43,13 +45,12 @@ import (
 	authsims "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/simulation"
 	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	authzmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/module"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
 	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
 	distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
-	feegrantmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
@@ -80,7 +81,6 @@ import (
 	ibcwasm "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm"
 	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
 	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
-	ibctesting "github.com/NibiruChain/nibiru/v2/lib/ibc-go/testing"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
@@ -98,8 +98,6 @@ import (
 	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 	consensusmodule "github.com/NibiruChain/nibiru/v2/x/consensus"
 	consensuskeeper "github.com/NibiruChain/nibiru/v2/x/consensus/keeper"
-	"github.com/NibiruChain/nibiru/v2/x/devgas/v1"
-	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/epochs/epochsmod"
 	"github.com/NibiruChain/nibiru/v2/x/genmsg"
@@ -148,10 +146,8 @@ var (
 		params.AppModuleBasic{},
 		CrisisModule{},
 		slashing.AppModuleBasic{},
-		feegrantmodule.AppModuleBasic{},
 		upgrade.AppModuleBasic{},
 		evidence.AppModuleBasic{},
-		authzmodule.AppModuleBasic{},
 		// ibc 'AppModuleBasic's
 		ibc.AppModuleBasic{},
 		ibctransfer.AppModuleBasic{},
@@ -165,7 +161,6 @@ var (
 		mintmod.AppModuleBasic{},
 		sudomodule.AppModuleBasic{},
 		wasm.AppModuleBasic{},
-		devgas.AppModuleBasic{},
 		tokenfactory.AppModuleBasic{},
 		genmsg.AppModule{},
 	)
@@ -194,7 +189,6 @@ var (
 var (
 	_ runtime.AppI            = (*NibiruApp)(nil)
 	_ servertypes.Application = (*NibiruApp)(nil)
-	_ ibctesting.TestingApp   = (*NibiruApp)(nil)
 )
 
 // NibiruApp extends an ABCI application, but with most of its parameters
@@ -279,8 +273,6 @@ func NewNibiruApp(
 
 			// ibc keys
 			ibctransfertypes.StoreKey,
-			// Retain the empty historical ICS-29 store as an inert tombstone.
-			deprecatedIBCFeeStoreKey,
 			ibcexported.StoreKey,
 			icahosttypes.StoreKey,
 			icacontrollertypes.StoreKey,
@@ -300,7 +292,6 @@ func NewNibiruApp(
 			sudo.StoreKey,
 			evm.StoreKey,
 			wasmtypes.StoreKey,
-			devgastypes.StoreKey,
 			tokenfactorytypes.StoreKey,
 		),
 		tkeys: sdk.NewTransientStoreKeys(
@@ -350,9 +341,7 @@ func NewNibiruApp(
 		&app.capabilityKeeper,
 		&app.slashingKeeper,
 		&app.paramsKeeper,
-		&app.authzKeeper,
 		&app.evidenceKeeper,
-		&app.FeeGrantKeeper,
 	); err != nil {
 		panic(err)
 	}
@@ -405,12 +394,16 @@ func NewNibiruApp(
 
 		// wasm
 		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), app.getSubspace(wasmtypes.ModuleName)),
-		devgas.NewAppModule(app.DevGasKeeper, app.AccountKeeper),
 		tokenfactory.NewAppModule(app.TokenFactoryKeeper, app.AccountKeeper),
 		consensusmodule.NewAppModule(app.ConsensusKeeper),
 	); err != nil {
 		panic(err)
 	}
+
+	// Keep legacy authz messages decodable and disabled without mounting a store.
+	RegisterRetiredTypes(app.interfaceRegistry, app.legacyAmino)
+	authz.RegisterMsgServer(app.MsgServiceRouter(), authz.DisabledServer{})
+	authz.RegisterQueryServer(app.GRPCQueryRouter(), authz.DisabledServer{})
 
 	// make sure to get the ibc tendermint client interface types
 	ibctm.AppModuleBasic{}.RegisterInterfaces(app.interfaceRegistry)
@@ -435,7 +428,7 @@ func NewNibiruApp(
 
 	app.ModuleManager.RegisterInvariants(app.crisisKeeper)
 
-	app.setupUpgrades()
+	app.setupUpgrades(cast.ToString(appOpts.Get(flags.FlagChainID)))
 
 	// add test gRPC service for testing gRPC queries in isolation
 	testdata.RegisterQueryServer(app.GRPCQueryRouter(), testdata.QueryImpl{})
@@ -461,7 +454,6 @@ func NewNibiruApp(
 		HandlerOptions: authante.HandlerOptions{
 			AccountKeeper:          app.AccountKeeper,
 			BankKeeper:             app.BankKeeper,
-			FeegrantKeeper:         app.FeeGrantKeeper,
 			SignModeHandler:        app.txConfig.SignModeHandler(),
 			SigGasConsumer:         authante.DefaultSigVerificationGasConsumer,
 			ExtensionOptionChecker: func(*codectypes.Any) bool { return true },
@@ -656,6 +648,9 @@ func (app *NibiruApp) RegisterAPIRoutes(apiSvr *api.Server, apiConfig config.API
 
 	// Register legacy and grpc-gateway routes for all modules.
 	ModuleBasics.RegisterGRPCGatewayRoutes(clientCtx, apiSvr.GRPCGatewayRouter)
+	if err := authz.RegisterQueryHandlerClient(context.Background(), apiSvr.GRPCGatewayRouter, authz.NewQueryClient(clientCtx)); err != nil {
+		panic(err)
+	}
 
 	// register swagger API from root so that other applications can override easily
 	if apiConfig.Swagger {

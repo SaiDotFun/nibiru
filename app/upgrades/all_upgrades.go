@@ -26,6 +26,8 @@ type Upgrade struct {
 	// loads the upgraded binary. Leave this empty when the upgrade does not
 	// change the multistore layout.
 	StoreUpgrades store.StoreUpgrades
+	// FlatStore is nil for ordinary upgrades.
+	FlatStore *FlatActivation
 }
 
 var AllUpgrades = []Upgrade{
@@ -63,7 +65,7 @@ var AllUpgrades = []Upgrade{
 	Upgrade2_23_0,
 	Upgrade2_25_0,
 	NewVanillaUpgrade("v2.26.0"),
-	UpgradeMintWasm,
+	Upgrade2_27_0,
 }
 
 // HandlerImpl is a struct wrapper for custom upgrade handler implementations.
