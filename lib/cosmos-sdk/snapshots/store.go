@@ -220,10 +220,11 @@ func (s *Store) Prune(retain uint32) (uint64, error) {
 	return pruned, iter.Error()
 }
 
-// Save saves a snapshot to disk, returning it.
+// Save saves a snapshot to disk, returning it. If it fails, it removes the chunks
+// it has written.
 func (s *Store) Save(
 	height uint64, format uint32, chunks <-chan io.ReadCloser,
-) (*types.Snapshot, error) {
+) (_ *types.Snapshot, err error) {
 	defer DrainChunks(chunks)
 	if height == 0 {
 		return nil, sdkerrors.Wrap(sdkerrors.ErrLogic, "snapshot height cannot be 0")
@@ -251,6 +252,12 @@ func (s *Store) Save(
 		return nil, sdkerrors.Wrapf(sdkerrors.ErrConflict,
 			"snapshot already exists for height %v format %v", height, format)
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(s.pathSnapshot(height, format))
+			_ = os.Remove(s.pathHeight(height)) // fails if it holds another format
+		}
+	}()
 
 	snapshot := &types.Snapshot{
 		Height: height,
@@ -311,6 +318,44 @@ func (s *Store) saveChunk(chunkBody io.ReadCloser, index uint32, snapshot *types
 func (s *Store) saveChunkContent(chunk []byte, index uint32, snapshot *types.Snapshot) error {
 	path := s.PathChunk(snapshot.Height, snapshot.Format, index)
 	return os.WriteFile(path, chunk, 0o600)
+}
+
+// deleteUnlisted removes the chunks of snapshots that are not in the database. A
+// restore that failed or was killed leaves them, and Prune does not see them.
+func (s *Store) deleteUnlisted() error {
+	heights, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	for _, h := range heights {
+		height, err := strconv.ParseUint(h.Name(), 10, 64)
+		if err != nil || !h.IsDir() {
+			continue
+		}
+		dir := filepath.Join(s.dir, h.Name())
+		formats, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, f := range formats {
+			format, err := strconv.ParseUint(f.Name(), 10, 32)
+			if err != nil || !f.IsDir() {
+				continue
+			}
+			listed, err := s.db.Has(encodeKey(height, uint32(format)))
+			if err != nil {
+				return err
+			}
+			if listed {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(dir, f.Name())); err != nil {
+				return err
+			}
+			_ = os.Remove(dir) // stays if it has another format
+		}
+	}
+	return nil
 }
 
 // saveSnapshot saves snapshot metadata to the database.

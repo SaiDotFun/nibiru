@@ -1,4 +1,9 @@
 version: "2"
+run:
+  # The tag of the nibiru binary and the Go tests, so CI lints on their build
+  # cache. It only adds files: none has a "!pebbledb" constraint.
+  build-tags:
+    - pebbledb
 linters:
   enable:
     - importas

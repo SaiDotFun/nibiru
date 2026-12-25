@@ -15,7 +15,7 @@ import (
 	abcicli "github.com/NibiruChain/nibiru/v2/bft/abci/client"
 	"github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
+	cmtnet "github.com/NibiruChain/nibiru/v2/bft/libs/net"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 )
 
@@ -56,9 +56,9 @@ func TestHangingAsyncCalls(t *testing.T) {
 		// wait 50 ms for all events to travel socket, but
 		// no response yet from server
 		time.Sleep(50 * time.Millisecond)
-		// kill the server, so the connections break
-		err = s.Stop()
-		require.NoError(t, err)
+		// Stop the server, so the connections break. Stop itself returns only
+		// after CheckTx has finished, and the client must not wait that long.
+		go func() { _ = s.Stop() }()
 
 		// wait for the response from CheckTx
 		reqres.Wait()
@@ -126,12 +126,12 @@ func setupClientServer(t *testing.T, app types.Application) (
 ) {
 	t.Helper()
 
-	// some port between 20k and 30k
-	port := 20000 + cmtrand.Int32()%10000
+	port, err := cmtnet.GetFreePort()
+	require.NoError(t, err)
 	addr := fmt.Sprintf("localhost:%d", port)
 
 	s := server.NewSocketServer(addr, app)
-	err := s.Start()
+	err = s.Start()
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
