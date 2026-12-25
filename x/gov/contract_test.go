@@ -22,6 +22,7 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	sdkgov "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
+	govkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/keeper"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
@@ -361,4 +362,93 @@ func TestContractMatchesModule(t *testing.T) {
 			require.Greater(t, lastID, uint64(10))
 		})
 	}
+}
+
+// TestGenesisRestoresContract restores native genesis beside contract state
+// that the contract itself wrote, as an imported chain does.
+func TestGenesisRestoresContract(t *testing.T) {
+	p := newParity(t)
+	r := rand.New(rand.NewSource(7))
+	lastID := uint64(0)
+	p.activate()
+	for range 150 {
+		p.randomStep(r, &lastID)
+	}
+	submit, err := v1.NewMsgSubmitProposal(p.randomMessages(rand.New(rand.NewSource(1))), unibi(1e6),
+		p.addrs[0].String(), "ipfs://x", "Plan <a> & \"b\" é", "summary\n\ttabbed")
+	require.NoError(t, err)
+	require.NoError(t, p.send(submit))
+	lastID++
+	require.NoError(t, p.send(v1.NewMsgVote(p.addrs[1], lastID, v1.OptionNoWithVeto, "why <not>")))
+
+	ctx := p.ctx[1].WithBlockTime(p.now)
+	exported := p.genesis(ctx)
+	require.Contains(t, exported, `"votes":[{`)
+
+	// Native genesis requires the gov account to hold the deposits exactly.
+	state, err := p.k.contractGenesis(ctx)
+	require.NoError(t, err)
+	var deposits sdk.Coins
+	for _, deposit := range state.Deposits {
+		deposits = deposits.Add(deposit.Amount...)
+	}
+	extra := p.app.BankKeeper.GetAllBalances(ctx, authtypes.NewModuleAddress(govtypes.ModuleName)).Sub(deposits...)
+	require.NoError(t, p.app.BankKeeper.SendCoinsFromModuleToAccount(ctx, govtypes.ModuleName, p.addrs[0], extra))
+
+	sdkgov.InitGenesis(ctx, p.app.AccountKeeper, p.app.BankKeeper, p.app.GovKeeper, state)
+	require.NoError(t, p.k.InitContract(ctx))
+	require.Equal(t, exported, p.genesis(ctx))
+
+	// A genesis that disagrees with the contract is refused.
+	state.StartingProposalId++
+	sdkgov.InitGenesis(ctx, p.app.AccountKeeper, p.app.BankKeeper, p.app.GovKeeper, state)
+	require.ErrorContains(t, p.k.InitContract(ctx), "differs from legacy state")
+}
+
+// TestInactiveContractKeepsGas compares the routing server with the native one
+// before activation. Gas used is part of the block results hash.
+func TestInactiveContractKeepsGas(t *testing.T) {
+	p := newParity(t)
+	native := govkeeper.NewMsgServerImpl(p.app.GovKeeper)
+	proposer := p.addrs[0]
+	submit, err := v1.NewMsgSubmitProposal(nil, unibi(1e6), proposer.String(), "ipfs://x", "title", "summary")
+	require.NoError(t, err)
+	gas := func(msgs v1.MsgServer) (used []uint64) {
+		ctx, _ := p.ctx[0].CacheContext()
+		step := func(run func(ctx sdk.Context) error) {
+			metered := ctx.WithGasMeter(sdk.NewGasMeter(10_000_000))
+			require.NoError(t, run(metered))
+			used = append(used, metered.GasMeter().GasConsumed())
+		}
+		var id uint64
+		step(func(ctx sdk.Context) error {
+			response, err := msgs.SubmitProposal(ctx, submit)
+			id = response.GetProposalId()
+			return err
+		})
+		step(func(ctx sdk.Context) error {
+			_, err := msgs.Deposit(ctx, v1.NewMsgDeposit(proposer, id, unibi(5)))
+			return err
+		})
+		step(func(ctx sdk.Context) error {
+			_, err := msgs.Vote(ctx, v1.NewMsgVote(proposer, id, v1.OptionYes, ""))
+			return err
+		})
+		return used
+	}
+	require.Equal(t, gas(native), gas(p.msgs))
+}
+
+// TestActivationNeedsTheDeposits refuses a gov account that cannot repay them.
+func TestActivationNeedsTheDeposits(t *testing.T) {
+	p := newParity(t)
+	submit, err := v1.NewMsgSubmitProposal(nil, unibi(1e6), p.addrs[0].String(), "ipfs://x", "title", "summary")
+	require.NoError(t, err)
+	require.NoError(t, p.send(submit))
+	discard := func(_, _ []byte) error { return nil }
+	require.NoError(t, p.k.records(p.ctx[0], discard))
+
+	// The account starts with 1,000 unibi that belong to no deposit.
+	require.NoError(t, p.app.BankKeeper.BurnCoins(p.ctx[0], govtypes.ModuleName, unibi(1_001)))
+	require.ErrorContains(t, p.k.records(p.ctx[0], discard), "less than its deposits")
 }
