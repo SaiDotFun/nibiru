@@ -836,7 +836,7 @@ def rollback(nets, *flags):
          f"{what}: block {height + 1} and its app hash again")
 
 
-def upgrade(nets, next_nibid, scheduled=None):
+def upgrade(nets, next_nibid, scheduled=None, *, staged=False):
     """Pass a height-based upgrade, halt every node there, go on with next_nibid."""
     first = nets[0]
     account = first.query("auth", "module-account", "gov")
@@ -879,6 +879,13 @@ def upgrade(nets, next_nibid, scheduled=None):
         print(f"predecessors exited at {time.monotonic_ns()}", flush=True)
         if scheduled.paired_flat:
             for net in nets:
+                if staged:
+                    # Preserve the whole halted home. Only the controls lack the shadow.
+                    os.rename(net.home, net.home + "-staged")
+                    data = net.home + "-staged/data"
+                    shadow = {"flat.db", "flat-journal.db", "flat-shadow.owned"}
+                    shutil.copytree(net.home + "-staged", net.home,
+                                    ignore=lambda path, names: shadow if path == data else set())
                 shutil.copytree(net.home, net.home + "-handoff")
     result = resume_upgrade(nets, U, next_nibid, scheduled and scheduled.scheduled, scheduled)
     if scheduled and scheduled.paired_flat:
@@ -890,7 +897,39 @@ def upgrade(nets, next_nibid, scheduled=None):
             raise Failed("control failed")
         trial = resume_upgrade(nets, U, scheduled.paired_flat, "flat", scheduled)
         equal(trial, result, "same decided upgrade block and execution results")
+        if staged:
+            root = returned(first, U)
+            verify_flat_restart(nets, U, root)
+            for net in nets:
+                net.stop()
+                os.rename(net.home, net.home + "-direct")
+                os.rename(net.home + "-staged", net.home)
+            print("== staged", flush=True)
+            staged_result = resume_upgrade(nets, U, scheduled.paired_flat, "flat", scheduled)
+            equal(staged_result, result, "staged decided upgrade block and execution results")
+            for net in nets:
+                equal(returned(net, U), root, "staged and direct upgrade roots")
+                output = net.output()
+                check("importing the stopped application again" not in output, "used the staged copy")
+                check("compared the flat copy with IAVL" in output, "compared staged state at activation")
+            verify_flat_restart(nets, U, root)
     return U
+
+
+def verify_flat_restart(nets, height, root):
+    top = max(net.height() for net in nets)
+    for net in nets:
+        net.stop()
+    for net in nets:
+        net.start_node()
+    wait_all(nets, top + 2)
+    for net in nets:
+        net.recovered("scheduled restart")
+        check(os.path.isfile(f"{net.home}/data/flat-store.used"), "flat ownership after restart")
+        equal(returned(net, height), root, "upgrade root after restart")
+        equal(net.query("upgrade", "history"), [{"name": UPGRADE, "block_height": str(height)}],
+              "one durable upgrade after restart")
+    wait_all_sign(nets)
 
 
 def resume_upgrade(nets, U, next_nibid, mode, options):
