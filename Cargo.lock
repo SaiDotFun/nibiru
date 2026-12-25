@@ -4326,6 +4326,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-epochs"
+version = "0.1.0"
+dependencies = [
+ "nibiru-std",
+]
+
+[[package]]
+name = "x-mint"
+version = "0.1.0"
+dependencies = [
+ "bnum",
+ "nibiru-std",
+]
+
+[[package]]
+name = "x-sudo"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "hex",
+ "nibiru-std",
+ "schemars",
+ "serde",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "x-upgrade"
 version = "0.1.0"
 dependencies = [

@@ -67,10 +67,8 @@ jobs:
               - ".github/workflows/rust.yml"
             contracts:
               - "wasm-contracts/**"
-              - "x/consensus/x_consensus.wasm.gz"
-              - "x/consensus/wasm.go"
-              - "x/upgrade/x_upgrade.wasm.gz"
-              - "x/upgrade/wasm.go"
+              - "x/*/x_*.wasm.gz"
+              - "x/*/wasm.go"
               - "Cargo.toml"
               - "Cargo.lock"
               - "just-rs.just"
@@ -92,8 +90,7 @@ jobs:
               - "go.sum"
               - "rust-toolchain.toml"
               - ".github/workflows/rust.yml"
-            # Drafts: only the Rust folders and this file count, not the lockfiles,
-            # justfiles or scripts.
+            # Drafts check Rust sources, embedded contracts and this workflow.
             workspace-draft:
               - "lib/cosmwasm-vm/**"
               - "lib/cosmwasm-optimizer/**"
@@ -106,6 +103,8 @@ jobs:
               - "lib/wasmer/**"
               - ".github/workflows/rust.yml"
             contracts-draft:
+              - "x/*/x_*.wasm.gz"
+              - "x/*/wasm.go"
               - "lib/cosmwasm-optimizer/**"
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
