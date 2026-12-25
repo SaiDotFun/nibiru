@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -249,6 +250,71 @@ func TestWSClientStartedWithOnStartReconnects(t *testing.T) {
 	require.Equal(t, "a", req.Method)
 }
 
+func TestWSClientStopsDuringReconnect(t *testing.T) {
+	t.Run("backoff", func(t *testing.T) {
+		addr, conns := connServer(t)
+		c, err := NewWS(addr, "/websocket")
+		require.NoError(t, err)
+		require.NoError(t, c.Start())
+		resetConn(t, nextConn(t, conns))
+		require.Eventually(t, c.IsReconnecting, wsCallTimeout, time.Millisecond)
+		require.NoError(t, c.Stop())
+		// The first backoff takes at least a second.
+		require.Eventually(t, func() bool { return !c.IsReconnecting() }, 500*time.Millisecond, time.Millisecond)
+
+		ctx, cancel := context.WithTimeout(t.Context(), wsCallTimeout)
+		defer cancel()
+		require.ErrorIs(t, c.Call(ctx, "a", nil), service.ErrAlreadyStopped)
+		require.Empty(t, conns)
+	})
+
+	t.Run("dial", func(t *testing.T) {
+		addr, conns := connServer(t)
+		reconnected := make(chan struct{}, 1)
+		c, err := NewWS(addr, "/websocket", OnReconnect(func() { reconnected <- struct{}{} }))
+		require.NoError(t, err)
+		dial, dials := c.Dialer, 0
+		c.Dialer = func(network, addr string) (net.Conn, error) {
+			if dials++; dials == 2 {
+				if err := c.Stop(); err != nil {
+					t.Error(err)
+				}
+			}
+			return dial(network, addr)
+		}
+		require.NoError(t, c.Start())
+		resetConn(t, nextConn(t, conns))
+		requireClosed(t, nextConn(t, conns))
+		select {
+		case <-reconnected:
+			t.Fatal("stopped client ran the reconnect callback")
+		case <-time.After(200 * time.Millisecond):
+		}
+	})
+
+	t.Run("start of the routines", func(t *testing.T) {
+		addr, conns := connServer(t)
+		c, err := NewWS(addr, "/websocket")
+		require.NoError(t, err)
+		require.NoError(t, c.Start())
+		nextConn(t, conns)
+		require.NoError(t, c.Stop())
+		require.NoError(t, c.dial(nil))
+		quit := c.readRoutineQuit
+		c.startReadWriteRoutines()
+		require.Equal(t, quit, c.readRoutineQuit, "the stopped client started routines")
+		requireClosed(t, nextConn(t, conns))
+	})
+}
+
+func requireClosed(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(wsCallTimeout)))
+	_, _, err := conn.ReadMessage()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, os.ErrDeadlineExceeded)
+}
+
 func TestWSClientReadErrorsWithoutReconnect(t *testing.T) {
 	expectNoReconnect := func(t *testing.T, c *WSClient, conns chan *websocket.Conn) {
 		t.Helper()
@@ -367,8 +433,8 @@ func TestWSClientReconnectFailure(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		// client should block on this
-		call(t, "b", c)
+		// client should block on this until it stops at the end of the test
+		_ = c.Call(context.Background(), "b", nil)
 		close(done)
 	}()
 
