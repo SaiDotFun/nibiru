@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	cmtpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
@@ -39,6 +42,10 @@ type eventNode struct {
 	mu         sync.Mutex
 	conn       *websocket.Conn
 	subscribed map[string]rpctypes.JSONRPCIntID
+	requests   int // subscribe requests that onSubscribe did not refuse
+	// alreadyReplies is the number of next subscribe requests that the node
+	// refuses, because it has not yet removed a canceled subscription.
+	alreadyReplies int
 }
 
 func (n *eventNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +54,10 @@ func (n *eventNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	n.mu.Lock()
 	n.conn = conn
+	n.subscribed = make(map[string]rpctypes.JSONRPCIntID)
+	n.mu.Unlock()
 	for {
 		var request rpctypes.RPCRequest
 		if conn.ReadJSON(&request) != nil {
@@ -67,7 +77,13 @@ func (n *eventNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			reply = rpctypes.RPCInternalError(id, err)
 		case request.Method == "subscribe":
-			n.subscribed[params.Query] = id
+			n.requests++
+			if _, ok := n.subscribed[params.Query]; ok || n.alreadyReplies > 0 {
+				n.alreadyReplies = max(0, n.alreadyReplies-1)
+				reply = rpctypes.RPCInternalError(id, cmtpubsub.ErrAlreadySubscribed)
+			} else {
+				n.subscribed[params.Query] = id
+			}
 		default:
 			delete(n.subscribed, params.Query)
 		}
@@ -77,6 +93,36 @@ func (n *eventNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// dropConnection closes the connection without a WebSocket close message.
+func (n *eventNode) dropConnection(t *testing.T) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	require.NoError(t, n.conn.UnderlyingConn().Close())
+	clear(n.subscribed)
+}
+
+// cancelSubscription ends the subscription to evmEventsQuery like a node does.
+func (n *eventNode) cancelSubscription(t *testing.T, alreadyReplies int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	id, ok := n.subscribed[evmEventsQuery]
+	require.True(t, ok)
+	delete(n.subscribed, evmEventsQuery)
+	n.alreadyReplies = alreadyReplies
+	require.NoError(t, n.conn.WriteJSON(rpctypes.RPCServerError(id, errors.New("subscription was canceled"))))
+}
+
+func (n *eventNode) isSubscribed() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	_, ok := n.subscribed[evmEventsQuery]
+	return ok
+}
+
+func (n *eventNode) requireSubscribed(t *testing.T) {
+	require.Eventually(t, n.isSubscribed, 10*time.Second, time.Millisecond, "the node is not subscribed")
 }
 
 // publishTx sends a transaction with one log, whose index is logIndex.
@@ -106,11 +152,11 @@ func (n *eventNode) publishValue(t *testing.T, value []byte) {
 }
 
 // newFiltersAPIOnNode connects the filter API to a node.
-func newFiltersAPIOnNode(t *testing.T, onSubscribe func() error) (*FiltersAPI, *eventNode) {
+func newFiltersAPIOnNode(t *testing.T, onSubscribe func() error, options ...func(*rpcclient.WSClient)) (*FiltersAPI, *eventNode) {
 	node := &eventNode{onSubscribe: onSubscribe, subscribed: make(map[string]rpctypes.JSONRPCIntID)}
 	server := httptest.NewServer(node)
 	t.Cleanup(server.Close)
-	wsClient, err := rpcclient.NewWS(server.URL, "/websocket")
+	wsClient, err := rpcclient.NewWS(server.URL, "/websocket", options...)
 	require.NoError(t, err)
 	require.NoError(t, wsClient.Start())
 	t.Cleanup(func() { _ = wsClient.Stop() })
@@ -266,4 +312,170 @@ func TestFiltersStayUsableDuringSubscription(t *testing.T) {
 	require.Equal(t, gethrpc.ID("error creating block filter: max limit reached"), <-blockFilter)
 	_, err = api.NewFilter(filters.FilterCriteria{})
 	require.EqualError(t, err, "error creating filter: max limit reached")
+}
+
+func TestFiltersReceiveEventsAfterReconnect(t *testing.T) {
+	api, node := newFiltersAPIOnNode(t, func() error { return nil })
+	existing, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+
+	node.dropConnection(t)
+	node.requireSubscribed(t)
+	added, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+	node.publishTx(t, 0)
+	requireLogs(t, api, existing, 1)
+	requireLogs(t, api, added, 1)
+}
+
+// failingConn fails writes while fail is set.
+type failingConn struct {
+	net.Conn
+	fail *atomic.Bool
+}
+
+func (c failingConn) Write(b []byte) (int, error) {
+	if c.fail.Load() {
+		return 0, errors.New("write failed")
+	}
+	return c.Conn.Write(b)
+}
+
+// The client sends a request again after the reconnect if the write failed, even
+// if the subscriber has given up on it.
+func TestNewFilterAfterReconnectLongerThanLimit(t *testing.T) {
+	old := subscribeTimeout
+	subscribeTimeout = 200 * time.Millisecond // a reconnect takes at least 1 s
+	t.Cleanup(func() { subscribeTimeout = old })
+
+	var fail atomic.Bool
+	api, node := newFiltersAPIOnNode(t, func() error { return nil }, func(c *rpcclient.WSClient) {
+		dial := c.Dialer
+		c.Dialer = func(network, addr string) (net.Conn, error) {
+			conn, err := dial(network, addr)
+			return failingConn{conn, &fail}, err
+		}
+	})
+	fail.Store(true)
+	_, err := api.NewFilter(filters.FilterCriteria{})
+	require.ErrorIs(t, err, errNoConfirmation)
+
+	fail.Store(false)
+	node.requireSubscribed(t)
+	subscribeTimeout = old
+	id, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+	node.publishTx(t, 0)
+	requireLogs(t, api, id, 1)
+}
+
+func TestFilterReceivesEventsAfterCanceledSubscription(t *testing.T) {
+	for name, alreadyReplies := range map[string]int{
+		"removed":         0,
+		"not yet removed": 1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, node := newFiltersAPIOnNode(t, func() error { return nil })
+			id, err := api.NewFilter(filters.FilterCriteria{})
+			require.NoError(t, err)
+
+			node.cancelSubscription(t, alreadyReplies)
+			node.requireSubscribed(t)
+			node.publishTx(t, 0)
+			requireLogs(t, api, id, 1)
+		})
+	}
+}
+
+// A node that refuses to renew a subscription is asked again after a pause.
+func TestRenewalPausesAfterRefusal(t *testing.T) {
+	var calls atomic.Int32
+	api, node := newFiltersAPIOnNode(t, func() error {
+		if calls.Add(1) == 2 {
+			return errors.New("too many subscriptions")
+		}
+		return nil
+	})
+	id, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+
+	start := time.Now()
+	node.cancelSubscription(t, 0)
+	node.requireSubscribed(t)
+	require.GreaterOrEqual(t, time.Since(start), time.Second)
+	require.EqualValues(t, 3, calls.Load())
+	node.publishTx(t, 0)
+	requireLogs(t, api, id, 1)
+}
+
+func TestClosedTopicIsNotRenewed(t *testing.T) {
+	api, node := newFiltersAPIOnNode(t, func() error { return nil })
+	id, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+	require.True(t, api.UninstallFilter(id))
+	require.Eventually(t, func() bool { return !node.isSubscribed() }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return len(api.events.EventBus.Topics()) == 0 }, 5*time.Second, time.Millisecond)
+
+	api.events.renewTopic(evmEventsQuery, false)
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	require.Equal(t, 1, node.requests)
+	require.Empty(t, api.events.lost)
+}
+
+// The first filter of a query is refused, because another one takes the last
+// place while the node confirms it.
+func TestRefusedFirstFilterDoesNotKeepTopic(t *testing.T) {
+	asked, reply := make(chan struct{}, 1), make(chan struct{})
+	calls := 0
+	api, node := newFiltersAPIOnNode(t, func() error {
+		if calls++; calls == 1 {
+			asked <- struct{}{}
+			<-reply
+		}
+		return nil
+	})
+	api.backend.cfg.JSONRPC.FilterCap = 1
+	results := make(chan error, 2)
+	ids := make(chan gethrpc.ID, 2)
+	newFilter := func() {
+		id, err := api.NewFilter(filters.FilterCriteria{})
+		if err == nil {
+			ids <- id
+		}
+		results <- err
+	}
+	go newFilter()
+	<-asked
+	// Take the only place, as a filter of another query would.
+	api.filtersMu.Lock()
+	api.filters["other"] = nil
+	api.filtersMu.Unlock()
+	close(reply)
+	require.ErrorIs(t, <-results, errFilterLimit)
+	api.filtersMu.Lock()
+	delete(api.filters, "other")
+	api.filtersMu.Unlock()
+
+	newFilter()
+	require.NoError(t, <-results)
+	require.True(t, api.UninstallFilter(<-ids))
+	require.Eventually(t, func() bool { return !node.isSubscribed() }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return len(api.events.EventBus.Topics()) == 0 }, 5*time.Second, time.Millisecond)
+}
+
+func TestUninstallFirstFilterKeepsOthers(t *testing.T) {
+	api, node := newFiltersAPIOnNode(t, func() error { return nil })
+	first, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+	second, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+
+	api.filtersMu.Lock()
+	uninstalled := api.filters[first].s.Error()
+	api.filtersMu.Unlock()
+	require.True(t, api.UninstallFilter(first))
+	<-uninstalled
+	node.publishTx(t, 0)
+	requireLogs(t, api, second, 1)
 }
