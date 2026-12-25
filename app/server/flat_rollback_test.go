@@ -407,3 +407,19 @@ func TestReplayBeforeUpgrade(t *testing.T) {
 		require.Error(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, nil, nil), "an active store still needs replay blocks")
 	}
 }
+
+func TestReplayWithSuccessor(t *testing.T) {
+	ctx := flatNode(t, 3, 4, 1)
+	var before, stale []byte
+	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+		state, err := states.Load()
+		require.NoError(t, err)
+		before = blocks.LoadBlockMeta(4).Header.AppHash
+		stale = []byte("retained IAVL result")
+		state.AppHash = stale
+		require.NoError(t, states.Save(state))
+	})
+	err := checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, stale)
+	require.ErrorContains(t, err, "cannot restore pending upgrade 4 with block tip 5")
+	require.Equal(t, [3]int64{3, 4, 5}, heights(t, ctx))
+}

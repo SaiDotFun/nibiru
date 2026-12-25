@@ -199,7 +199,7 @@ func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, st
 	}
 	// A replacement replays the retained range against existing consensus.
 	// Never undo U if it already has a successor.
-	if before == nil || last > first {
+	if before == nil {
 		return nil
 	}
 	if stale == nil {
