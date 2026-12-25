@@ -49,23 +49,27 @@ func RawTxToEthTx(clientCtx client.Context, txBz cmttypes.Tx) ([]*evm.MsgEthereu
 	return ethTxs, nil
 }
 
+// Both header and block responses describe the same block, even when
+// the Ethereum transaction list omits every Cosmos transaction.
+func transactionsRoot(header cmttypes.Header) gethcommon.Hash {
+	empty := cmttypes.Data{}
+	if len(header.DataHash) == 0 || bytes.Equal(header.DataHash, empty.Hash()) {
+		return gethcore.EmptyRootHash
+	}
+	return gethcommon.BytesToHash(header.DataHash)
+}
+
 // EthHeaderFromTendermint: Converts a Tendermint block header to an Eth header.
 func EthHeaderFromTendermint(
 	header cmttypes.Header, bloom gethcore.Bloom, baseFeeWei *big.Int,
 ) *gethcore.Header {
-	txHash := gethcore.EmptyRootHash
-	noTxs := cmttypes.Data{}
-	if len(header.DataHash) != 0 && !bytes.Equal(header.DataHash, noTxs.Hash()) {
-		txHash = gethcommon.BytesToHash(header.DataHash)
-	}
-
 	time := uint64(header.Time.UTC().Unix()) // #nosec G701
 	return &gethcore.Header{
 		ParentHash:  gethcommon.BytesToHash(header.LastBlockID.Hash.Bytes()),
 		UncleHash:   gethcore.EmptyUncleHash,
 		Coinbase:    gethcommon.BytesToAddress(header.ProposerAddress),
 		Root:        gethcommon.BytesToHash(header.AppHash),
-		TxHash:      txHash,
+		TxHash:      transactionsRoot(header),
 		ReceiptHash: gethcore.EmptyRootHash,
 		Bloom:       bloom,
 		Difficulty:  big.NewInt(0),
@@ -113,13 +117,6 @@ func FormatBlock(
 	gasUsed *big.Int, transactions []any, bloom gethcore.Bloom,
 	validatorAddr gethcommon.Address, baseFee *big.Int,
 ) map[string]any {
-	var transactionsRoot gethcommon.Hash
-	if len(transactions) == 0 {
-		transactionsRoot = gethcore.EmptyRootHash
-	} else {
-		transactionsRoot = gethcommon.BytesToHash(header.DataHash)
-	}
-
 	result := map[string]any{
 		"number":           hexutil.Uint64(header.Height),
 		"hash":             hexutil.Bytes(header.Hash()),
@@ -136,7 +133,7 @@ func FormatBlock(
 		"gasLimit":         hexutil.Uint64(gasLimit), // Static gas limit
 		"gasUsed":          (*hexutil.Big)(gasUsed),
 		"timestamp":        hexutil.Uint64(header.Time.Unix()),
-		"transactionsRoot": transactionsRoot,
+		"transactionsRoot": transactionsRoot(header),
 		"receiptsRoot":     gethcore.EmptyRootHash,
 
 		"uncles":          []gethcommon.Hash{},

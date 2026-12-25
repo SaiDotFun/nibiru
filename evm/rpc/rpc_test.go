@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	gethcommon "github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/suite"
 
@@ -72,9 +73,15 @@ func (s *SuiteRPC) TestEthHeaderFromTendermint() {
 		s.NotNil(ethHeader)
 		s.Equal(block.Height, ethHeader.Number.Int64())
 		s.Equal(gethcore.EmptyRootHash, ethHeader.TxHash)
+		formatted := rpc.FormatBlock(block.Header, 0, 0, nil, nil, gethcore.Bloom{}, gethcommon.Address{}, nil)
+		s.Equal(ethHeader.TxHash, formatted["transactionsRoot"])
 	}
 
 	block := cmttypes.MakeBlock(1, []cmttypes.Tx{[]byte("tx")}, nil, nil)
 	ethHeader := rpc.EthHeaderFromTendermint(block.Header, gethcore.Bloom{}, sdkmath.NewInt(1).BigInt())
 	s.Equal([]byte(block.DataHash), ethHeader.TxHash.Bytes())
+
+	// The block contains data, but no transactions visible to Ethereum clients.
+	formatted := rpc.FormatBlock(block.Header, 0, 0, nil, []any{}, gethcore.Bloom{}, gethcommon.Address{}, nil)
+	s.Equal(ethHeader.TxHash, formatted["transactionsRoot"])
 }
