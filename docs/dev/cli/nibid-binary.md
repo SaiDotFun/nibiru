@@ -184,9 +184,9 @@ the host toolchain, set `NIBIRU_WASMVM_NATIVE=true` and install Rust 1.95.0
 with the corresponding `*-unknown-linux-musl` target. A musl C toolchain
 supports `NIBID_STATIC_PIE=true`.
 
-macOS builds use the pinned universal Singlepass archive for development.
-Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` to compile Singlepass locally
-on macOS.
+macOS development builds compile Singlepass locally. Binary module reads
+require WasmVM ABI 1.6.0 on both platforms. Leave
+`NIBIRU_WASMVM_BUILD_FROM_SOURCE` unset to build from this checkout.
 
 ### How Releases Link libwasmvm
 

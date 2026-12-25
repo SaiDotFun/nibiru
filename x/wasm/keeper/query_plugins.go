@@ -27,10 +27,11 @@ import (
 )
 
 type QueryHandler struct {
-	Ctx         sdk.Context
-	Plugins     WasmVMQueryHandler
-	Caller      sdk.AccAddress
-	gasRegister types.GasRegister
+	Ctx          sdk.Context
+	Plugins      WasmVMQueryHandler
+	Caller       sdk.AccAddress
+	gasRegister  types.GasRegister
+	moduleStores moduleKVStores
 }
 
 func NewQueryHandler(ctx sdk.Context, vmQueryHandler WasmVMQueryHandler, caller sdk.AccAddress, gasRegister types.GasRegister) QueryHandler {

@@ -2,8 +2,10 @@
 
 Linux node builds compile the vendored runtime with Cranelift by default.
 Set `NIBIRU_WASMVM_CRANELIFT=false` to build with Singlepass. macOS node
-builds use Singlepass. Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` on
-macOS to compile the vendored runtime locally.
+builds compile Singlepass locally. Both platforms require the in-tree
+WasmVM ABI 1.6.0 for binary module reads. The build rejects
+`NIBIRU_WASMVM_BUILD_FROM_SOURCE=false` while the pinned libraries
+still use the previous ABI.
 
 ### Upgrading a Dynamic Library
 
@@ -67,9 +69,7 @@ bash contrib/scripts/wasmvm-ci-policy-test.sh
 This repo contains both Rust and Go code. The Rust code is compiled into a
 library (shared `.dll`/`.dylib`/`.so` or static `.a`) to be linked via cgo and
 wrapped with a pleasant Go API. The full build step involves compiling Rust -> C
-library, and linking that library to the Go code. For ergonomics of the user, we
-will include pre-compiled libraries to easily link with, and Go developers
-should just be able to import this directly.
+library, and linking that library to the Go code. Build the matching shared library before running Go tests.
 
 ### Rust code
 
@@ -227,19 +227,19 @@ Please read the [Documentation](./spec/Index.md) to understand both the general
 
 ## Development
 
-There are two halfs to this code - go and rust. The first step is to ensure that
-there is a proper dll built for your platform. This should be `api/libwasmvm.X`,
-where X is:
+From the repository root, build the ABI 1.6.0 library with the pinned
+Rust toolchain before running Go tests. The build copies the shared
+library into `lib/wasmvm/internal/api/`.
 
-- `so` for Linux systems
-- `dylib` for MacOS
-- `dll` for Windows - Not currently supported due to upstream dependency
+```sh
+# Linux with Cranelift
+just wasmvm build-rust --features cranelift
+go test -tags wasmvm_cranelift ./lib/wasmvm/...
 
-If this is present, then `make test` will run the Go test suite and you can
-import this code freely. If it is not present you will have to build it for your
-system, and ideally add it to this repo with a PR (on your fork). We will set up
-a proper CI system for building these binaries, but we are not there yet.
+# Singlepass on macOS or Linux
+just wasmvm build-rust
+go test ./lib/wasmvm/...
+```
 
-To build the rust side, try `make build-rust` and wait for it to compile. This
-depends on `cargo` being installed with `rustc` version 1.47+. Generally, you
-can just use `rustup` to install all this with no problems.
+The [artifact notes](internal/api/ARTIFACTS.md) identify the previous
+bundled libraries. Keep local rebuilds out of source commits.
