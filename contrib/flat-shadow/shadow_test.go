@@ -321,6 +321,19 @@ func TestReplay(t *testing.T) {
 		requireDivergence(t, r.Run(tip), tip, "recorded app hash")
 	})
 
+	t.Run("chain that switched to the flat store", func(t *testing.T) {
+		// Both apps give IAVL hashes. Only the second one is compared with the
+		// recorded hashes from the switch on.
+		r := newReplay(t, &faultyStore{})
+		r.FlatFrom = tip
+		require.NoError(t, r.Run(tip))
+
+		r = newReplay(t, &faultyStore{})
+		r.FlatFrom = tip
+		r.Chain.Tip.AppHash = []byte("other")
+		requireDivergence(t, r.Run(tip), tip, "shadow and recorded app hash")
+	})
+
 	t.Run("target above the recording", func(t *testing.T) {
 		require.ErrorContains(t, newReplay(t, &faultyStore{}).Run(tip+1), "above the recorded tip")
 	})

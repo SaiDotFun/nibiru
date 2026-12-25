@@ -272,10 +272,13 @@ def milestone(nodes, flat_import, out, records, base_home, kills):
         check(sent["status"] == "0x1", f"WNIBI deposit at height {height}")
         return height
 
-    def state(net, height):
+    def counter(net, height):
         query = base64.b64encode(b'{"count":{}}').decode()
-        count = net.query("wasm", "contract-state", "smart", contract, query, "--b64",
-                          "--height", str(height))["data"]["count"]
+        return net.query("wasm", "contract-state", "smart", contract, query, "--b64",
+                         "--height", str(height))["data"]["count"]
+
+    def state(net, height):
+        count = counter(net, height)
         wnibi = run("cast", "call", WNIBI, "balanceOf(address)(uint256)", eth_addr,
                     "--block", str(height), "--rpc-url", f"http://{net.host}:8545")
         return net.balance(height), count, int(wnibi.split()[0])
@@ -340,6 +343,8 @@ def milestone(nodes, flat_import, out, records, base_home, kills):
     first = first_block(b)
     S = first - 1
     check(S in snapshots(a), f"b's first block is {first}, right after a snapshot of a")
+    # At S the joiner has no locally executed block to supply env.block.time.
+    equal(attempt(counter, b, S), counter(a, S), f"Wasm smart query at restored height {S}")
     check(codes(b) == codes(a), f"b has all {codes(a)} Wasm codes")
     if kills:
         check("discarded an unfinished snapshot restore" in b.output(), "b discarded the half-restored state")

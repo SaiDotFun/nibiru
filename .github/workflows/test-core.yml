@@ -249,6 +249,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
+      flat-activation: ${{ steps.check_nibiru_go.outputs.flat-activation }}
       ibc-go: ${{ steps.decide.outputs.ibc-go }}
       cosmos-sdk: ${{ steps.decide.outputs.cosmos-sdk }}
       bft: ${{ steps.decide.outputs.bft }}
@@ -263,6 +264,8 @@ jobs:
         uses: dorny/paths-filter@v4
         with:
           filters: |
+            flat-activation:
+              - "app/**/*.go"
             nibiru-go:
               - "app/**/*.go"
               - "eth/**/*.go"
@@ -994,7 +997,7 @@ jobs:
 
   flat-store:
     needs: [changes-nibiru-go, build-cranelift-test-library]
-    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true' || needs.changes-nibiru-go.outputs.flat-activation == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 5
     steps:
@@ -1006,6 +1009,8 @@ jobs:
           path: lib/wasmvm/internal/api
       - name: Test flat storage with Pebble
         run: go test -tags pebbledb ./lib/cosmos-sdk/store/flat/...
+      - name: Test scheduled localnet upgrades and state sync
+        run: go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -run '^Test(Scheduled|Mandatory)' -v ./app/server/flatshadow
       - name: Check concurrent delta reads for races
         run: go test -tags pebbledb -race -run '^TestConcurrentReads$' ./lib/cosmos-sdk/store/flat/delta
 

@@ -174,7 +174,7 @@ func newNodeCommands(encodingConfig app.EncodingConfig) []*cobra.Command {
 	return append(cmds,
 		InitCmd(app.ModuleBasics, app.DefaultNodeHome),
 		testnetCmd(app.ModuleBasics, banktypes.GenesisBalancesIterator{}),
-		pruning.Cmd(a.newApp, app.DefaultNodeHome),
+		server.RefuseFlatStore(pruning.Cmd(a.newApp, app.DefaultNodeHome)),
 		genesisCommand(
 			encodingConfig,
 			cli.AddSudoRootAccountCmd(app.DefaultNodeHome),
