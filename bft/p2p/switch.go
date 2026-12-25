@@ -76,6 +76,7 @@ type Switch struct {
 
 	config        *config.P2PConfig
 	reactors      map[string]Reactor
+	reactorsUp    chan struct{} // closed when every reactor has started
 	chDescs       []*conn.ChannelDescriptor
 	reactorsByCh  map[byte]Reactor
 	msgTypeByChID map[byte]proto.Message
@@ -119,6 +120,7 @@ func NewSwitch(
 	sw := &Switch{
 		config:               cfg,
 		reactors:             make(map[string]Reactor),
+		reactorsUp:           make(chan struct{}),
 		chDescs:              make([]*conn.ChannelDescriptor, 0),
 		reactorsByCh:         make(map[byte]Reactor),
 		msgTypeByChID:        make(map[byte]proto.Message),
@@ -241,6 +243,7 @@ func (sw *Switch) OnStart() error {
 			return fmt.Errorf("failed to start %v: %w", reactor, err)
 		}
 	}
+	close(sw.reactorsUp)
 
 	// Start accepting Peers.
 	go sw.acceptRoutine()
@@ -552,7 +555,19 @@ func (sw *Switch) dialPeersAsync(netAddrs []*NetAddress) {
 // and authenticates successfully.
 // If we're currently dialing this address or it belongs to an existing peer,
 // ErrCurrentlyDialingOrExistingAddress is returned.
+// While the switch starts, it waits until every reactor has started, so a
+// reactor must not call it directly from OnStart.
 func (sw *Switch) DialPeerWithAddress(addr *NetAddress) error {
+	// A reactor that has not started yet ignores AddPeer and would never serve
+	// the peer.
+	if sw.IsRunning() {
+		select {
+		case <-sw.reactorsUp:
+		case <-sw.Quit():
+			return errors.New("switch stopped before dialing")
+		}
+	}
+
 	if sw.IsDialingOrExistingAddress(addr) {
 		return ErrCurrentlyDialingOrExistingAddress{addr.String()}
 	}
