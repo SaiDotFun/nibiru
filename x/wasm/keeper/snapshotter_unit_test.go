@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	snapshot "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/ioutils"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -36,6 +37,7 @@ func TestSnapshotCodeCoverage(t *testing.T) {
 		{"wrong code", 1, [][]byte{unrelated}, "unexpected"},
 		{"additional code", 1, [][]byte{compressed, unrelated}, "unexpected"},
 		{"invalid gzip", 1, [][]byte{{1, 2}}, "gzip"},
+		{"truncated gzip", 1, [][]byte{compressed[:len(compressed)-5]}, "EOF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k, ctx := setupKeeper(t)
@@ -53,6 +55,7 @@ func TestSnapshotCodeCoverage(t *testing.T) {
 			})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.ErrorIs(t, err, snapshot.ErrInvalidSnapshot)
 				return
 			}
 			require.NoError(t, err)
