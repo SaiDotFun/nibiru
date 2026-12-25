@@ -3,6 +3,7 @@ package keeper
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"math"
 
@@ -113,19 +114,19 @@ func (ws *WasmSnapshotter) RestoreExtension(height uint64, format uint32, payloa
 			return err
 		}
 		if !ioutils.IsGzip(payload) {
-			return types.ErrInvalid.Wrap("not a gzip")
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrInvalid.Wrap("not a gzip"))
 		}
 		code, err := ioutils.Uncompress(payload, math.MaxInt64)
 		if err != nil {
-			return types.ErrCreateFailed.Wrap(err.Error())
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrCreateFailed.Wrap(err.Error()))
 		}
 		hash, err := wasmvm.CreateChecksum(code)
 		if err != nil {
-			return types.ErrInvalid.Wrap(err.Error())
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrInvalid.Wrap(err.Error()))
 		}
 		seen, expected := received[string(hash)]
 		if !expected {
-			return types.ErrInvalid.Wrapf("unexpected Wasm code %x in snapshot", []byte(hash))
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrInvalid.Wrapf("unexpected Wasm code %x in snapshot", []byte(hash)))
 		}
 		if seen {
 			continue
@@ -141,7 +142,7 @@ func (ws *WasmSnapshotter) RestoreExtension(height uint64, format uint32, payloa
 		missing--
 	}
 	if missing != 0 {
-		return types.ErrInvalid.Wrapf("snapshot missing %d distinct Wasm binaries", missing)
+		return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrInvalid.Wrapf("snapshot missing %d distinct Wasm binaries", missing))
 	}
 	return ws.wasm.InitializePinnedCodes(ctx)
 }
