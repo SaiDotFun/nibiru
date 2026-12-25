@@ -451,6 +451,14 @@ mod integration_test {
         let epoch = process_epoch(&mut app, contracts.clone(), 1);
         assert!(epoch.total_locked.is_zero());
 
+        // A claim that covers only epoch 2 succeeds and pays nothing.
+        let alice_balance =
+            vec![Coin::new(200u128, "ATOM"), Coin::new(100u128, "NIBI_LP")];
+        assert_eq!(
+            withdraw_rewards(&mut app, contracts.clone(), &alice, 1),
+            alice_balance,
+        );
+
         // Epoch 3 counts Bob, whose first claim covers all three epochs.
         mint_and_lock(&mut app, contracts.clone(), &bob, &lp, 100);
         app.update_block(|block| block.height += 20);
@@ -461,10 +469,10 @@ mod integration_test {
             vec![Coin::new(200u128, "ATOM")],
         );
 
-        // Alice's next claim covers epochs 2 and 3 and adds nothing.
+        // Alice's next claim covers epoch 3 and adds nothing.
         assert_eq!(
             withdraw_rewards(&mut app, contracts, &alice, 1),
-            vec![Coin::new(200u128, "ATOM"), Coin::new(100u128, "NIBI_LP")],
+            alice_balance,
         );
         Ok(())
     }
