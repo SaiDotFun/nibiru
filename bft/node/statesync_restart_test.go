@@ -174,8 +174,8 @@ func TestNodeRestartsWithFirstBlockAfterStateSync(t *testing.T) {
 	require.Panics(t, n.start, "the block store lost its blocks")
 }
 
-// State sync stops between its writes. The node has no state yet, so it can
-// sync again.
+// The writes stop before the state is saved. The node must not look synced, and
+// the same bootstrap must work when it is repeated.
 func TestStateSyncStopsBeforeState(t *testing.T) {
 	n := newSyncedNode(t, false)
 	blockDB := &failingDB{DB: dbm.NewMemDB(), fail: true}
