@@ -191,7 +191,9 @@ func (s *Store) loadFrozen() (*rootmulti.Store, error) {
 			}
 		}
 	}
-	if err := store.LoadVersion(version); err != nil {
+	// Historical queries mount only stores shared with the running app.
+	// LoadVersion requires an exact layout for exports, including retired stores.
+	if err := store.LoadVersionAndUpgrade(version, nil); err != nil {
 		return nil, fmt.Errorf("router: load the frozen store: %w", err)
 	}
 	return store, nil
