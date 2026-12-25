@@ -291,24 +291,28 @@ func simulateAndExport(t *testing.T, config *simtypes.Config, forZeroHeight bool
 		require.NoError(t, err)
 		require.NoError(t, simErr)
 
+		// Read the bonded validators first, because the export changes staking state.
+		ctx := oldApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
+		bonded := oldApp.StakingKeeper.GetLastValidators(ctx)
+
 		fmt.Printf("exporting genesis...\n")
 		exported, err := oldApp.ExportAppStateAndValidators(forZeroHeight, []string{}, []string{})
 		require.NoError(t, err)
-		if len(exported.Validators) > 0 {
+		require.Lenf(t, exported.Validators, len(bonded), "seed %d: export changed the bonded validators", config.Seed)
+		for i, val := range bonded {
+			consAddr, err := val.GetConsAddr()
+			require.NoError(t, err)
+			require.Equal(t, consAddr.Bytes(), exported.Validators[i].Address.Bytes())
+		}
+		if len(bonded) > 0 {
 			return oldApp, exported
 		}
 
-		// An empty set is only legitimate if no validator could be bonded.
-		ctx := oldApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
-		for _, val := range oldApp.StakingKeeper.GetAllValidators(ctx) {
-			require.Falsef(t, val.PotentialConsensusPower(sdk.DefaultPowerReduction) > 0 && !val.IsJailed(),
-				"seed %d: export lost bondable validator %s", config.Seed, val.OperatorAddress)
-		}
-		fmt.Printf("seed %d ended with no bondable validators, trying the next seed\n", config.Seed)
+		fmt.Printf("seed %d ended with no bonded validators, trying the next seed\n", config.Seed)
 		config.Seed++
 	}
 
-	require.FailNowf(t, "no state to import", "%d consecutive seeds ended with no bondable validators", maxExportSeeds)
+	require.FailNowf(t, "no state to import", "%d consecutive seeds ended with no bonded validators", maxExportSeeds)
 	return nil, servertypes.ExportedApp{}
 }
 
@@ -322,7 +326,7 @@ func newSimApp(t *testing.T, config simtypes.Config, dirPrefix, dbName string) *
 	})
 
 	appOptions := make(simtestutil.AppOptionsMap, 0)
-	appOptions[flags.FlagHome] = app.DefaultNodeHome
+	appOptions[flags.FlagHome] = t.TempDir()
 	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
 
 	simApp := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
