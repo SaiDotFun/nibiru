@@ -161,6 +161,123 @@ func TestWSClientReconnectsAfterReadFailure(t *testing.T) {
 	wg.Wait()
 }
 
+// connServer passes each server side connection to the test.
+func connServer(t *testing.T) (addr string, conns chan *websocket.Conn) {
+	conns = make(chan *websocket.Conn, 10)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return // Not a WSClient. Another program can call this port.
+		}
+		conns <- conn
+	}))
+	t.Cleanup(s.Close)
+	return s.URL, conns
+}
+
+func nextConn(t *testing.T, conns chan *websocket.Conn) *websocket.Conn {
+	t.Helper()
+	select {
+	case conn := <-conns:
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	case <-time.After(wsCallTimeout):
+		t.Fatal("client did not connect")
+		return nil
+	}
+}
+
+// resetConn ends the connection with a TCP reset, without a close message.
+func resetConn(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	require.NoError(t, conn.NetConn().(*net.TCPConn).SetLinger(0))
+	require.NoError(t, conn.Close())
+}
+
+func TestWSClientReconnectsAfterReset(t *testing.T) {
+	addr, conns := connServer(t)
+	c, err := NewWS(addr, "/websocket", PingPeriod(time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, c.Start())
+	defer c.Stop() //nolint:errcheck // ignore for tests
+
+	resetConn(t, nextConn(t, conns))
+	resetAt := time.Now()
+	// The client sends nothing, so only the reader can notice the reset.
+	conn := nextConn(t, conns)
+	// The backoff before the first redial keeps repeated resets from looping.
+	require.GreaterOrEqual(t, time.Since(resetAt), time.Second)
+
+	// The new connection works in both directions.
+	call(t, "a", c)
+	var req types.RPCRequest
+	require.NoError(t, conn.ReadJSON(&req))
+	require.Equal(t, "a", req.Method)
+	require.NoError(t, conn.WriteJSON(types.RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{}`)}))
+	select {
+	case resp := <-c.ResponsesCh:
+		require.Equal(t, req.ID, resp.ID)
+	case <-time.After(wsCallTimeout):
+		t.Fatal("no response after the reconnect")
+	}
+
+	// The reader and the writer can both report one lost connection. That
+	// reconnects once.
+	resetConn(t, conn)
+	call(t, "b", c)
+	nextConn(t, conns)
+	select {
+	case <-conns:
+		t.Fatal("client reconnected twice")
+	case <-time.After(3 * time.Second):
+	}
+}
+
+func TestWSClientReadErrorsWithoutReconnect(t *testing.T) {
+	expectNoReconnect := func(t *testing.T, c *WSClient, conns chan *websocket.Conn) {
+		t.Helper()
+		require.Never(t, func() bool { return c.IsReconnecting() || len(conns) > 0 },
+			200*time.Millisecond, time.Millisecond)
+	}
+	start := func(t *testing.T, options ...func(*WSClient)) (*WSClient, *websocket.Conn, chan *websocket.Conn) {
+		addr, conns := connServer(t)
+		c, err := NewWS(addr, "/websocket", options...)
+		require.NoError(t, err)
+		require.NoError(t, c.Start())
+		return c, nextConn(t, conns), conns
+	}
+
+	t.Run("normal close", func(t *testing.T) {
+		c, conn, conns := start(t)
+		defer c.Stop() //nolint:errcheck // ignore for tests
+		require.NoError(t, conn.WriteMessage(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")))
+		expectNoReconnect(t, c, conns)
+	})
+
+	t.Run("stopping client", func(t *testing.T) {
+		// The reconnect request and Quit race, so stop several clients.
+		for range 20 {
+			c, _, conns := start(t)
+			require.NoError(t, c.Stop())
+			require.Empty(t, c.reconnectAfter)
+			require.False(t, c.IsReconnecting())
+			require.Empty(t, conns)
+		}
+	})
+
+	t.Run("reconnect disabled", func(t *testing.T) {
+		c, conn, conns := start(t, DisableReconnect())
+		resetConn(t, conn)
+		select {
+		case <-c.Quit():
+		case <-time.After(wsCallTimeout):
+			t.Fatal("client did not stop after the reset")
+		}
+		expectNoReconnect(t, c, conns)
+	})
+}
+
 func TestWSClientReconnectsAfterWriteFailure(t *testing.T) {
 	var wg sync.WaitGroup
 
@@ -223,20 +340,13 @@ func TestWSClientReconnectFailure(t *testing.T) {
 		}
 	}()
 
-	// hacky way to abort the connection before write
+	// hacky way to abort the connection
 	if err := c.conn.Close(); err != nil {
 		t.Error(err)
 	}
 	s.Close()
 
-	// results in WS write error
-	// provide timeout to avoid blocking
-	ctx, cancel := context.WithTimeout(context.Background(), wsCallTimeout)
-	defer cancel()
-	if err := c.Call(ctx, "a", make(map[string]interface{})); err != nil {
-		t.Error(err)
-	}
-
+	// results in WS read error
 	require.Eventually(t, c.IsReconnecting, wsCallTimeout, time.Millisecond)
 
 	done := make(chan struct{})
@@ -246,7 +356,7 @@ func TestWSClientReconnectFailure(t *testing.T) {
 		close(done)
 	}()
 
-	// test that client blocks on the second send, also after a failed redial
+	// test that client blocks on the send, also after a failed redial
 	select {
 	case <-done:
 		t.Fatal("client should block on calling 'b' during reconnect")

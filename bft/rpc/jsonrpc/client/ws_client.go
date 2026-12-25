@@ -568,7 +568,11 @@ func (c *WSClient) readRoutine() {
 		}
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
-			if !c.disableReconnect && !websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure) {
+			// writeRoutine closes the connection when the client stops.
+			if !c.IsRunning() {
+				return
+			}
+			if !c.disableReconnect && websocket.IsCloseError(err, websocket.CloseNormalClosure) {
 				return
 			}
 
