@@ -273,7 +273,7 @@ jobs:
               - "x/**/*.go"
               # The Nibiru packages also compile from these.
               - "bft/**/*.go"
-              - "lib/cosmos-sdk/**/*.go"
+              - "lib/cosmos-sdk/**"
               - "lib/ibc-go/**/*.go"
               - "internal/**/*.go"
               - "token-registry/**/*.go"
@@ -1012,13 +1012,13 @@ jobs:
           path: lib/wasmvm/internal/api
       - name: Test flat storage and interrupted restores with Pebble
         if: matrix.suite == 'activation'
-        run: go test -tags pebbledb ./lib/cosmos-sdk/store/flat/... ./lib/cosmos-sdk/store/rootmulti
+        run: go test -v -tags pebbledb ./lib/cosmos-sdk/store/flat/... ./lib/cosmos-sdk/store/rootmulti
       - name: Test all tagged activation and server cases
         if: matrix.suite == 'activation'
         run: go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -v ./app/server ./app/server/flatshadow
       - name: Check flat storage for races
         if: matrix.suite == 'race'
-        run: go test -tags pebbledb -race ./lib/cosmos-sdk/store/flat/...
+        run: go test -v -tags pebbledb -race ./lib/cosmos-sdk/store/flat/... ./app/server/flatshadow ./app/server/dbconvert
 
   cosmos-sdk:
     needs: [changes-nibiru-go, build-cranelift-test-library]
