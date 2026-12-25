@@ -76,6 +76,7 @@ type SDB struct {
 	// This is the backbone of [SDB.Snapshot] and [SDB.RevertToSnapshot] for
 	// SDK events, which are not part of the MultiStore cache.
 	savedEventLens []int
+	flat           flatSnapshots // see sdb_flat.go
 
 	txConfig    TxConfig
 	limitLogs   bool
@@ -98,6 +99,7 @@ func NewSDB(ctx sdk.Context, k *Keeper, txConfig TxConfig) *SDB {
 	if k.logLimitActive != nil {
 		sdb.limitLogs = k.logLimitActive(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()))
 	}
+	sdb.flat.enabled = k.flatSnapshots
 	// Initial snapshot is required to guarantee that `RevertToSnapshot(0)` is
 	// possible
 	sdb.Snapshot()
@@ -162,11 +164,13 @@ func (s *SDB) Keeper() *Keeper {
 
 // Ctx returns the EVM transaction context.
 func (s *SDB) Ctx() sdk.Context {
+	s.flat.handOut(s)
 	return s.evmTxCtx
 }
 
 // SetCtx overwrites the EVM transaction context.
 func (s *SDB) SetCtx(ctx sdk.Context) {
+	s.flat.handedOut = true
 	s.evmTxCtx = ctx
 }
 
@@ -543,7 +547,7 @@ func (s *SDB) SelfDestruct6780(
 
 // Snapshot returns an identifier for the current revision of the state.
 func (s *SDB) Snapshot() int {
-	branchedCtx := s.evmTxCtx.WithMultiStore(s.evmTxCtx.MultiStore().CacheMultiStore())
+	branchedCtx := s.flat.snapshot(s.evmTxCtx)
 	s.savedCtxs = append(s.savedCtxs, s.evmTxCtx)
 	s.savedEventLens = append(s.savedEventLens, s.evmTxCtx.EventManager().Len())
 	s.evmTxCtx = branchedCtx
@@ -570,6 +574,7 @@ func (s *SDB) RevertToSnapshot(revid int) {
 		panic(sdbErrorf("revision id %v cannot be reverted: current id is %d", revid, currRevId))
 	}
 	s.evmTxCtx = s.savedCtxs[revid]
+	s.flat.revert(revid)
 	s.savedCtxs = s.savedCtxs[:revid]
 	s.evmTxCtx.EventManager().TruncateEvents(s.savedEventLens[revid])
 	s.savedEventLens = s.savedEventLens[:revid]
@@ -629,6 +634,7 @@ func (s *SDB) Commit() {
 			ctx := ctxs[i]
 			ctx.MultiStore().(sdk.CacheMultiStore).Write()
 		}
+		s.flat.committed()
 	}
 }
 
