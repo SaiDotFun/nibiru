@@ -203,6 +203,11 @@ func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, st
 		return nil
 	}
 	if stale == nil {
+		// The retained source ends before U. A saved successor binds
+		// the result at U, which normal replay checks against the app.
+		if last > first {
+			return nil
+		}
 		// Only the U-1 IAVL backup remains. Require the locally persisted
 		// response to corroborate the state before making U pending.
 		response, err := states.LoadLastFinalizeBlockResponse(first)

@@ -423,3 +423,19 @@ func TestReplayWithSuccessor(t *testing.T) {
 	require.ErrorContains(t, err, "cannot restore pending upgrade 4 with block tip 5")
 	require.Equal(t, [3]int64{3, 4, 5}, heights(t, ctx))
 }
+
+func TestReplayFlatResultWithSuccessor(t *testing.T) {
+	ctx := flatNode(t, 4, 4, 1)
+	var before []byte
+	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+		state, err := states.Load()
+		require.NoError(t, err)
+		before = blocks.LoadBlockMeta(4).Header.AppHash
+		require.Equal(t, state.AppHash, []byte(blocks.LoadBlockMeta(5).Header.AppHash))
+		require.NoError(t, states.SaveFinalizeBlockResponse(4, &abci.ResponseFinalizeBlock{AppHash: state.AppHash}))
+	})
+	// Model rebuilding the app from its U-1 backup.
+	require.NoError(t, rollbackFlatApp(ctx, newFlatApp, filepath.Join(ctx.Config.RootDir, "data"), 3))
+	require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, nil))
+	require.Equal(t, [3]int64{3, 4, 5}, heights(t, ctx))
+}
