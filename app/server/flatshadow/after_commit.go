@@ -14,6 +14,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash/verify"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
@@ -39,6 +40,29 @@ func ComparisonFailure(db dbm.DB) <-chan error {
 		return w.failed
 	}
 	return nil
+}
+
+// WaitForLiveCheck runs before handshake replay, which can commit new blocks.
+// A fresh import has no active flat commit to rescan.
+func WaitForLiveCheck(ctx context.Context, db dbm.DB) error {
+	w := workerFor(db)
+	if w == nil || w.liveDone == nil {
+		return nil
+	}
+	done := w.liveDone
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-w.failed:
+			return err
+		case <-done:
+			if !w.blocked.Load() {
+				return nil
+			}
+			done = nil // rejection is writing the marker before sending the error
+		}
+	}
 }
 
 // Pebble can hold its mutex and retry indefinitely. Never call back into
@@ -398,4 +422,24 @@ func CanRepair(err error) bool { return rejected(err) && !errors.Is(err, errNotM
 
 func rejected(err error) bool {
 	return differs(err) || errors.Is(err, live.ErrCopyCorrupt) || errors.Is(err, live.ErrSourceDamage)
+}
+
+// Check one committed view. Confirm damage on a fresh snapshot before repair.
+func (w *historyWorker) checkLive(ctx context.Context, raw *pebble.DB) error {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		snap := raw.NewSnapshot()
+		_, err := verify.Check(ctx, snap, 1)
+		err = errors.Join(err, snap.Close())
+		if !errors.Is(err, flat.ErrCorrupt) && !pebble.IsCorruptionError(err) {
+			return err
+		}
+		if attempt > 0 {
+			err = fmt.Errorf("%w: live record check: %w", live.ErrCopyCorrupt, err)
+			w.reject(err)
+			return err
+		}
+	}
 }

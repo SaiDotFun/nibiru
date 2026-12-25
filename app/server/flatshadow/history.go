@@ -80,6 +80,9 @@ func WithRetainedHistory(db dbm.DB, dataDir string) (dbm.DB, error) {
 // Both shutdown paths join the same worker, including startup failures before
 // the server obtains the application's Close function.
 type historyWorker struct {
+	liveDone chan struct{}
+
+	repair     repairGate
 	retryUntil atomic.Pointer[time.Time]
 	retryKey   string // owned by the comparison goroutine
 	blocked    atomic.Bool
@@ -185,4 +188,24 @@ func (s *historySource) Get(key []byte) ([]byte, error) {
 		return nil, s.ctx.Err()
 	}
 	return s.Source.Get(key)
+}
+
+const historyReserve = 256 << 20
+
+// A failed read does not require an operator restart. Each attempt starts
+// from the durable coverage boundary. Never restart a completed retirement.
+func retryHistory(ctx context.Context, logger log.Logger, run func(context.Context) error, delay time.Duration) {
+	for ctx.Err() == nil {
+		err := run(ctx)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		logger.Error("retrying flat history", "err", err, "delay", delay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(30*time.Second, delay*2)
+	}
 }
