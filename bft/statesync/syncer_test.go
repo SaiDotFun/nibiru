@@ -1,7 +1,6 @@
 package statesync
 
 import (
-	"context"
 	"encoding/binary"
 	"errors"
 	"testing"
@@ -692,7 +691,7 @@ func TestSyncer_verifyApp(t *testing.T) {
 			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
 
 			connQuery.On("Info", mock.Anything, proxy.RequestInfo).Return(tc.response, tc.err)
-			resp, err := syncer.verifyApp(context.Background(), s, appVersion)
+			resp, err := syncer.verifyApp(s, appVersion)
 			if tc.expectErr == nil {
 				require.Same(t, tc.response, resp)
 			} else {
@@ -750,7 +749,8 @@ func TestReactor_Sync_Resume(t *testing.T) {
 			provider.On("Commit", mock.Anything, uint64(7)).Return(commit, nil)
 			query := &proxymocks.AppConnQuery{}
 			query.On("Info", mock.Anything, proxy.RequestInfo).Return(&abci.ResponseInfo{
-				AppVersion: testAppVersion, LastBlockHeight: tc.height, LastBlockAppHash: []byte(tc.appHash),
+				// After an upgrade a started app reports another version than the headers.
+				AppVersion: testAppVersion + 1, LastBlockHeight: tc.height, LastBlockAppHash: []byte(tc.appHash),
 				NextBlockCommitWait: &abci.CommitWait{},
 			}, nil)
 			query.On("Query", mock.Anything, &abci.RequestQuery{Path: "/app/restored"}).Return(tc.restored, nil)

@@ -275,7 +275,7 @@ func (s *syncer) resume() (sm.State, *types.Commit, bool, error) {
 		return sm.State{}, nil, false, fmt.Errorf("%w: height %d, reset the node's data and join again",
 			errUnfinishedRestore, height)
 	}
-	state, commit, err := s.adopt(ctx, height)
+	state, commit, err := s.adopt(ctx, info)
 	if err != nil {
 		return sm.State{}, nil, false, fmt.Errorf("the app already holds height %d and takes no snapshot, "+
 			"restart to try again with trust_height at or below it, or reset the node's data: %w", height, err)
@@ -284,9 +284,12 @@ func (s *syncer) resume() (sm.State, *types.Commit, bool, error) {
 	return state, commit, true, nil
 }
 
-// adopt checks the app at height against the light client, and returns the light
-// client's state and commit for it.
-func (s *syncer) adopt(ctx context.Context, height uint64) (sm.State, *types.Commit, error) {
+// adopt checks the app against the light client, and returns the light client's
+// state and commit for its height. It does not compare the app version. A started
+// app reports the one that upgrades have stored, which headers do not carry, and
+// the app hash covers it.
+func (s *syncer) adopt(ctx context.Context, info *abci.ResponseInfo) (sm.State, *types.Commit, error) {
+	height := uint64(info.LastBlockHeight)
 	state, err := s.stateProvider.State(ctx, height)
 	if err != nil {
 		return sm.State{}, nil, fmt.Errorf("fetch state: %w", err)
@@ -298,9 +301,9 @@ func (s *syncer) adopt(ctx context.Context, height uint64) (sm.State, *types.Com
 	if state.LastBlockHeight != int64(height) || commit.Height != int64(height) || !commit.BlockID.Equals(state.LastBlockID) {
 		return sm.State{}, nil, fmt.Errorf("%w: the state and commit are not for height %d", errVerifyFailed, height)
 	}
-	info, err := s.verifyApp(ctx, &snapshot{Height: height, trustedAppHash: state.AppHash}, state.Version.Consensus.App)
-	if err != nil {
-		return sm.State{}, nil, err
+	if !bytes.Equal(state.AppHash, info.LastBlockAppHash) {
+		return sm.State{}, nil, fmt.Errorf("%w: the app hash is %X, the light client has %X",
+			errVerifyFailed, info.LastBlockAppHash, state.AppHash)
 	}
 	if _, err := state.RestoreCommitWait(info); err != nil {
 		return sm.State{}, nil, fmt.Errorf("restore commit wait: %w", err)
@@ -380,7 +383,7 @@ func (s *syncer) Sync(snapshot *snapshot, chunks *chunkQueue) (sm.State, *types.
 		return sm.State{}, nil, err
 	}
 
-	info, err := s.verifyApp(context.TODO(), snapshot, state.Version.Consensus.App)
+	info, err := s.verifyApp(snapshot, state.Version.Consensus.App)
 	if err != nil {
 		return sm.State{}, nil, err
 	}
@@ -560,8 +563,8 @@ func (s *syncer) requestChunk(snapshot *snapshot, chunk uint32) {
 }
 
 // verifyApp checks the snapshot against the app and returns its verified Info.
-func (s *syncer) verifyApp(ctx context.Context, snapshot *snapshot, appVersion uint64) (*abci.ResponseInfo, error) {
-	resp, err := s.connQuery.Info(ctx, proxy.RequestInfo)
+func (s *syncer) verifyApp(snapshot *snapshot, appVersion uint64) (*abci.ResponseInfo, error) {
+	resp, err := s.connQuery.Info(context.TODO(), proxy.RequestInfo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query ABCI app for appHash: %w", err)
 	}
