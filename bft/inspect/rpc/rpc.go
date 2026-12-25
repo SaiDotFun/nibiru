@@ -98,16 +98,19 @@ func (srv *Server) ListenAndServe(ctx context.Context) error {
 	return server.Serve(listener, srv.Handler, srv.Logger, serverRPCConfig(srv.Config))
 }
 
-// closeOnDone closes listener when ctx is done. The returned function waits for
-// a close that has started, so that the address is free when the server returns.
-func closeOnDone(ctx context.Context, listener net.Listener) (wait func()) {
+// closeOnDone closes listener when ctx is done. The returned function makes sure
+// that the listener is closed, so that the address is free when the server
+// returns. ServeTLS leaves it open when it cannot load the certificate.
+func closeOnDone(ctx context.Context, listener net.Listener) (closeAndWait func()) {
 	closed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(closed)
 		listener.Close()
 	})
 	return func() {
-		if !stop() {
+		if stop() {
+			listener.Close()
+		} else {
 			<-closed
 		}
 	}
