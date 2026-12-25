@@ -17,7 +17,7 @@ fn main() -> Result<()> {
         app[0].clone(),
         app[1].clone(),
         repo.join("bft/proto"),
-        repo.join("lib/third_party/cosmos/gogoproto"),
+        "../bft-proto/proto".into(),
         "proto".into(),
     ];
 
