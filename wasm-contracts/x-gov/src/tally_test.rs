@@ -301,3 +301,31 @@ fn validator_weights_are_compact_between_pages() {
     assert!(saved.iter().all(|option| option.weight == "0.5"));
     assert_eq!(VOTES.load(&deps.storage, (1, &voter)).unwrap(), vote);
 }
+
+#[test]
+fn positive_weights_match_sdk_legacy_dec() {
+    // LegacyNewDecFromStr in cosmossdk.io/math v1.5.3.
+    for (text, expected) in [
+        ("--1", "1"),
+        ("--0.5", "0.5"),
+        ("--.5", "0.5"),
+        ("+.5", "0.5"),
+        ("+0.5", "0.5"),
+        ("000.500", "0.5"),
+        ("0.000000000000000001", "0.000000000000000001"),
+    ] {
+        assert_eq!(parse_dec(text).unwrap(), dec(expected), "{text}");
+    }
+    for text in [
+        "++1",
+        "0.+5",
+        ".5",
+        "1.",
+        "1.0.0",
+        "---1",
+        "--+1",
+        "0.0000000000000000001",
+    ] {
+        assert!(parse_dec(text).is_err(), "{text}");
+    }
+}
