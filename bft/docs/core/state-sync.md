@@ -21,7 +21,7 @@ Lets breakdown the settings:
 - `enable`: Enable is to inform the node that you will be using state sync to bootstrap your node.
 - `rpc_servers`: RPC servers are needed because state sync utilizes the light client for verification.
     - 2 servers are required, more is always helpful.
-- `temp_dir`: Existing directory in which the node stores the chunks during state sync. If the directory does not exist, a node that starts a state sync stops with an error. If nothing is set, the node uses the temporary directory of the system, usually `/tmp`.
+- `temp_dir`: Existing directory in which the node stores the chunks during state sync. If nothing is set, the node uses the temporary directory of the system, usually `/tmp`. In both cases, a node that starts a state sync stops with an error if the directory does not exist or the node cannot write to it.
 
 The next information you will need to acquire it through publicly exposed RPC's or a block explorer which you trust.
 
