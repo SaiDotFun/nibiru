@@ -47,7 +47,7 @@ func run(args []string, out io.Writer) error {
 	dest := flags.String("dest", "", "directory to create flat.db in")
 	consensusBackend := flags.String("consensus-backend", "", "engine of state.db and blockstore.db (default: -backend)")
 	height := flags.Int64("height", 0, "height to import (default: latest)")
-	workers := flags.Int("workers", 0, "subtrees to handle at once (default: half the CPUs)")
+	workers := flags.Int("workers", 0, "subtrees to handle at once (default: 16)")
 	cacheMiB := flags.Int64("cache-mib", 1024, "block cache for each Pebble database")
 	if err := flags.Parse(args); err != nil {
 		return err

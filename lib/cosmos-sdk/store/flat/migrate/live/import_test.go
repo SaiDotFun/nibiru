@@ -17,12 +17,15 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 	"github.com/syndtr/goleveldb/leveldb/opt"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
@@ -603,4 +606,129 @@ func TestShardsCoverTheTreeInOrder(t *testing.T) {
 		total += s.size
 	}
 	require.EqualValues(t, len(c.states[10]["wasm"]), total)
+}
+
+// Hold the first child read until its sibling is also in flight. This
+// exercises parallel discovery even when one store has all the records.
+type siblingReads struct {
+	Source
+	ctx   context.Context
+	reads atomic.Int32
+	both  chan struct{}
+}
+
+func (s *siblingReads) Get(key []byte) ([]byte, error) {
+	switch s.reads.Add(1) {
+	case 2: // first read was the root
+		select {
+		case <-s.both:
+		case <-s.ctx.Done():
+			return nil, s.ctx.Err()
+		}
+	case 3:
+		close(s.both)
+	}
+	return s.Source.Get(key)
+}
+
+func TestParallelDiscovery(t *testing.T) {
+	c := newChain(t, dbm.NewMemDB(), true)
+	c.commitTo(10)
+	root, err := c.db.Get(binary.BigEndian.AppendUint64([]byte("s/k:wasm/r"), 10))
+	require.NoError(t, err)
+	tr, err := openTree(c.db, "wasm", 10, root)
+	require.NoError(t, err)
+	serial, count, err := tr.shards(testShard)
+	require.NoError(t, err)
+	require.Greater(t, len(serial), 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tr.src = &siblingReads{Source: c.db, ctx: ctx, both: make(chan struct{})}
+	var pool errgroup.Group
+	pool.SetLimit(2)
+	var parallel []shard
+	var total int64
+	pool.Go(func() error {
+		var err error
+		parallel, total, err = tr.split(ctx, testShard, nil, &pool)
+		return err
+	})
+	require.NoError(t, pool.Wait())
+	require.Equal(t, count, total)
+	require.Equal(t, serial, parallel)
+}
+
+func TestImportWorkerOrder(t *testing.T) {
+	c := newChain(t, dbm.NewMemDB(), true)
+	c.commitTo(10)
+	var want *Result
+	for _, workers := range []int{1, 2, 4, 8, 16, 0} {
+		dst := dbm.NewMemDB()
+		got, err := Import(t.Context(), c.db, dst, Options{Workers: workers, shardRecords: testShard})
+		require.NoError(t, err)
+		requireImported(t, c, dst, 10)
+		if want == nil {
+			want = got
+		}
+		require.Equal(t, want, got)
+		require.NoError(t, dst.Close())
+	}
+}
+
+// Block every store at its root so the worker count is observable without
+// sleeps or assumptions about the scheduler. Fail just the first reader.
+type heldRoots struct {
+	Source
+	started atomic.Int32
+	release chan struct{}
+}
+
+func (s *heldRoots) Get(key []byte) ([]byte, error) {
+	if bytes.HasPrefix(key, []byte("s/k:")) && len(key) >= 9 && key[len(key)-9] == 'r' {
+		first := s.started.Add(1) == 1
+		<-s.release
+		if first {
+			return nil, fs.ErrPermission
+		}
+	}
+	return s.Source.Get(key)
+}
+
+func TestImportDiscoveryFailure(t *testing.T) {
+	db := dbm.NewMemDB()
+	store := rootmulti.NewStore(db, log.NewNopLogger())
+	for i := range 32 {
+		key := storetypes.NewKVStoreKey(fmt.Sprintf("store%d", i))
+		store.MountStoreWithDB(key, storetypes.StoreTypeIAVL, nil)
+	}
+	require.NoError(t, store.LoadLatestVersion())
+	id := store.Commit()
+	for _, workers := range []int{0, 1, 2, 4, 8, 16} {
+		t.Run(fmt.Sprint(workers), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				src := &heldRoots{Source: db, release: make(chan struct{})}
+				dst := dbm.NewMemDB()
+				done := make(chan error, 1)
+				go func() {
+					_, err := Import(t.Context(), src, dst, Options{Workers: workers})
+					done <- err
+				}()
+				synctest.Wait()
+				started := src.started.Load()
+				close(src.release)
+				require.ErrorIs(t, <-done, fs.ErrPermission)
+				want := workers
+				if want == 0 {
+					want = 16
+				}
+				require.EqualValues(t, want, started)
+				result, err := Completed(dst)
+				require.NoError(t, err)
+				require.Nil(t, result)
+				result, err = Import(t.Context(), db, dst, Options{Workers: workers})
+				require.NoError(t, err)
+				require.Equal(t, id.Hash, result.AppHash)
+			})
+		})
+	}
 }
