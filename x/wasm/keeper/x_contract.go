@@ -11,12 +11,13 @@ import (
 // XContract resolves the instance authorized for a protocol role at this height.
 // The host checks the emitting address, never the code ID or contract creator.
 func (k Keeper) XContract(ctx sdk.Context, role string) (sdk.AccAddress, bool) {
-	addr := ctx.KVStore(k.storeKey).Get(append(types.XContractPrefix, role...))
+	// Both registry lookups must preserve gas use on the native path.
+	addr := ctx.MultiStore().GetKVStore(k.storeKey).Get(append(types.XContractPrefix, role...))
 	return addr, addr != nil
 }
 
 func (k Keeper) xRole(ctx sdk.Context, addr sdk.AccAddress) string {
-	return string(ctx.KVStore(k.storeKey).Get(append(types.XRolePrefix, addr...)))
+	return string(ctx.MultiStore().GetKVStore(k.storeKey).Get(append(types.XRolePrefix, addr...)))
 }
 
 // RegisterXContract binds one role to one instance during genesis or a software

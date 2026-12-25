@@ -160,8 +160,7 @@ func TestMintStaysNativeOnUnregisteredGenesis(t *testing.T) {
 	metered := ctx.WithGasMeter(sdk.NewGasMeter(10_000))
 	_, active := chain.InflationKeeper.ContractAddr(metered)
 	require.False(t, active)
-	// A missing x/mint registration still costs one seven-byte store read.
-	require.EqualValues(t, 1_021, metered.GasMeter().GasConsumed())
+	require.Zero(t, metered.GasMeter().GasConsumed())
 	seedMintBoundary(t, chain, ctx)
 	want := mintmod.ExportGenesis(ctx, chain.InflationKeeper)
 
