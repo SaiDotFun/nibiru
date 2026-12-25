@@ -3,8 +3,11 @@ package config
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	dbm "github.com/cometbft/cometbft-db"
+	"github.com/gofrs/flock"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -28,11 +31,25 @@ type DBProvider func(*DBContext) (dbm.DB, error)
 func DefaultDBProvider(ctx *DBContext) (dbm.DB, error) {
 	dbType := dbm.BackendType(ctx.Config.DBBackend)
 
-	return dbm.NewDB(ctx.ID, dbType, ctx.Config.DBDir())
+	return OpenDBWithLogger(ctx.ID, dbType, ctx.Config.DBDir(), nil)
+}
+
+// BlockStoreOpenLock serializes startup with offline status. Both engines
+// reject a writer immediately while a read-only process holds the database.
+func BlockStoreOpenLock(dir string) *flock.Flock {
+	return flock.New(filepath.Join(dir, "blockstore.status.lock"))
 }
 
 // OpenDBWithLogger keeps database diagnostics in the daemon's log format.
 func OpenDBWithLogger(name string, backend dbm.BackendType, dir string, logger log.Logger) (dbm.DB, error) {
+	if name == "blockstore" {
+		lock := BlockStoreOpenLock(dir)
+		// On first start the database directory may not exist yet.
+		if err := lock.Lock(); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		defer lock.Unlock()
+	}
 	if backend == dbm.PebbleDBBackend && openLoggedPebble != nil && logger != nil {
 		return openLoggedPebble(name, dir, logger.With("database", name), false)
 	}

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/spf13/cobra"
@@ -130,26 +129,36 @@ func TestStatusDuringRestart(t *testing.T) {
 			require.NoError(t, db.Close())
 			// BFT opens state immediately after blockstore. Stop there, before genesis.
 			require.NoError(t, os.WriteFile(filepath.Join(cfg.DBDir(), "state.db"), nil, 0600))
-			start := func() {
-				out, err := cliCommand("start", "--home", home).CombinedOutput()
-				require.Error(t, err)
-				require.Contains(t, string(out), "state.db")
-			}
-			start()
-			reader, err := config.OpenDBReadOnly("blockstore", cfg)
-			require.NoError(t, err)
-			done := make(chan error, 1)
-			time.AfterFunc(2*time.Second, func() { done <- reader.Close() })
-			t.Cleanup(func() { require.NoError(t, <-done) })
-			polls := make(chan struct{})
-			go func() {
-				defer close(polls)
+			out, err = cliCommand("start", "--home", home).CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), "state.db")
+
+			cmd := cliCommand("start", "--home", home)
+			var log bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &log, &log
+			// Pause a status reader at the point where it owns both locks.
+			func() {
+				lock := config.BlockStoreOpenLock(cfg.DBDir())
+				require.NoError(t, lock.Lock())
+				defer lock.Unlock()
+				reader, err := config.OpenDBReadOnly("blockstore", cfg)
+				require.NoError(t, err)
+				defer reader.Close()
+				require.NoError(t, cmd.Start())
+				t.Cleanup(func() {
+					if cmd.ProcessState == nil {
+						_ = cmd.Process.Kill()
+						_ = cmd.Wait()
+					}
+				})
 				for range 4 {
-					_, _ = cliCommand("status", "--home", home, "--node", "tcp://localhost:0").CombinedOutput()
+					out, err := cliCommand("status", "--home", home, "--node", "tcp://localhost:0").CombinedOutput()
+					require.Error(t, err)
+					require.Contains(t, string(out), "offline block store busy")
 				}
 			}()
-			t.Cleanup(func() { <-polls })
-			start()
+			require.Error(t, cmd.Wait())
+			require.Contains(t, log.String(), "state.db")
 		})
 	}
 }
