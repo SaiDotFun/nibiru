@@ -357,6 +357,44 @@ fn version_updates_merge_and_are_ordered() {
         vec![("a", 2), ("z", 9)]
     );
 }
+
+#[test]
+fn delete_module_versions_is_explicit_and_idempotent() {
+    let mut initial = empty_snapshot();
+    initial.module_versions = vec![
+        ModuleVersion {
+            name: "authz".into(),
+            version: Uint64::new(2),
+        },
+        ModuleVersion {
+            name: "bank".into(),
+            version: Uint64::new(0),
+        },
+    ];
+    let mut deps = setup(initial.clone());
+    let invalid = SudoMsg::DeleteModuleVersions {
+        names: vec!["bank".into(), "".into()],
+    };
+    assert!(sudo(deps.as_mut(), mock_env(), invalid).is_err());
+    assert_eq!(read::<Snapshot>(&deps, QueryMsg::Snapshot {}), initial);
+
+    let msg =
+        br#"{"delete_module_versions":{"names":["missing","authz","authz"]}}"#;
+    for _ in 0..2 {
+        sudo(deps.as_mut(), mock_env(), from_json(msg).unwrap()).unwrap();
+        let versions: Vec<ModuleVersion> =
+            read(&deps, QueryMsg::ModuleVersions { name: None });
+        assert_eq!(versions, initial.module_versions[1..]);
+        let deleted: Vec<ModuleVersion> = read(
+            &deps,
+            QueryMsg::ModuleVersions {
+                name: Some("authz".into()),
+            },
+        );
+        assert!(deleted.is_empty());
+    }
+}
+
 /// Runtime policy and self-migration follow the live root after rotation;
 /// governance scheduling authority does not grant those administrative rights.
 #[test]

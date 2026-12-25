@@ -79,3 +79,6 @@ func mustGunzip(gz []byte) []byte {
 	}
 	return code
 }
+
+// ContractWasmV227SHA256 pins the contract required before the v2.27 upgrade.
+const ContractWasmV227SHA256 = "474619ae15760f46b43a05f1990029b437461b486a45dcdb0e103e79a70bf6be"

@@ -1,5 +1,5 @@
-import * as fs from "fs"
 import { describe, expect, it } from "bun:test"
+import * as fs from "fs"
 import { Contract, Wallet } from "ethers"
 
 import { account, provider, TEST_TIMEOUT } from "./testdeps"
@@ -11,53 +11,6 @@ const contractArtifact = JSON.parse(
 )
 
 const FUNTOKEN_PRECOMPILE = "0x0000000000000000000000000000000000000800"
-const SENDER_SLOT_LIMIT_ERROR = "EVM mempool sender slot limit reached"
-const SENDER_SLOT_RETRY_ATTEMPTS = 4
-const BLOCK_POLL_INTERVAL_MS = 250
-
-const waitForNextBlock = async (blockNumber: number): Promise<number> => {
-  const startedAt = Date.now()
-  let latestBlock = blockNumber
-
-  while (Date.now() - startedAt < TEST_TIMEOUT) {
-    await new Promise((resolve) => setTimeout(resolve, BLOCK_POLL_INTERVAL_MS))
-    latestBlock = await provider.getBlockNumber()
-    if (latestBlock > blockNumber) {
-      return latestBlock
-    }
-  }
-
-  throw new Error(
-    `timed out waiting for next block after ${blockNumber}; latestBlock=${latestBlock}`,
-  )
-}
-
-const sendWithSenderSlotRetry = async <T>(
-  send: () => Promise<T>,
-  label: string,
-): Promise<T> => {
-  for (let attempt = 1; attempt <= SENDER_SLOT_RETRY_ATTEMPTS; attempt++) {
-    try {
-      return await send()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (
-        !message.includes(SENDER_SLOT_LIMIT_ERROR) ||
-        attempt === SENDER_SLOT_RETRY_ATTEMPTS
-      ) {
-        throw error
-      }
-
-      const blockNumber = await provider.getBlockNumber()
-      console.log(
-        `[senderSlotRetry:${label}] sender slots full; waiting after block ${blockNumber} before attempt ${attempt + 1}/${SENDER_SLOT_RETRY_ATTEMPTS}`,
-      )
-      await waitForNextBlock(blockNumber)
-    }
-  }
-
-  throw new Error(`unreachable sender slot retry state for ${label}`)
-}
 
 describe("StateDB corruption test", () => {
   it(
@@ -104,6 +57,9 @@ describe("StateDB corruption test", () => {
         await Promise.all(promises)
       }
 
+      // Quote fees once for the burst before saturating RPC with simulations.
+      const { maxFeePerGas, maxPriorityFeePerGas } = await provider.getFeeData()
+
       // Start continuous simulations
       let simulationRunning = true
       const simulationPromise = (async () => {
@@ -113,39 +69,30 @@ describe("StateDB corruption test", () => {
         }
       })()
 
-      // Wait for simulations to start
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      try {
+        // Wait for simulations to start
+        await new Promise((resolve) => setTimeout(resolve, 50))
 
-      // Send real transactions
-      const currentNonce = await provider.getTransactionCount(
-        account.address,
-        "pending",
-      )
-      const txPromises = []
-
-      for (let i = 0; i < TX_COUNT; i++) {
-        const tx = sendWithSenderSlotRetry(
-          () =>
+        // The shared signer orders broadcasts, including sender-slot retries.
+        // Keep the receipt waits and StateDB simulations concurrent.
+        const transactions = await Promise.all(
+          Array.from({ length: TX_COUNT }, () =>
             contract.bankMsgSend(recipient.address, "unibi", TX_AMOUNT, {
               gasLimit: 1000000,
-              nonce: currentNonce + i,
+              maxFeePerGas,
+              maxPriorityFeePerGas,
             }),
-          `bankMsgSend ${i}`,
+          ),
         )
-
-        txPromises.push(tx)
+        await Promise.all(
+          transactions.map((tx, idx) =>
+            txWait(tx, { label: `precompile_statedb bankMsgSend ${idx}` }),
+          ),
+        )
+      } finally {
+        simulationRunning = false
+        await simulationPromise
       }
-
-      const transactions = await Promise.all(txPromises)
-      const receipts = await Promise.all(
-        transactions.map((tx, idx) =>
-          txWait(tx, { label: `precompile_statedb bankMsgSend ${idx}` }),
-        ),
-      )
-
-      // Stop simulations
-      simulationRunning = false
-      await simulationPromise
 
       // Get final balances
       const senderBalanceAfter = await provider.getBalance(account.address)
