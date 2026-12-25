@@ -63,6 +63,7 @@ func TestEthMethodsWithMissingHistory(t *testing.T) {
 	}
 	noBlock := node
 	noBlock.blockErr = errors.New("height 4 is not available, lowest height is 9")
+	noBlock.resultsErr = noBlock.blockErr
 
 	const null = "" // no error and a null result
 	const blockGone = "block not found: tendermint client failed to get block 4: height 4 is not available, lowest height is 9"
@@ -83,7 +84,7 @@ func TestEthMethodsWithMissingHistory(t *testing.T) {
 		{"eth_getTransactionLogs", func(b *Backend) (any, bool, error) {
 			logs, err := b.GetTransactionLogs(common.Hash{1})
 			return logs, len(logs) == 0, err
-		}, resultsGone, resultsGone}, // needs no block
+		}, noBlock.blockErr.Error(), resultsGone}, // uses block results directly
 		{"eth_getBlockByNumber", func(b *Backend) (any, bool, error) {
 			block, err := b.GetBlockByNumber(rpc.BlockNumber(4), false)
 			return block, block == nil, err
