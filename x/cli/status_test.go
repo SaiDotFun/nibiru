@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NibiruChain/nibiru/v2/bft/config"
 	cmtstore "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/store"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
@@ -110,5 +112,44 @@ func TestStatusRPC(t *testing.T) {
 		got, err := run(statusCommand(), rpcErr)
 		require.Same(t, rpcErr, err)
 		require.Empty(t, got)
+	}
+}
+
+func TestStatusDuringRestart(t *testing.T) {
+	for _, engine := range []string{"goleveldb", "pebbledb"} {
+		t.Run(engine, func(t *testing.T) {
+			home := t.TempDir()
+			cfg := config.DefaultConfig().SetRoot(home)
+			cfg.DBBackend = engine
+			out, err := cliCommand("init", "test", "--chain-id=nibiru-localnet-0", "--home", home).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			config.WriteConfigFile(filepath.Join(home, "config", "config.toml"), cfg)
+			db, err := dbm.NewDB("blockstore", dbm.BackendType(engine), cfg.DBDir())
+			require.NoError(t, err)
+			store.SaveBlockStoreState(&cmtstore.BlockStoreState{Base: 1, Height: 143}, db)
+			require.NoError(t, db.Close())
+			// BFT opens state immediately after blockstore. Stop there, before genesis.
+			require.NoError(t, os.WriteFile(filepath.Join(cfg.DBDir(), "state.db"), nil, 0600))
+			start := func() {
+				out, err := cliCommand("start", "--home", home).CombinedOutput()
+				require.Error(t, err)
+				require.Contains(t, string(out), "state.db")
+			}
+			start()
+			reader, err := config.OpenDBReadOnly("blockstore", cfg)
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			time.AfterFunc(2*time.Second, func() { done <- reader.Close() })
+			t.Cleanup(func() { require.NoError(t, <-done) })
+			polls := make(chan struct{})
+			go func() {
+				defer close(polls)
+				for range 4 {
+					_, _ = cliCommand("status", "--home", home, "--node", "tcp://localhost:0").CombinedOutput()
+				}
+			}()
+			t.Cleanup(func() { <-polls })
+			start()
+		})
 	}
 }
