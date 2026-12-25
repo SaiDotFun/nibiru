@@ -1010,7 +1010,10 @@ jobs:
       - name: Test flat storage with Pebble
         run: go test -tags pebbledb ./lib/cosmos-sdk/store/flat/...
       - name: Test scheduled localnet upgrades and state sync
-        run: go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -run '^Test(Scheduled|Mandatory)' -v ./app/server/flatshadow
+        run: >-
+          go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade
+          -run '^Test(Scheduled|Mandatory|Activation|FlatReleaseLayout|HistoryRe|RepeatedRejectedCopies|RestorePendingUpgrade|Replay|OldHeights)'
+          -v ./app/server ./app/server/flatshadow
       - name: Check concurrent delta reads for races
         run: go test -tags pebbledb -race -run '^TestConcurrentReads$' ./lib/cosmos-sdk/store/flat/delta
 
