@@ -3,6 +3,7 @@ package keeper
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"io"
 
 	sdkioerrors "cosmossdk.io/errors"
@@ -120,19 +121,19 @@ func (ws *WasmSnapshotter) RestoreExtension(height uint64, format uint32, payloa
 			return err
 		}
 		if !types.IsGzip(payload) {
-			return sdkioerrors.Wrap(types.ErrInvalidData, "expected wasm code is not gzip format")
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, sdkioerrors.Wrap(types.ErrInvalidData, "expected wasm code is not gzip format"))
 		}
 		code, err := types.Uncompress(payload, types.MaxWasmByteSize())
 		if err != nil {
-			return sdkioerrors.Wrap(err, "failed to uncompress wasm code")
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, sdkioerrors.Wrap(err, "failed to uncompress wasm code"))
 		}
 		hash, err := types.CreateChecksum(code)
 		if err != nil {
-			return sdkioerrors.Wrap(err, "invalid wasm code")
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, sdkioerrors.Wrap(err, "invalid wasm code"))
 		}
 		seen, expected := received[string(hash)]
 		if !expected {
-			return sdkioerrors.Wrapf(types.ErrInvalidData, "unexpected 08-wasm code %x in snapshot", []byte(hash))
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, sdkioerrors.Wrapf(types.ErrInvalidData, "unexpected 08-wasm code %x in snapshot", []byte(hash)))
 		}
 		if seen {
 			continue
@@ -152,7 +153,7 @@ func (ws *WasmSnapshotter) RestoreExtension(height uint64, format uint32, payloa
 		missing--
 	}
 	if missing != 0 {
-		return sdkioerrors.Wrapf(types.ErrInvalidData, "snapshot missing %d distinct 08-wasm binaries", missing)
+		return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, sdkioerrors.Wrapf(types.ErrInvalidData, "snapshot missing %d distinct 08-wasm binaries", missing))
 	}
 	return nil
 }

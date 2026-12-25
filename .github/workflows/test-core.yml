@@ -1055,6 +1055,11 @@ jobs:
         run: |
           just csdk test
 
+      # This test finds a missing lock only with the race detector.
+      - name: Run the query context test with -race
+        if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+        run: go test -race -count=1 -v -run '^TestCreateQueryContextDuringBlocks$' ./lib/cosmos-sdk/baseapp
+
   bft:
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.bft == 'true'
