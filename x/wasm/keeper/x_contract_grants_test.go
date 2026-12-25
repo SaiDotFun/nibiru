@@ -73,7 +73,7 @@ func newXFixtureOn(t *testing.T, base bool) *xFixture {
 			if base {
 				return baseMessenger{old}
 			}
-			f.host = NewXHost(old, nil, nil, nil, nil)
+			f.host = NewXHost(baseMessenger{old}, nil, nil, nil, nil)
 			return f.host
 		}),
 	)
@@ -406,38 +406,38 @@ func (b baseMessenger) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port s
 	return b.next.DispatchMsg(ctx, actor, port, msg)
 }
 
-// An ordinary contract's custom message must fail with the same code,
-// codespace and gas as on the base branch, in a transaction and inside a
-// lifecycle callback: all three are in the block results hash.
 func TestXGrantNoRoleMatchesBase(t *testing.T) {
 	type result struct {
-		code      uint32
-		codespace string
-		gas       uint64
+		code        uint32
+		codespace   string
+		gas         uint64
+		callbackGas uint64
+		message     string
 	}
 	run := func(base, inCallback bool) result {
 		f := newXFixtureOn(t, base)
 		ctx := f.ctx.WithGasMeter(sdk.NewGasMeter(10_000_000))
 		mint := custom(t, mintOp("tf/a", 1, f.user))
 		var err error
+		var callbackGas uint64
 		if inCallback {
 			msg, merr := json.Marshal([]wvm.SubMsg{execMsg(t, f.plain, mint)})
 			require.NoError(t, merr)
 			apply := func(sdk.Context, json.RawMessage) error { return nil }
-			_, err = f.keepers.WasmKeeper.ExecuteXCallback(ctx, xTestRole, f.user, msg, 1_000_000, apply)
+			callbackGas, err = f.keepers.WasmKeeper.ExecuteXCallback(ctx, xTestRole, f.user, msg, 1_000_000, apply)
 		} else {
 			err = f.exec(t, ctx, f.user, f.plain, mint)
 		}
 		require.Error(t, err)
 		codespace, code, _ := sdkioerrors.ABCIInfo(err, false)
-		return result{code, codespace, ctx.GasMeter().GasConsumed()}
+		return result{code, codespace, ctx.GasMeter().GasConsumed(), callbackGas, err.Error()}
 	}
 	for _, inCallback := range []bool{false, true} {
 		require.Equal(t, run(true, inCallback), run(false, inCallback), "in callback: %v", inCallback)
 	}
 
-	// The same holds for a role contract whose message no grant covers, like
-	// x-mint's lifecycle messages sent outside a callback.
+	// A registered role uses the grant decoder outside a callback.
+	// Its error includes the field name. Code, codespace and gas stay equal.
 	roleRun := func(base bool) result {
 		f := newXFixtureOn(t, base)
 		ctx := f.ctx.WithGasMeter(sdk.NewGasMeter(10_000_000))
@@ -445,7 +445,12 @@ func TestXGrantNoRoleMatchesBase(t *testing.T) {
 		err := f.exec(t, ctx, f.user, f.system, msg)
 		require.Error(t, err)
 		codespace, code, _ := sdkioerrors.ABCIInfo(err, false)
-		return result{code, codespace, ctx.GasMeter().GasConsumed()}
+		want := "dispatch: submessages: unknown message from the contract"
+		if !base {
+			want = `dispatch: submessages: json: unknown field "mint_module": unknown message from the contract`
+		}
+		require.EqualError(t, err, want)
+		return result{code: code, codespace: codespace, gas: ctx.GasMeter().GasConsumed()}
 	}
 	require.Equal(t, roleRun(true), roleRun(false))
 	require.EqualValues(t, types.ErrUnknownMsg.ABCICode(), run(true, false).code)
