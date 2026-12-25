@@ -41,10 +41,13 @@ type Releaser struct {
 	Limiter *rate.Limiter
 }
 
-// Above deletes the heights above keep. from is the lowest height above keep
-// whose commit info an earlier call has already deleted. The commit info of
-// last stays, because it identifies the database.
+// Above deletes the heights above keep. from is the previous keep
+// height, or an upper bound on the first pass. Preserve the commit info of
+// last because it identifies the database.
 func (r Releaser) Above(ctx context.Context, keep, from, last int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	d := r.deleter(ctx)
 	names, err := storeNames(r.DB)
 	if err != nil {
@@ -55,7 +58,7 @@ func (r Releaser) Above(ctx context.Context, keep, from, last int64) error {
 			return errors.Join(fmt.Errorf("release store %q above height %d: %w", store, keep, err), d.close())
 		}
 	}
-	for h := keep + 1; h < from; h++ {
+	for h := keep + 1; h <= min(from, last+1); h++ {
 		if h == last {
 			continue
 		}

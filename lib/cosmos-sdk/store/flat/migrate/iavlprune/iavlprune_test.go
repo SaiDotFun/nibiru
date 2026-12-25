@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
@@ -254,9 +255,10 @@ func TestReleaseShrinksTheDatabase(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 			states := chain(t, db, 16<<10)
+			// An iterator used to find the bounds pins the old Pebble files.
+			// All keys in this fixture fall within these explicit bounds.
+			compact := func() { require.NoError(t, db.Compact([]byte{0}, []byte{0xff})) }
 			size := func() (bytes int64) {
-				// Only a full compaction makes the size independent of timing.
-				require.NoError(t, db.Compact(nil, nil))
 				require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 					if err != nil || !slices.Contains([]string{".sst", ".ldb"}, filepath.Ext(path)) {
 						return err
@@ -272,14 +274,27 @@ func TestReleaseShrinksTheDatabase(t *testing.T) {
 				}))
 				return bytes
 			}
+			// Pebble removes obsolete files asynchronously after compaction.
+			shrunk := func(before int64) int64 {
+				t.Helper()
+				compact()
+				deadline := time.Now().Add(5 * time.Second)
+				after := size()
+				for after >= before*3/4 && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+					after = size()
+				}
+				require.Less(t, after, before*3/4)
+				return after
+			}
+			compact()
 			before := size()
 			r := Releaser{DB: db}
 			require.NoError(t, r.FastIndex(t.Context()))
 			require.NoError(t, r.Above(t.Context(), 25, last+2, last))
-			above := size()
-			require.Less(t, above, before*3/4)
+			above := shrunk(before)
 			require.NoError(t, r.Below(t.Context(), 20))
-			require.Less(t, size(), above*3/4)
+			shrunk(above)
 			requireKept(t, db, states, 20, 25, true)
 		})
 	}
