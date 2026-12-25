@@ -33,6 +33,7 @@ import (
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/evm/rpc/pubsub"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -532,4 +533,37 @@ func TestUninstallFirstFilterKeepsOthers(t *testing.T) {
 	<-uninstalled
 	node.publishTx(t, 0)
 	requireLogs(t, api, second, 1)
+}
+
+// leaveRecorder reports each subscriber that leaves the event bus.
+type leaveRecorder struct {
+	pubsub.EventBus
+	left chan struct{}
+}
+
+func (r leaveRecorder) Subscribe(name string) (<-chan coretypes.ResultEvent, pubsub.UnsubscribeFunc, error) {
+	ch, unsubscribe, err := r.EventBus.Subscribe(name)
+	return ch, func() {
+		unsubscribe()
+		r.left <- struct{}{}
+	}, err
+}
+
+func TestUninstallEndsPendingTxWorker(t *testing.T) {
+	api, _ := newFiltersAPIOnNode(t, func() error { return nil })
+	left := make(chan struct{}, 2)
+	api.events.EventBus = leaveRecorder{api.events.EventBus, left}
+	first := api.NewPendingTransactionFilter()
+	second := api.NewPendingTransactionFilter()
+
+	// The topic stays open for the second filter.
+	require.True(t, api.UninstallFilter(first))
+	select {
+	case <-left:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "the worker did not return")
+	}
+	_, err := api.GetFilterChanges(second)
+	require.NoError(t, err)
+	require.Empty(t, left)
 }
