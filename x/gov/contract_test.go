@@ -452,3 +452,72 @@ func TestActivationNeedsTheDeposits(t *testing.T) {
 	require.NoError(t, p.app.BankKeeper.BurnCoins(p.ctx[0], govtypes.ModuleName, unibi(1_001)))
 	require.ErrorContains(t, p.k.records(p.ctx[0], discard), "less than its deposits")
 }
+
+type rejectRefund struct {
+	govtypes.BankKeeper
+	recipient sdk.AccAddress
+}
+
+func (b rejectRefund) SendCoinsFromModuleToAccount(ctx sdk.Context, module string, to sdk.AccAddress, amount sdk.Coins) error {
+	if to.Equals(b.recipient) {
+		return fmt.Errorf("refund unavailable")
+	}
+	return b.BankKeeper.SendCoinsFromModuleToAccount(ctx, module, to, amount)
+}
+
+func TestEndBlockContinuesAfterFailedRefund(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	// One more depositor than fits in the first refund page.
+	_, addrs := testutil.PrivKeyAddressPairs(52)
+	slices.SortFunc(addrs, func(a, b sdk.AccAddress) int { return strings.Compare(a.String(), b.String()) })
+	proposers := addrs[:2]
+	params := chain.GovKeeper.GetParams(ctx)
+	params.BurnProposalDepositPrevote = false
+	params.MinInitialDepositRatio = "0"
+	require.NoError(t, chain.GovKeeper.SetParams(ctx, params))
+	msgs := govkeeper.NewMsgServerImpl(chain.GovKeeper)
+	var ids []uint64
+	for _, proposer := range proposers {
+		require.NoError(t, testapp.FundAccount(chain.BankKeeper, ctx, proposer, unibi(10)))
+		msg, err := v1.NewMsgSubmitProposal(nil, unibi(10), proposer.String(), "ipfs://x", "title", "summary")
+		require.NoError(t, err)
+		res, err := msgs.SubmitProposal(ctx, msg)
+		require.NoError(t, err)
+		ids = append(ids, res.ProposalId)
+	}
+
+	for _, addr := range addrs[2:] {
+		require.NoError(t, testapp.FundAccount(chain.BankKeeper, ctx, addr, unibi(1)))
+		_, err := msgs.Deposit(ctx, v1.NewMsgDeposit(addr, ids[0], unibi(1)))
+		require.NoError(t, err)
+	}
+
+	// Expired deposit periods need a registered staking role but never query it.
+	code, err := os.ReadFile("../../app/testdata/ext_raw_fixture.wasm")
+	require.NoError(t, err)
+	wasm := wasmkeeper.NewGovPermissionKeeper(&chain.WasmKeeper)
+	creator := authtypes.NewModuleAddress("x-staking-fixture")
+	id, _, err := wasm.Create(ctx, creator, code, nil)
+	require.NoError(t, err)
+	addr, _, err := wasm.Instantiate(ctx, id, creator, nil, []byte("{}"), "fixture", nil)
+	require.NoError(t, err)
+	require.NoError(t, chain.WasmKeeper.RegisterXContract(ctx, stakingRole, addr))
+	k := NewKeeper(chain.AppCodec(), chain.GovKeeper, rejectRefund{chain.BankKeeper, addrs[len(addrs)-1]},
+		&chain.WasmKeeper, chain.GetKey(govtypes.StoreKey), chain.GetKey(wasmtypes.StoreKey), ContractWasm)
+	require.NoError(t, k.ActivateContract(ctx))
+	ctx = ctx.WithBlockTime(ctx.BlockTime().Add(*params.MaxDepositPeriod))
+	k.EndBlock(ctx)
+
+	state, err := k.contractGenesis(ctx)
+	require.NoError(t, err)
+	require.Len(t, state.Proposals, 1)
+	require.Equal(t, ids[0], state.Proposals[0].Id)
+	require.Equal(t, v1.StatusFailed, state.Proposals[0].Status)
+	require.Len(t, state.Deposits, 51)
+	for _, deposit := range state.Deposits {
+		require.Equal(t, ids[0], deposit.ProposalId)
+	}
+	require.Equal(t, unibi(60), chain.BankKeeper.GetAllBalances(ctx, authtypes.NewModuleAddress(govtypes.ModuleName)))
+	require.True(t, chain.BankKeeper.GetAllBalances(ctx, proposers[0]).Empty())
+	require.Equal(t, unibi(10), chain.BankKeeper.GetAllBalances(ctx, proposers[1]))
+}

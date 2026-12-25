@@ -24,8 +24,8 @@ authorities keep their addresses.
 - A rejected transaction reports a Wasm error code instead of an x/gov code.
 - Queries list votes and deposits by address text instead of address bytes.
 - If a close step fails, the adapter records the proposal as failed and
-  continues with the next due proposal. Completed pages stand. Unpaid
-  deposits stay in the module account with their depositor records. If the
+  continues with the next due proposal. All pages of the failed close roll
+  back together. Deposits stay in the module account with their records. If the
   result cannot be saved, the adapter stops until the next block.
 
 ## Tests
