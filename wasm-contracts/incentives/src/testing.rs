@@ -360,13 +360,11 @@ mod integration_test {
         .unwrap();
     }
 
-    /// Rewards earned in a counted epoch survive the withdrawal of the lock,
-    /// whichever account sends the unlock and the withdrawal.
+    /// Rewards earned in a counted epoch survive the withdrawal of the lock.
     #[test]
     fn withdrawn_lock_keeps_earned_rewards() -> TestResult {
         let TestDeps { mut app, contracts } = app()?;
         let alice = Addr::unchecked(addr!("alice"));
-        let bob = Addr::unchecked(addr!("bob"));
         let atoms = [Coin::new(1_000u128, "ATOM")];
         mint(&mut app, &Addr::unchecked(ADDR_ROOT), &atoms);
         mint_and_lock(
@@ -393,14 +391,14 @@ mod integration_test {
         execute_lockup(
             &mut app,
             &contracts,
-            &bob,
+            &alice,
             lockup::msgs::ExecuteMsg::InitiateUnlock { id: 1 },
         );
         app.update_block(|block| block.height += 30);
         execute_lockup(
             &mut app,
             &contracts,
-            &bob,
+            &alice,
             lockup::msgs::ExecuteMsg::WithdrawFunds { id: 1 },
         );
 

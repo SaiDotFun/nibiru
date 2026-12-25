@@ -47,7 +47,7 @@ pub fn execute(
 pub(crate) fn execute_withdraw_funds(
     deps: DepsMut,
     env: Env,
-    _info: MessageInfo,
+    info: MessageInfo,
     id: u64,
 ) -> Result<Response, ContractError> {
     let locks = locks();
@@ -58,6 +58,9 @@ pub(crate) fn execute_withdraw_funds(
     let lock =
         locks.update(deps.storage, id, |lock| -> Result<_, ContractError> {
             let mut lock = lock.ok_or(ContractError::NotFound(id))?;
+            if info.sender != lock.owner {
+                return Err(ContractError::Unauthorized);
+            }
             match lock.state(env.block.height) {
                 LockState::Matured => {
                     tx_msgs.push(
@@ -87,7 +90,7 @@ pub(crate) fn execute_withdraw_funds(
 pub(crate) fn execute_initiate_unlock(
     deps: DepsMut,
     env: Env,
-    _info: MessageInfo,
+    info: MessageInfo,
     id: u64,
 ) -> Result<Response, ContractError> {
     let locks = locks();
@@ -96,6 +99,9 @@ pub(crate) fn execute_initiate_unlock(
     let lock =
         locks.update(deps.storage, id, |lock| -> Result<_, ContractError> {
             let mut lock = lock.ok_or(ContractError::NotFound(id))?;
+            if info.sender != lock.owner {
+                return Err(ContractError::Unauthorized);
+            }
 
             match lock.state(env.block.height) {
                 LockState::FundedPreUnlock => {
