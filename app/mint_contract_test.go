@@ -160,6 +160,9 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 }
 
 func TestMintStaysNativeOnUnregisteredGenesis(t *testing.T) {
+	for _, upgrade := range upgrades.AllUpgrades {
+		require.NotEqual(t, "x-mint-wasm", upgrade.UpgradeName)
+	}
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	require.False(t, chain.UpgradeKeeper.HasHandler(upgrades.UpgradeMintWasm.UpgradeName))
 	metered := ctx.WithGasMeter(sdk.NewGasMeter(10_000))
