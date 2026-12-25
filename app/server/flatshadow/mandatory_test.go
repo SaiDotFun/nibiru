@@ -50,7 +50,7 @@ func TestMandatoryReplay(t *testing.T) {
 		State []string
 	}
 	var want []outcome
-	for _, test := range []string{"direct", "missing", "empty", "wrong-name", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "broken-copy", "damaged-active", "past", "history-missing", "history-mismatch"} {
+	for _, test := range []string{"direct", "missing", "empty", "wrong-name", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "rejected-left", "rejected-again", "broken-copy", "damaged-active", "past", "history-missing", "history-mismatch"} {
 		t.Run(test, func(t *testing.T) {
 			home := t.TempDir()
 			r := n.in(filepath.Join(home, "data"))
@@ -93,6 +93,13 @@ func TestMandatoryReplay(t *testing.T) {
 			case "unowned":
 				move(ownedFile)
 			case "marker-only", "differs":
+				write(differsFile, []byte("mismatch"))
+			case "rejected-left", "rejected-again":
+				saved := filepath.Join(r.dir, "flat-rejected")
+				require.NoError(t, os.Mkdir(saved, 0700))
+				if test == "rejected-again" {
+					require.NoError(t, os.Mkdir(filepath.Join(saved, "flat.db"), 0700))
+				}
 				write(differsFile, []byte("mismatch"))
 			case "broken-copy":
 				damage()

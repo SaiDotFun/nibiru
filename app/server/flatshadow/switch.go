@@ -591,7 +591,33 @@ func (s *Shadow) preserveCopy(active bool) error {
 	}
 	err = os.Mkdir(saved, 0700)
 	if errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("previous rejected copy retained at %s, refusing repeated rebuild", saved)
+		// A crash can leave the first rejection half moved. Never depend on
+		// that directory being empty, or remove an unowned database.
+		owned, ownErr := s.owned()
+		if ownErr != nil {
+			return ownErr
+		}
+		used, usedErr := exists(filepath.Join(s.dataDir, usedFile))
+		if usedErr != nil {
+			return usedErr
+		}
+		retained, statErr := exists(filepath.Join(saved, "flat.db"))
+		if statErr != nil {
+			return statErr
+		}
+		if retained && owned && !active && !used {
+			if err := s.discard(); err != nil {
+				return err
+			}
+			if err := os.RemoveAll(filepath.Join(s.dataDir, journalDir)); err != nil {
+				return err
+			}
+			if err := os.Remove(filepath.Join(s.dataDir, differsFile)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			return syncDir(s.dataDir)
+		}
+		saved, err = os.MkdirTemp(s.dataDir, "flat-rejected-")
 	}
 	if err != nil {
 		return err
