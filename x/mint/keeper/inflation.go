@@ -87,13 +87,10 @@ func (k Keeper) readInflationRate(ctx sdk.Context, mintDenom string) (sdkmath.Le
 		return sdkmath.LegacyZeroDec(), nil
 	}
 
-	params, err := k.readParams(ctx)
-	if err != nil {
-		return sdkmath.LegacyDec{}, err
-	}
+	// Keep the two native parameter reads separate to preserve query gas.
 	return provision.
-		MulInt64(int64(params.EpochsPerPeriod)).
-		MulInt64(int64(params.PeriodsPerYear)).
+		MulInt64(int64(k.GetParams(ctx).EpochsPerPeriod)).
+		MulInt64(int64(k.GetParams(ctx).PeriodsPerYear)).
 		Quo(sdkmath.LegacyNewDecFromInt(supply)).
 		Mul(sdkmath.LegacyNewDec(100)), nil
 }
@@ -104,7 +101,8 @@ func (k Keeper) readEpochMintProvision(ctx sdk.Context) (sdkmath.LegacyDec, erro
 		err := k.queryContract(ctx, []byte(`{"epoch_mint_provision":{}}`), &provision)
 		return provision, err
 	}
-	return mint.CalculateEpochMintProvision(k.GetParams(ctx), k.CurrentPeriod.Peek(ctx)), nil
+	period := k.CurrentPeriod.Peek(ctx)
+	return mint.CalculateEpochMintProvision(k.GetParams(ctx), period), nil
 }
 
 // legacyEpoch replays blocks before registration.

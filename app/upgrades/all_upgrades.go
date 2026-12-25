@@ -66,7 +66,6 @@ var AllUpgrades = []Upgrade{
 	Upgrade2_25_0,
 	NewVanillaUpgrade("v2.26.0"),
 	Upgrade2_27_0,
-	UpgradeMintWasm,
 }
 
 // HandlerImpl is a struct wrapper for custom upgrade handler implementations.
