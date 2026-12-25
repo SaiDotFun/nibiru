@@ -432,7 +432,7 @@ func (bs *BlockStore) PruneBlocks(height int64, state sm.State) (uint64, int64, 
 
 		// flush every 1000 blocks to avoid batches becoming too large
 		if pruned%1000 == 0 && pruned > 0 {
-			err := flush(batch, h)
+			err := flush(batch, h+1)
 			if err != nil {
 				return 0, -1, err
 			}
