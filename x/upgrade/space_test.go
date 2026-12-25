@@ -2,6 +2,9 @@ package upgrade_test
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,6 +43,31 @@ func TestUpgradeSpaceNotice(t *testing.T) {
 	require.Panics(t, func() { begin(2000) })
 	require.Contains(t, buf.String(), "BINARY UPDATED BEFORE TRIGGER")
 	require.NotContains(t, buf.String(), notice)
+	got, found := s.keeper.GetUpgradePlan(ctx)
+	require.True(t, found)
+	require.Equal(t, plan, got)
+}
+
+// TestUpgradeSpaceNoticeDiskError checks that a failed disk query costs one
+// error line and never stops the block or changes the plan.
+func TestUpgradeSpaceNoticeDiskError(t *testing.T) {
+	s := setupTest(t, 10, nil)
+	info, err := s.keeper.GetUpgradeInfoPath()
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(filepath.Dir(info)))
+	plan := types.Plan{Name: "future", Height: 3000}
+	require.NoError(t, s.keeper.ScheduleUpgrade(s.ctx, plan))
+	var buf bytes.Buffer
+	ctx := s.ctx.WithLogger(log.NewTMJSONLoggerNoTS(&buf))
+	for height := int64(11); height <= 12; height++ {
+		ctx = ctx.WithBlockHeight(height)
+		require.NotPanics(t, func() {
+			s.module.BeginBlock(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
+		})
+	}
+	require.Equal(t, 1, strings.Count(buf.String(), "\n"), buf.String())
+	require.Contains(t, buf.String(), `"level":"error"`)
+	require.Contains(t, buf.String(), "cannot check free disk space before upgrade")
 	got, found := s.keeper.GetUpgradePlan(ctx)
 	require.True(t, found)
 	require.Equal(t, plan, got)
