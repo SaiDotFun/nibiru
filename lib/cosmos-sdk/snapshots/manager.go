@@ -322,6 +322,7 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 
 	dir := m.store.pathSnapshot(snapshot.Height, snapshot.Format)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
+		m.endLocked()
 		return sdkerrors.Wrapf(err, "failed to create snapshot directory %q", dir)
 	}
 
@@ -405,8 +406,10 @@ func (m *Manager) doRestoreSnapshot(
 	// payloadReader reads an extension payload for extension snapshotter, it returns `io.EOF` at extension boundaries.
 	payloadReader := func() ([]byte, error) {
 		nextItem.Reset()
-		if err := streamReader.ReadMsg(&nextItem); err != nil {
+		if err := streamReader.ReadMsg(&nextItem); err == io.EOF {
 			return nil, err
+		} else if err != nil {
+			return nil, fmt.Errorf("%w: %w", types.ErrInvalidSnapshot, err)
 		}
 		payload := nextItem.GetExtensionPayload()
 		if payload == nil {
@@ -437,43 +440,48 @@ func (m *Manager) doRestoreSnapshot(
 		return sdkerrors.Wrap(err, "multistore restore")
 	}
 
+	// Only a VerifiedSnapshotter can start over with another snapshot.
+	errContent := types.ErrInvalidSnapshot
+	if !isVerified {
+		errContent = sdkerrors.Wrap(sdkerrors.ErrLogic, "restart state sync with a fresh application database")
+	}
 	restored := make(map[string]bool, len(m.extensions))
 	for nextItem.Item != nil {
 		metadata := nextItem.GetExtension()
 		if metadata == nil {
-			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "unknown snapshot item %T", nextItem.Item)
+			return sdkerrors.Wrapf(errContent, "unknown snapshot item %T", nextItem.Item)
 		}
 		extension, ok := m.extensions[metadata.Name]
 		if !ok {
-			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "unknown extension snapshotter %s", metadata.Name)
+			return sdkerrors.Wrapf(errContent, "unknown extension snapshotter %s", metadata.Name)
 		}
 		if restored[metadata.Name] {
-			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "duplicate extension %s", metadata.Name)
+			return sdkerrors.Wrapf(errContent, "duplicate extension %s", metadata.Name)
 		}
 		if !IsFormatSupported(extension, metadata.Format) {
-			return sdkerrors.Wrapf(types.ErrUnknownFormat, "format %v for extension %s", metadata.Format, metadata.Name)
+			return sdkerrors.Wrapf(errContent, "unknown format %v for extension %s", metadata.Format, metadata.Name)
 		}
 
 		if err := extension.RestoreExtension(snapshot.Height, metadata.Format, payloadReader); err != nil {
+			if !isVerified && errors.Is(err, types.ErrInvalidSnapshot) {
+				return sdkerrors.Wrapf(errContent, "extension %s restore: %v", metadata.Name, err)
+			}
 			return sdkerrors.Wrapf(err, "extension %s restore", metadata.Name)
 		}
 
 		if nextItem.GetExtensionPayload() != nil {
-			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "extension %s left unread payloads", metadata.Name)
+			return sdkerrors.Wrapf(errContent, "extension %s left unread payloads", metadata.Name)
 		}
 		restored[metadata.Name] = true
 	}
 	for _, name := range m.sortedExtensionNames() {
 		if !restored[name] {
-			if !isVerified {
-				return sdkerrors.Wrapf(sdkerrors.ErrLogic, "missing extension %s", name)
-			}
-			return sdkerrors.Wrapf(types.ErrInvalidSnapshot, "no extension %s", name)
+			return sdkerrors.Wrapf(errContent, "missing extension %s", name)
 		}
 	}
 	// The compressed stream can end while the offer still lists more chunks.
 	if opened := streamReader.chunkReader.opened; opened != snapshot.Chunks {
-		return sdkerrors.Wrapf(types.ErrInvalidSnapshot, "stream ended after %d of %d chunks", opened, snapshot.Chunks)
+		return sdkerrors.Wrapf(errContent, "stream ended after %d of %d chunks", opened, snapshot.Chunks)
 	}
 	if isVerified {
 		return verified.FinishRestore()
