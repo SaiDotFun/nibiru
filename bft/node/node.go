@@ -1116,3 +1116,16 @@ func makeNodeInfo(
 	err := nodeInfo.Validate()
 	return nodeInfo, err
 }
+
+func checkStateSyncTempDir(dir string) error {
+	if dir != "" {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("statesync.temp_dir %q is not usable: %w", dir, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("statesync.temp_dir %q is not a directory", dir)
+		}
+	}
+	return nil
+}
