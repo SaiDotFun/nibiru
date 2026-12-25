@@ -233,11 +233,12 @@ func simulateMsgSubmitProposal(ak types.AccountKeeper, bk types.BankKeeper, k *k
 
 		opMsg := simtypes.NewOperationMsg(msg, true, "", nil)
 
-		// get the submitted proposal ID
-		proposalID, err := k.GetProposalID(ctx)
+		// GetProposalID returns the ID of the next proposal, not the submitted one
+		nextProposalID, err := k.GetProposalID(ctx)
 		if err != nil {
 			return simtypes.NoOpMsg(types.ModuleName, msg.Type(), "unable to generate proposalID"), nil, err
 		}
+		proposalID := nextProposalID - 1
 
 		// 2) Schedule operations for votes
 		// 2.1) first pick a number of people to vote.
@@ -251,7 +252,7 @@ func simulateMsgSubmitProposal(ak types.AccountKeeper, bk types.BankKeeper, k *k
 		whoVotes = whoVotes[:numVotes]
 		votingPeriod := k.GetParams(ctx).VotingPeriod
 
-		fops := make([]simtypes.FutureOperation, numVotes+1)
+		fops := make([]simtypes.FutureOperation, numVotes)
 		for i := 0; i < numVotes; i++ {
 			whenVote := ctx.BlockHeader().Time.Add(time.Duration(r.Int63n(int64(votingPeriod.Seconds()))) * time.Second)
 			fops[i] = simtypes.FutureOperation{
@@ -340,6 +341,11 @@ func operationSimulateMsgVote(ak types.AccountKeeper, bk types.BankKeeper, k *ke
 			}
 		default:
 			proposalID = uint64(proposalIDInt)
+			// Voting may not have started yet, or may be over
+			proposal, ok := k.GetProposal(ctx, proposalID)
+			if !ok || proposal.Status != v1.StatusVotingPeriod {
+				return simtypes.NoOpMsg(types.ModuleName, TypeMsgVote, "proposal is not in its voting period"), nil, nil
+			}
 		}
 
 		option := randomVotingOption(r)

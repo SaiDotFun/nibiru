@@ -142,7 +142,7 @@ func TestSimulateMsgSubmitProposal(t *testing.T) {
 
 	// execute operation
 	op := simulation.SimulateMsgSubmitProposal(suite.AccountKeeper, suite.BankKeeper, suite.GovKeeper, MockWeightedProposals{3}.MsgSimulatorFn())
-	operationMsg, _, err := op(r, app.BaseApp, ctx, accounts, "")
+	operationMsg, votes, err := op(r, app.BaseApp, ctx, accounts, "")
 	require.NoError(t, err)
 
 	var msg v1.MsgSubmitProposal
@@ -154,6 +154,23 @@ func TestSimulateMsgSubmitProposal(t *testing.T) {
 	require.NotEqual(t, len(msg.InitialDeposit), 0)
 	require.Equal(t, "560969stake", msg.InitialDeposit[0].String())
 	require.Equal(t, simulation.TypeMsgSubmitProposal, sdk.MsgTypeURL(&msg))
+
+	// The scheduled votes do nothing until the voting period of the submitted
+	// proposal starts.
+	require.NotEmpty(t, votes)
+	voteMsg, _, err := votes[0].Op(r, app.BaseApp, ctx, accounts, "")
+	require.NoError(t, err)
+	require.False(t, voteMsg.OK)
+
+	proposal, found := suite.GovKeeper.GetProposal(ctx, 1)
+	require.True(t, found)
+	suite.GovKeeper.ActivateVotingPeriod(ctx, proposal)
+	for _, vote := range votes {
+		voteMsg, _, err := vote.Op(r, app.BaseApp, ctx, accounts, "")
+		require.NoError(t, err)
+		require.True(t, voteMsg.OK, voteMsg.Comment)
+	}
+	require.Len(t, suite.GovKeeper.GetVotes(ctx, proposal.Id), len(votes))
 }
 
 // TestSimulateMsgSubmitProposal tests the normal scenario of a valid message of type TypeMsgSubmitProposal.
