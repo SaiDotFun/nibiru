@@ -360,7 +360,6 @@ mod integration_test {
         .unwrap();
     }
 
-    /// Rewards earned in a counted epoch survive the withdrawal of the lock.
     #[test]
     fn late_claim_uses_the_locks_at_epoch_end() -> TestResult {
         let TestDeps { mut app, contracts } = app()?;
@@ -412,6 +411,7 @@ mod integration_test {
         Ok(())
     }
 
+    /// Rewards earned in a counted epoch survive the withdrawal of the lock.
     #[test]
     fn withdrawn_lock_keeps_earned_rewards() -> TestResult {
         let TestDeps { mut app, contracts } = app()?;

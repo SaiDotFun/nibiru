@@ -25,12 +25,16 @@ pub enum QueryMsg {
     },
     LocksByDenomBetween {
         denom: String,
+        /// Count locks started by this block and evaluate their remaining
+        /// duration at this height (the epoch end for incentives).
         locked_before: u64,
         unlocking_after: u64,
     },
     LocksByDenomAndAddressBetween {
         denom: String,
         address: String,
+        /// Count locks started by this block and evaluate their remaining
+        /// duration at this height (the epoch end for incentives).
         locked_before: u64,
         unlocking_after: u64,
     },
