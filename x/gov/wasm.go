@@ -11,7 +11,7 @@ import (
 )
 
 // ContractWasmSHA256 is the checksum of the optimized x-gov artifact.
-const ContractWasmSHA256 = "f0268390f1a338ffa6a34c12c0301b123bb04ed6c227fb96fe8b793831286855"
+const ContractWasmSHA256 = "4406c250c39c7b3f55133eb110e5f33cce8a40af3d2e49a93a158f16f5a9f182"
 
 //go:embed x_gov.wasm.gz
 var contractWasmGz []byte
