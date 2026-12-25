@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
-	"github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	cmtstore "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/store"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
@@ -33,16 +33,19 @@ func TestStatusOffline(t *testing.T) {
 	for _, engine := range []dbm.BackendType{dbm.GoLevelDBBackend, dbm.PebbleDBBackend} {
 		t.Run(string(engine), func(t *testing.T) {
 			home := t.TempDir()
-			cfg := config.DefaultConfig().SetRoot(home)
+			cfg := cmtcfg.DefaultConfig().SetRoot(home)
 			cfg.DBBackend, cfg.DBPath = string(engine), "custom"
 			dir := cfg.DBDir()
 			out, err := cliCommand("init", "test", "--chain-id=nibiru-localnet-0", "--home", home).CombinedOutput()
 			require.NoError(t, err, "%s", out)
-			config.WriteConfigFile(filepath.Join(home, "config", "config.toml"), cfg)
+			cmtcfg.WriteConfigFile(filepath.Join(home, "config", "config.toml"), cfg)
 			require.NoError(t, os.WriteFile(filepath.Join(home, "config", "client.toml"), []byte("node = \"tcp://localhost:0\"\n"), 0600))
 			run := func(args ...string) ([]byte, error) {
 				cmd := cliCommand(append([]string{"status", "--home", home}, args...)...)
-				cmd.Env = []string{envRunCLI + "=1", "HOME=" + home, "TMPDIR=" + home, "LD_LIBRARY_PATH=" + os.Getenv("LD_LIBRARY_PATH")}
+				cmd.Env = []string{
+					envRunCLI + "=1", "HOME=" + home, "TMPDIR=" + home,
+					"GOCOVERDIR=" + t.TempDir(), "LD_LIBRARY_PATH=" + os.Getenv("LD_LIBRARY_PATH"),
+				}
 				return cmd.CombinedOutput()
 			}
 			wantError := func(text string, args ...string) {
@@ -130,10 +133,10 @@ func TestStatusRPC(t *testing.T) {
 	}
 }
 
-func testStatusDuringRestart(t *testing.T, cfg *config.Config) {
+func testStatusDuringRestart(t *testing.T, cfg *cmtcfg.Config) {
 	// BFT opens state immediately after blockstore. Stop there, before genesis.
 	require.NoError(t, os.WriteFile(filepath.Join(cfg.DBDir(), "state.db"), nil, 0600))
-	reader, err := config.OpenDBReadOnly("blockstore", cfg)
+	reader, err := cmtcfg.OpenDBReadOnly("blockstore", cfg)
 	require.NoError(t, err)
 	closeReader := sync.OnceFunc(func() { require.NoError(t, reader.Close()) })
 	defer closeReader()

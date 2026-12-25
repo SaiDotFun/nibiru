@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/rpc"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
@@ -24,7 +24,7 @@ func statusCommand() *cobra.Command {
 		}
 		// Cosmovisor checks after exit, when BFT has saved U and the app is still at U-1.
 		cfg := server.GetServerContextFromCmd(cmd).Config
-		db, err := config.OpenDBReadOnly("blockstore", cfg)
+		db, err := cmtcfg.OpenDBReadOnly("blockstore", cfg)
 		if err != nil {
 			return fmt.Errorf("open offline block store: %w", err)
 		}
