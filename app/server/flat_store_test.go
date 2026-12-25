@@ -82,7 +82,7 @@ func TestScheduledIgnoresLocalOverrides(t *testing.T) {
 	ctx.Viper.Set(flatshadow.StoreFlag, true)
 	ctx.Viper.Set(flatshadow.Flag, true)
 	require.NoError(t, chooseStore(ctx, true))
-	require.Empty(t, ctx.Viper.GetIntSlice(sdkserver.FlagUnsafeSkipUpgrades))
+	require.Equal(t, []int{8}, ctx.Viper.GetIntSlice(sdkserver.FlagUnsafeSkipUpgrades), "the keeper filters skips by plan name")
 	require.Zero(t, ctx.Viper.GetInt64(flatshadow.SwitchFlag))
 	require.False(t, ctx.Viper.GetBool(flatshadow.StoreFlag))
 	require.False(t, ctx.Viper.GetBool(flatshadow.Flag))

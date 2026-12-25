@@ -25,6 +25,11 @@ func BeginBlocker(k *keeper.Keeper, ctx sdk.Context, _ sdk.RequestBeginBlock) {
 		panic(err)
 	}
 	plan, found := k.GetUpgradePlan(ctx)
+	skip := k.IsSkipHeight(ctx.BlockHeight())
+	if skip && found && keeper.MandatoryFlatPlan != "" && plan.Name == keeper.MandatoryFlatPlan {
+		ctx.Logger().Info("ignoring local skip for mandatory upgrade", "height", plan.Height)
+		skip = false
+	}
 
 	if !k.DowngradeVerified() {
 		k.SetDowngradeVerified(true)
@@ -33,7 +38,7 @@ func BeginBlocker(k *keeper.Keeper, ctx sdk.Context, _ sdk.RequestBeginBlock) {
 		// 1. If there is no scheduled upgrade.
 		// 2. If the plan is not ready.
 		// 3. If the plan is ready and skip upgrade height is set for current height.
-		if !found || !plan.ShouldExecute(ctx) || (plan.ShouldExecute(ctx) && k.IsSkipHeight(ctx.BlockHeight())) {
+		if !found || !plan.ShouldExecute(ctx) || (plan.ShouldExecute(ctx) && skip) {
 			lastAppliedPlan, _ := k.GetLastCompletedUpgrade(ctx)
 			if lastAppliedPlan != "" && !k.HasHandler(lastAppliedPlan) {
 				var appVersion uint64
@@ -56,7 +61,7 @@ func BeginBlocker(k *keeper.Keeper, ctx sdk.Context, _ sdk.RequestBeginBlock) {
 	// To make sure clear upgrade is executed at the same block
 	if plan.ShouldExecute(ctx) {
 		// If skip upgrade has been set for current height, we clear the upgrade plan
-		if k.IsSkipHeight(ctx.BlockHeight()) {
+		if skip {
 			skipUpgradeMsg := fmt.Sprintf("UPGRADE \"%s\" SKIPPED at %d: %s", plan.Name, plan.Height, plan.Info)
 			logger.Info(skipUpgradeMsg)
 

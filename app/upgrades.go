@@ -21,6 +21,7 @@ import (
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	upgradekeeper "github.com/NibiruChain/nibiru/v2/x/upgrade/keeper"
 )
 
 var Upgrades = upgrades.AllUpgrades
@@ -68,9 +69,14 @@ func (app *NibiruApp) setUpgradeHandlers() {
 }
 
 func (app *NibiruApp) setUpgradeStoreLoaders() {
-	upgradeInfo, err := app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
-	if err != nil {
-		panic(fmt.Sprintf("failed to read upgrade info from disk: %s", err.Error()))
+	var upgradeInfo upgradetypes.Plan
+	// The isolated flat successor pins an unchanged layout from the committed plan.
+	if upgradekeeper.MandatoryFlatPlan == "" {
+		var err error
+		upgradeInfo, err = app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
+		if err != nil {
+			panic(fmt.Sprintf("failed to read upgrade info from disk: %s", err.Error()))
+		}
 	}
 
 	var changes storetypes.StoreUpgrades

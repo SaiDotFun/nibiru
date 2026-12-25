@@ -3,20 +3,19 @@
 package flatshadow
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+
 	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
-	"github.com/NibiruChain/nibiru/v2/bft/libs/tempfile"
-	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+
+	"github.com/NibiruChain/nibiru/v2/x/upgrade/keeper"
 )
 
-const scheduledName = "e2e-x-upgrade-next"
+const scheduledName = keeper.MandatoryFlatPlan
 
 func init() {
 	scheduled = authorize
@@ -31,56 +30,16 @@ func init() {
 }
 
 // The stopped application, never the handoff file, supplies the switch height.
-func authorize(dir string, source stoppedApp, skipped []int) (int64, error) {
+func authorize(_ string, source stoppedApp, _ []int) (int64, error) {
 	plan, err := committedPlan(source.db)
 	if err != nil {
 		return 0, err
 	}
-	due := plan.Name == scheduledName && plan.Height == source.last.Version+1
-	path := filepath.Join(dir, upgradetypes.UpgradeInfoFilename)
-	raw, err := os.ReadFile(path)
-	if due && (err == nil || os.IsNotExist(err)) {
-		if err := plan.ValidateBasic(); err != nil {
-			return 0, err
-		}
-		// A crash can leave the local handoff missing or stale. Restore it
-		// from the committed plan before the store loader reads it.
-		var local upgradetypes.Plan
-		if json.Unmarshal(raw, &local) != nil || local != plan {
-			raw, err = json.Marshal(plan)
-			if err != nil {
-				return 0, err
-			}
-			if err := tempfile.WriteFileAtomic(path, raw, 0600); err != nil {
-				return 0, err
-			}
-			if err := syncDir(dir); err != nil {
-				return 0, err
-			}
-			raw, err = os.ReadFile(path)
-		}
-	}
-	if os.IsNotExist(err) && !due {
+	if plan.Name != scheduledName || plan.Height != source.last.Version+1 {
 		return 0, nil
 	}
-	if err != nil {
-		return 0, fmt.Errorf("read scheduled handoff: %w", err)
-	}
-	var file upgradetypes.Plan
-	if err := json.Unmarshal(raw, &file); err != nil {
+	if err := plan.ValidateBasic(); err != nil {
 		return 0, err
-	}
-	if !due && file.Name != scheduledName {
-		return 0, nil
-	}
-	if err := file.ValidateBasic(); err != nil {
-		return 0, err
-	}
-	if !due || file.Name != plan.Name || file.Height != plan.Height || file.Info != plan.Info {
-		return 0, fmt.Errorf("flat upgrade requires matching committed plan and handoff at %d", source.last.Version+1)
-	}
-	if slices.Contains(skipped, int(plan.Height)) {
-		return 0, fmt.Errorf("cannot skip flat upgrade at %d", plan.Height)
 	}
 	for _, u := range upgrades.AllUpgrades {
 		if u.UpgradeName != plan.Name {

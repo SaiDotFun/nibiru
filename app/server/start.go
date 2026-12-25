@@ -290,8 +290,7 @@ func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
 // store for this run if the node has switched, whatever the flags say.
 func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 	if flatshadow.ScheduledEnabled() && embedded && ctx.Viper.GetString(flags.FlagChainID) == "nibiru-localnet-0" {
-		// The test successor and the upgrade keeper must follow the same committed plan.
-		ctx.Viper.Set(sdkserver.FlagUnsafeSkipUpgrades, []int{})
+		// Only the committed plan can select the test successor.
 		ctx.Viper.Set(flatshadow.SwitchFlag, int64(0))
 		ctx.Viper.Set(flatshadow.Flag, false)
 		ctx.Viper.Set(flatshadow.StoreFlag, false)

@@ -38,8 +38,9 @@ func TestScheduled(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, height)
 	handoff(plan)
-	_, err = authorize(n.dir, source, nil)
-	require.ErrorContains(t, err, "matching committed plan")
+	height, err = authorize(n.dir, source, nil)
+	require.NoError(t, err)
+	require.Zero(t, height, "a file cannot authorize the switch")
 	n.schedule(plan)
 	n.blocks(1)
 	require.NoError(t, n.db.Close())
@@ -60,11 +61,9 @@ func TestScheduled(t *testing.T) {
 		flat, err := start(switchAt)
 		require.NoError(t, err)
 		require.True(t, flat)
-		raw, err := os.ReadFile(path)
-		require.NoError(t, err)
-		var restored upgradetypes.Plan
-		require.NoError(t, json.Unmarshal(raw, &restored))
-		require.Equal(t, plan, restored)
+		if kind == "missing" {
+			require.NoFileExists(t, path)
+		}
 		flat, err = start()
 		require.NoError(t, err)
 		require.True(t, flat)
