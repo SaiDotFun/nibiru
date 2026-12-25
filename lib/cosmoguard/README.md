@@ -209,6 +209,9 @@ clients also receive an error with their request ID. A batch keeps HTTP
 precedence. A rule with a cooldown can use either named error class. Legacy
 `cacheError: true` requires the cooldown to be disabled.
 
+A cooldown is best effort. CosmoGuard sends a batch reply before it stores the
+cooldown, so a retry within a few milliseconds can reach the node once more.
+
 See [CONFIG.md](./CONFIG.md) for the complete reference.
 
 ## Validate + run

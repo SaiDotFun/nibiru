@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/stretchr/testify/require"
@@ -51,6 +52,9 @@ func (s *GRPCWebTestSuite) SetupSuite() {
 
 	s.NoError(err)
 	cfg.NumValidators = 1
+	cfg.TimeoutCommit = 100 * time.Millisecond
+	cfg.SkipREST = true
+
 	s.cfg = cfg
 
 	s.network, err = network.New(s.T(), s.T().TempDir(), s.cfg)

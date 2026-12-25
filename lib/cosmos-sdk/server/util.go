@@ -27,7 +27,6 @@ import (
 	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	tmnode "github.com/NibiruChain/nibiru/v2/bft/node"
 
 	tmstore "github.com/NibiruChain/nibiru/v2/bft/store"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
@@ -87,9 +86,6 @@ func bindFlags(basename string, cmd *cobra.Command, v *viper.Viper) (err error) 
 	}()
 
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		if f.Name == tmnode.SkipMainnetBuildCheckFlag {
-			return
-		}
 		// Environment variables can't have dashes in them, so bind them to their equivalent
 		// keys with underscores, e.g. --favorite-color to STING_FAVORITE_COLOR
 		err = v.BindEnv(f.Name, fmt.Sprintf("%s_%s", basename, strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))))

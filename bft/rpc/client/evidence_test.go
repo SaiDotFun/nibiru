@@ -132,7 +132,9 @@ func TestBroadcastEvidence_DuplicateVoteEvidence(t *testing.T) {
 
 		status, err := c.Status(context.Background())
 		require.NoError(t, err)
-		err = client.WaitForHeight(c, status.SyncInfo.LatestBlockHeight+2, nil)
+		// The evidence is in the second block from here at the latest. The node
+		// reports a height before it applies that block, so wait for one more.
+		err = client.WaitForHeight(c, status.SyncInfo.LatestBlockHeight+3, pollHeight)
 		require.NoError(t, err)
 
 		ed25519pub := pv.Key.PubKey.(ed25519.PubKey)
