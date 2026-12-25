@@ -1,5 +1,3 @@
-use std::str::FromStr;
-
 use nibiru_std::cw::{
     to_json_binary, Addr, Binary, Coin, Coins, Decimal256, Deps, DepsMut, Empty,
     Env, MessageInfo, Order, Reply, Response, StdError, StdResult, Storage,
@@ -620,7 +618,7 @@ fn check_vote_options(
     let invalid = |what: &str| ContractError::InvalidVote(what.to_owned());
     let mut total = Decimal256::zero();
     for (index, vote) in options.iter().enumerate() {
-        let weight = Decimal256::from_str(&vote.weight)
+        let weight = tally::parse_dec(&vote.weight)
             .map_err(|_| invalid("invalid weight"))?;
         if weight.is_zero() || weight > Decimal256::one() {
             return Err(invalid("invalid weight"));

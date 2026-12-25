@@ -244,7 +244,13 @@ impl Tally {
             }
             // A validator's own delegation was counted above, like any other.
             if let Some(&i) = accounts.get(&voter) {
-                self.validators[i].vote = vote.options;
+                // Keep the original text in the vote and event. Only the
+                // numeric weights need to survive between tally pages.
+                let mut options = vote.options;
+                for option in &mut options {
+                    option.weight = parse_dec(&option.weight)?.to_string();
+                }
+                self.validators[i].vote = options;
             }
         }
         Ok(last)
@@ -330,7 +336,10 @@ fn account(bytes: &[u8]) -> StdResult<Addr> {
 }
 
 /// The SDK also accepts a leading plus sign.
-fn parse_dec(text: &str) -> StdResult<Decimal256> {
+pub(crate) fn parse_dec(text: &str) -> StdResult<Decimal256> {
+    if let Some(fraction) = text.strip_prefix("+.") {
+        return format!("0.{fraction}").parse();
+    }
     text.strip_prefix('+').unwrap_or(text).parse()
 }
 

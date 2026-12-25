@@ -506,6 +506,7 @@ fn votes_are_validated_and_replaced() {
         );
     }
     chain.vote(7, &[(Yes, "1")]).unwrap();
+    chain.vote(7, &[(Yes, "+.5"), (No, "+0.5")]).unwrap();
     let split = [(NoWithVeto, "0.30"), (Abstain, "0.7")];
     let events = chain.vote(7, &split).unwrap();
     assert_eq!(
