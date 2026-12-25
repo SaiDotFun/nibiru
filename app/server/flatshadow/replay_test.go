@@ -1,0 +1,131 @@
+//go:build pebbledb && nibiru_upgrade_e2e_next && nibiru_flat_upgrade
+
+package flatshadow
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	dbm "github.com/cometbft/cometbft-db"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
+	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+)
+
+func TestScheduledReplay(t *testing.T) {
+	successor := app.Upgrades
+	defer func() { app.Upgrades = successor }()
+	app.Upgrades = slices.DeleteFunc(slices.Clone(successor), func(u upgrades.Upgrade) bool { return u.UpgradeName == scheduledName })
+	n := newNode(t)
+	app.Upgrades = successor
+	n.blocks(2)
+	store := n.app.CommitMultiStore().GetKVStore(n.app.GetKey("wasm"))
+	rng := rand.New(rand.NewSource(1))
+	for i := range 10000 {
+		value := make([]byte, 80)
+		rng.Read(value)
+		store.Set(binary.BigEndian.AppendUint32([]byte{0xff}, uint32(i)), value)
+	}
+	plan := upgradetypes.Plan{Name: scheduledName, Height: switchAt, Info: "trial"}
+	n.schedule(plan)
+	n.blocks(switchAt - 3)
+	last := n.app.LastCommitID()
+	raw, err := json.Marshal(plan)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(n.dir, upgradetypes.UpgradeInfoFilename), raw, 0600))
+	require.NoError(t, n.db.Close())
+	var states [2][]string
+	var results [2]*abci.ResponseFinalizeBlock
+	var roots [2][]byte
+	for _, mode := range []string{"iavl", "direct"} {
+		r := n.in(t.TempDir())
+		require.NoError(t, os.CopyFS(r.dir, os.DirFS(n.dir)))
+		start := time.Now()
+		closeStore := r.openReplay(mode != "iavl")
+		require.Equal(t, last, r.app.LastCommitID())
+		var scan time.Duration
+		for i := range 2 {
+			h := int64(switchAt + i)
+			stamp := n.time.Add(time.Duration(i+1) * time.Hour)
+			hash := binary.BigEndian.AppendUint64(make([]byte, 24), uint64(h))
+			req := &abci.RequestFinalizeBlock{Height: h, Time: stamp, Hash: hash, Header: &tmproto.Header{Height: h, Time: stamp, AppHash: r.app.LastCommitID().Hash, LastBlockId: tmproto.BlockID{Hash: r.parent}}}
+			server := r.app.ABCIServer()
+			res, err := server.FinalizeBlock(t.Context(), req)
+			require.NoError(t, err)
+			_, err = server.Commit(t.Context(), &abci.RequestCommit{})
+			require.NoError(t, err)
+			end := time.Now()
+			r.parent = hash
+			require.Equal(t, h, r.app.LastCommitID().Version)
+			require.Equal(t, res.AppHash, r.app.LastCommitID().Hash)
+			t.Logf("%s height=%d elapsed=%s root=%X", mode, h, end.Sub(start)-scan, res.AppHash)
+			root := res.AppHash
+			res.AppHash = nil
+			state := r.state()
+			if i == 1 {
+				// Staking records the previous commitment in the new header.
+				key := stakingtypes.GetHistoricalInfoKey(h)
+				raw := r.app.CommitMultiStore().GetKVStore(r.app.UnsafeFindStoreKey(stakingtypes.StoreKey)).Get(key)
+				var info stakingtypes.HistoricalInfo
+				require.NoError(t, info.Unmarshal(raw))
+				encoded, err := info.Marshal()
+				require.NoError(t, err)
+				require.Equal(t, raw, encoded)
+				require.Equal(t, []byte(req.Header.AppHash), []byte(info.Header.AppHash))
+				idx := slices.Index(state, fmt.Sprintf("staking/%X=%X", key, raw))
+				require.GreaterOrEqual(t, idx, 0)
+				info.Header.AppHash = nil
+				normalized, err := info.Marshal()
+				require.NoError(t, err)
+				state[idx] = fmt.Sprintf("staking/%X=%X", key, normalized)
+			}
+			if mode == "iavl" {
+				states[i], results[i], roots[i] = state, res, root
+			} else {
+				require.Equal(t, results[i], res)
+				require.Equal(t, states[i], state)
+				require.NotEqual(t, roots[i], root)
+			}
+			scan += time.Since(end)
+		}
+		closeStore()
+		if mode == "direct" {
+			require.EqualValues(t, switchAt-1, r.importedAt())
+		}
+	}
+}
+
+func (n *node) openReplay(useFlat bool) func() {
+	t := n.t
+	logger := log.NewNopLogger()
+	if !useFlat {
+		n.openDB()
+		n.app = app.NewNibiruApp(logger, n.db, nil, true, sims.EmptyAppOptions{})
+		return func() { require.NoError(t, n.db.Close()) }
+	}
+	flat, err := ChooseScheduled(t.Context(), n.dir, false, nil, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, logger)
+	require.NoError(t, err)
+	require.True(t, flat)
+	db, err := OpenStore(n.dir, false, logger)
+	require.NoError(t, err)
+	option, err := StoreOption(db, logger)
+	require.NoError(t, err)
+	n.app = app.NewNibiruApp(logger, db, nil, true, sims.EmptyAppOptions{}, option)
+	closeStore, err := CloseStore(n.app)
+	require.NoError(t, err)
+	return func() { require.NoError(t, closeStore()); require.NoError(t, db.Close()) }
+}
