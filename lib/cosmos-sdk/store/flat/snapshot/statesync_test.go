@@ -10,13 +10,13 @@ import (
 	protoio "github.com/cosmos/gogoproto/io"
 	"github.com/stretchr/testify/require"
 
-	"github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/statesync"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
@@ -74,7 +74,7 @@ func newPeer(t *testing.T, n snapshot.TestNode, height int64, value string) *sta
 	require.NoError(t, client.Start())
 	t.Cleanup(func() { _ = client.Stop() })
 	metrics := proxy.NopMetrics()
-	return statesync.NewReactor(*config.DefaultStateSyncConfig(),
+	return statesync.NewReactor(*cmtcfg.DefaultStateSyncConfig(),
 		proxy.NewAppConnSnapshot(client, metrics), proxy.NewAppConnQuery(client, metrics),
 		statesync.NopMetrics())
 }
@@ -86,8 +86,8 @@ func (h headers) AppHash(_ context.Context, height uint64) ([]byte, error) {
 	return h[height], nil
 }
 
-func (h headers) Commit(_ context.Context, height uint64) (*types.Commit, error) {
-	return &types.Commit{Height: int64(height)}, nil
+func (h headers) Commit(_ context.Context, height uint64) (*cmttypes.Commit, error) {
+	return &cmttypes.Commit{Height: int64(height)}, nil
 }
 
 func (h headers) State(_ context.Context, height uint64) (sm.State, error) {
@@ -104,7 +104,7 @@ func TestStateSyncTriesAnotherSnapshot(t *testing.T) {
 		newPeer(t, forged, 8, "forged"),
 		newPeer(t, honest, 7, "honest"),
 	}
-	switches := p2p.MakeConnectedSwitches(config.TestP2PConfig(), len(reactors),
+	switches := p2p.MakeConnectedSwitches(cmtcfg.TestP2PConfig(), len(reactors),
 		func(i int, sw *p2p.Switch) *p2p.Switch {
 			sw.AddReactor("STATESYNC", reactors[i])
 			return sw
