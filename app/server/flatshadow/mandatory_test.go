@@ -1,0 +1,180 @@
+//go:build pebbledb && nibiru_upgrade_e2e_next && nibiru_flat_upgrade
+
+package flatshadow
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
+	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMandatoryReplay(t *testing.T) {
+	successor := app.Upgrades
+	defer func() { app.Upgrades = successor }()
+	app.Upgrades = slices.DeleteFunc(slices.Clone(successor), func(u upgrades.Upgrade) bool { return u.UpgradeName == scheduledName })
+	n := newNode(t)
+	app.Upgrades = successor
+	n.blocks(2)
+	plan := upgradetypes.Plan{Name: scheduledName, Height: switchAt, Info: "committed"}
+	raw, err := json.Marshal(plan)
+	require.NoError(t, err)
+	n.schedule(plan)
+	n.blocks(1)
+	shadow := n.start()
+	n.blocks(1)
+	n.waitFor(shadow)
+	n.blocks(switchAt - 5)
+	n.stopCaughtUp(shadow)
+	initial := n.app.LastCommitID()
+	require.NoError(t, n.db.Close())
+	type outcome struct {
+		ID    types.CommitID
+		State []string
+	}
+	var want []outcome
+	for _, test := range []string{"direct", "missing", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "broken-copy", "damaged-active", "past", "history-missing", "history-mismatch"} {
+		t.Run(test, func(t *testing.T) {
+			home := t.TempDir()
+			r := n.in(filepath.Join(home, "data"))
+			r.t = t
+			require.NoError(t, os.CopyFS(r.dir, os.DirFS(n.dir)))
+			require.NoError(t, os.CopyFS(filepath.Join(r.dir, "wasm"), os.DirFS("data/wasm")))
+			move := func(name string) {
+				require.NoError(t, os.Rename(filepath.Join(r.dir, name), filepath.Join(home, name)))
+			}
+			if test == "direct" || test == "marker-only" || test == "past" {
+				for _, file := range []string{"flat.db", journalDir, ownedFile} {
+					move(file)
+				}
+			}
+			write := func(name string, b []byte) { require.NoError(t, os.WriteFile(filepath.Join(r.dir, name), b, 0600)) }
+			file := upgradetypes.UpgradeInfoFilename
+			write(file, raw)
+			damage := func() {
+				files, err := filepath.Glob(filepath.Join(r.dir, "flat.db", "MANIFEST-*"))
+				require.NoError(t, err)
+				require.NotEmpty(t, files)
+				for _, f := range files {
+					require.NoError(t, os.WriteFile(f, []byte("broken"), 0600))
+				}
+			}
+			opts := sims.AppOptionsMap{flags.FlagHome: home}
+			switch test {
+			case "missing":
+				move(file)
+			case "malformed":
+				write(file, []byte("{"))
+			case "stale":
+				write(file, []byte(`{"name":"e2e-x-upgrade-next","height":99}`))
+			case "skip":
+				opts[sdkserver.FlagUnsafeSkipUpgrades] = []int{switchAt}
+			case "unowned":
+				move(ownedFile)
+			case "marker-only", "differs":
+				write(differsFile, []byte("mismatch"))
+			case "broken-copy":
+				damage()
+			case "past":
+				old := r.in(r.dir)
+				old.openDB()
+				old.app = app.NewNibiruApp(log.NewNopLogger(), old.db, nil, true, sims.EmptyAppOptions{})
+				old.blocks(2)
+				require.NoError(t, old.db.Close())
+				move(file)
+			}
+			open := func() func() {
+				ok, err := r.chooseReplay(t.Context())
+				require.NoError(t, err)
+				require.True(t, ok)
+				logger := log.NewNopLogger()
+				db, err := OpenStore(r.dir, false, logger)
+				require.NoError(t, err)
+				routed, err := WithRetainedHistory(db, r.dir)
+				require.NoError(t, err)
+				option, err := StoreOption(routed, logger)
+				require.NoError(t, err)
+				r.db = db
+				r.app = app.NewNibiruApp(logger, routed, nil, true, opts, option)
+				closeStore, err := CloseStore(r.app)
+				require.NoError(t, err)
+				return func() { require.NoError(t, closeStore()); require.NoError(t, routed.Close()) }
+			}
+			run := func() {
+				closeStore := open()
+				defer closeStore()
+				require.Equal(t, initial, r.app.LastCommitID())
+				for i := range 2 {
+					r.blocks(1)
+					r.checkMandatory()
+					got := outcome{r.app.LastCommitID(), r.state()}
+					if test == "direct" {
+						want = append(want, got)
+					} else {
+						require.Equal(t, want[i], got)
+					}
+				}
+			}
+			run()
+			switch test {
+			case "damaged-active":
+				damage()
+				r = n.in(r.dir)
+				r.t = t
+				run()
+			case "history-missing":
+				move("application.db")
+			case "history-mismatch":
+				old := r.in(r.dir)
+				old.openDB()
+				old.app = app.NewNibiruApp(log.NewNopLogger(), old.db, nil, true, sims.EmptyAppOptions{})
+				old.height = n.height
+				old.blocks(1)
+				require.NoError(t, old.db.Close())
+			}
+			closeStore := open()
+			defer closeStore()
+			r.checkMandatory()
+			require.Equal(t, want[1], outcome{r.app.LastCommitID(), r.state()})
+		})
+	}
+}
+
+func (n *node) checkMandatory() {
+	t := n.t
+	t.Helper()
+	id := n.app.LastCommitID()
+	ctx := n.app.NewUncachedContext(true, tmproto.Header{Height: id.Version, Time: n.time})
+	require.EqualValues(t, switchAt, n.app.UpgradeKeeper.GetDoneHeight(ctx, scheduledName))
+	_, pending := n.app.UpgradeKeeper.GetUpgradePlan(ctx)
+	require.False(t, pending)
+	reader, err := history.NewReader(n.db.(pebbleBacked).DB(), id.Version)
+	require.NoError(t, err)
+	defer reader.Close()
+	info := types.CommitInfo{Version: id.Version}
+	for _, key := range n.app.GetStoreKeys() {
+		if _, ok := key.(*types.KVStoreKey); !ok {
+			continue
+		}
+		sum, err := lthash.Scan(reader, key.Name())
+		require.NoError(t, err)
+		hash := sum.Checksum()
+		info.StoreInfos = append(info.StoreInfos, types.StoreInfo{Name: key.Name(), CommitId: types.CommitID{Version: id.Version, Hash: hash[:]}})
+	}
+	require.Len(t, info.StoreInfos, 24)
+	require.Equal(t, id.Hash, info.Hash())
+}

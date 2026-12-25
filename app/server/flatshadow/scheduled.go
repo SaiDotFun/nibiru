@@ -31,39 +31,46 @@ func init() {
 
 // The stopped application, never the handoff file, supplies the switch height.
 func authorize(_ string, source stoppedApp, _ []int) (int64, error) {
-	plan, err := committedPlan(source.db)
-	if err != nil {
-		return 0, err
-	}
-	if plan.Name != scheduledName || plan.Height != source.last.Version+1 {
-		return 0, nil
-	}
-	if err := plan.ValidateBasic(); err != nil {
-		return 0, err
-	}
-	for _, u := range upgrades.AllUpgrades {
-		if u.UpgradeName != plan.Name {
+	// A predecessor that skipped U may have cleared the plan. Only a plan
+	// still present at its own U-1 is authoritative, even after cancellation.
+	// shortcut: scan retained versions on this isolated chain until the
+	// production upgrade supplies a pinned height or a schedule index.
+	for h := source.last.Version; h > 0; h-- {
+		plan, err := planAt(source.db, h)
+		if err != nil {
+			return 0, fmt.Errorf("cannot establish scheduled state at IAVL height %d: %w", h, err)
+		}
+		if plan.Name != scheduledName || plan.Height != h+1 {
 			continue
 		}
-		changes := u.StoreUpgrades
-		if len(changes.Added)+len(changes.Deleted)+len(changes.Renamed) != 0 {
-			return 0, fmt.Errorf("cannot change stores during flat upgrade")
-		}
-		info, err := source.GetCommitInfo(source.last.Version)
-		if err != nil {
+		if err := plan.ValidateBasic(); err != nil {
 			return 0, err
 		}
-		var names []string
-		for _, entry := range info.StoreInfos {
-			names = append(names, entry.Name)
+		for _, u := range upgrades.AllUpgrades {
+			if u.UpgradeName != plan.Name {
+				continue
+			}
+			changes := u.StoreUpgrades
+			if len(changes.Added)+len(changes.Deleted)+len(changes.Renamed) != 0 {
+				return 0, fmt.Errorf("cannot change stores during flat upgrade")
+			}
+			info, err := source.GetCommitInfo(h)
+			if err != nil {
+				return 0, err
+			}
+			var names []string
+			for _, entry := range info.StoreInfos {
+				names = append(names, entry.Name)
+			}
+			slices.Sort(names)
+			// Pin the exact fixture layout so a changed binary requires a new rehearsal.
+			const layout = "08-wasm acc bank capability consensus crisis distribution epochs evidence evm gov ibc icacontroller icahost inflation oracle params slashing staking sudo tokenfactory transfer upgrade wasm"
+			if !slices.Equal(names, strings.Fields(layout)) {
+				return 0, fmt.Errorf("flat upgrade requires the post-retirement stores, got %q", names)
+			}
+			return plan.Height, nil
 		}
-		slices.Sort(names)
-		// Pin the exact fixture layout so a changed binary requires a new rehearsal.
-		const layout = "08-wasm acc bank capability consensus crisis distribution epochs evidence evm gov ibc icacontroller icahost inflation oracle params slashing staking sudo tokenfactory transfer upgrade wasm"
-		if !slices.Equal(names, strings.Fields(layout)) {
-			return 0, fmt.Errorf("flat upgrade requires the post-retirement stores, got %q", names)
-		}
-		return plan.Height, nil
+		return 0, fmt.Errorf("missing handler for %s", plan.Name)
 	}
-	return 0, fmt.Errorf("missing handler for %s", plan.Name)
+	return 0, nil
 }

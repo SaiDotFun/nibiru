@@ -133,6 +133,22 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 		}
 	}()
 	recorded, err := s.recorded()
+	if skipped != nil {
+		used, statErr := exists(filepath.Join(dataDir, usedFile))
+		if statErr != nil {
+			return false, statErr
+		}
+		asked, statErr := s.replacementAsked()
+		if statErr != nil {
+			return false, statErr
+		}
+		if err != nil || used && recorded == 0 && !asked {
+			if recoverErr := s.recoverUnreadable(used); recoverErr != nil {
+				return false, errors.Join(err, recoverErr)
+			}
+			recorded, err = 0, nil
+		}
+	}
 	if err != nil {
 		return false, err
 	}
@@ -202,6 +218,14 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 		if recorded != 0 && recorded != height {
 			return false, fmt.Errorf("unfinished switch at %d lacks a matching scheduled upgrade", recorded)
 		}
+		if height != 0 && source.last.Version >= height {
+			info, err := source.GetCommitInfo(height - 1)
+			if err != nil {
+				return false, fmt.Errorf("cannot recover before skipped upgrade %d: %w", height, err)
+			}
+			s.logger.Info("replaying from the last pre-upgrade IAVL commit", "height", height-1, "iavl_tip", source.last.Version)
+			source.last = info.CommitID()
+		}
 		if height != 0 {
 			s.logger.Info("authorized scheduled flat upgrade", "height", height, "iavl_hash", fmt.Sprintf("%X", source.last.Hash))
 		}
@@ -225,17 +249,43 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 			return false, err
 		}
 	}
-	if err := s.refuseDiffers(); err != nil {
-		return false, err
-	}
 	s.compareAtSwitch = compare
 	s.logger.Info("switching to the flat store", "height", height)
-	if err = s.finish(ctx, source, height); errors.Is(err, flatswitch.ErrNotReady) {
+	err = s.refuseDiffers()
+	if err == nil {
+		err = s.finish(ctx, source, height)
+	}
+	if err != nil && skipped != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		// An interrupted import can resume. A bad or unowned copy cannot.
+		found, statErr := exists(s.path(flatName))
+		if statErr != nil {
+			return false, statErr
+		}
+		resume := false
+		if owned, _ := s.owned(); found && owned && errors.Is(err, flatswitch.ErrNotReady) {
+			resume, _ = s.importing(source.last)
+		}
+		if !resume && (found || s.refuseDiffers() != nil) {
+			if keepErr := s.preserveCopy(false); keepErr != nil {
+				return false, errors.Join(err, keepErr)
+			}
+			if claimErr := s.claim(); claimErr != nil {
+				return false, claimErr
+			}
+		}
+	}
+	if errors.Is(err, flatswitch.ErrNotReady) || skipped != nil && err != nil {
 		s.logger.Error("importing the stopped application again", "reason", err.Error())
 		if err = s.rebuild(ctx, appDB, source); err == nil {
 			s.rebuilt = true
 			err = s.finish(ctx, source, height)
 		}
+	}
+	if err != nil && skipped != nil {
+		return false, fmt.Errorf("mandatory upgrade at %d failed verification after rebuild: %w", height, err)
 	}
 	if err != nil {
 		return false, fmt.Errorf("the switch to the flat store did not finish. Nothing is lost: the state is in "+
@@ -506,4 +556,70 @@ func AttachGate(app any, height int64, stop func()) error {
 	}
 	flatswitch.AttachGate(a.GetBaseApp(), height, stop)
 	return nil
+}
+
+// preserveCopy keeps suspect data for diagnosis. The scheduled path calls
+// this only with the committed U-1 plan and layout available for a rebuild.
+func (s *Shadow) preserveCopy(active bool) error {
+	dir := s.path(flatName)
+	found, err := exists(dir)
+	if err != nil {
+		return err
+	}
+	if found {
+		lock, err := vfs.Default.Lock(filepath.Join(dir, "LOCK"))
+		if err != nil {
+			return fmt.Errorf("cannot isolate a locked flat store: %w", err)
+		}
+		defer lock.Close()
+	}
+	saved, err := os.MkdirTemp(s.dataDir, "flat-rejected-")
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(saved, "flat.db")
+	if active {
+		dst = s.path(damagedName)
+		if err := os.Rename(dst, filepath.Join(saved, "previous.db")); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if found {
+		if err := os.Rename(dir, dst); err != nil {
+			return err
+		}
+	} else if active {
+		if err := os.Mkdir(dst, 0700); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{differsFile, journalDir, ownedFile} {
+		if err := os.Rename(filepath.Join(s.dataDir, name), filepath.Join(saved, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	s.logger.Info("retained unusable flat data", "store", dst, "diagnostics", saved)
+	return errors.Join(syncDir(saved), syncDir(s.dataDir))
+}
+
+// A damaged database can fail before its switch record can be read. Require
+// the retained source and the committed upgrade before moving any files.
+func (s *Shadow) recoverUnreadable(active bool) (err error) {
+	db, err := OpenFrozen(s.dataDir)
+	if err != nil {
+		return fmt.Errorf("missing retained IAVL recovery source: %w", err)
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	source, err := openSource(db, s.logger)
+	if err != nil {
+		return err
+	}
+	height, err := scheduled(s.dataDir, source, nil)
+	if err != nil {
+		return err
+	}
+	if height == 0 {
+		return errors.New("no verified pre-upgrade state for flat recovery")
+	}
+	return s.preserveCopy(active)
 }
