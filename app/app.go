@@ -381,7 +381,7 @@ func NewNibiruApp(
 		// Nibiru modules
 		epochsmod.NewAppModule(app.appCodec, app.EpochsKeeper),
 		oraclemod.NewAppModule(app.appCodec, app.OracleKeeper),
-		mintmod.NewAppModule(app.InflationKeeper, app.AccountKeeper),
+		mintmod.NewAppModule(app.InflationKeeper, app.AccountKeeper, app.EpochsKeeper),
 		sudomodule.NewAppModule(app.appCodec, app.SudoKeeper),
 		evmmodule.NewAppModule(app.EvmKeeper, app.AccountKeeper),
 		genmsg.NewAppModule(app.MsgServiceRouter()),
