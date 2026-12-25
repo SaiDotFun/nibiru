@@ -89,7 +89,7 @@ func TestBlock(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 	resultBlock, err := cli.Block(context.Background(), &testHeight)
@@ -141,7 +141,7 @@ func TestTxSearch(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 
@@ -189,7 +189,7 @@ func TestTx(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 
@@ -238,7 +238,7 @@ func TestConsensusParams(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 	params, err := cli.ConsensusParams(context.Background(), &testHeight)
@@ -288,7 +288,7 @@ func TestBlockResults(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 	res, err := cli.BlockResults(context.Background(), &testHeight)
@@ -335,7 +335,7 @@ func TestCommit(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 	res, err := cli.Commit(context.Background(), &testHeight)
@@ -388,7 +388,7 @@ func TestBlockByHash(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 	res, err := cli.BlockByHash(context.Background(), testHash)
@@ -440,7 +440,7 @@ func TestBlockchain(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 	res, err := cli.BlockchainInfo(context.Background(), 0, 100)
@@ -492,7 +492,7 @@ func TestValidators(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 
@@ -552,7 +552,7 @@ func TestBlockSearch(t *testing.T) {
 	// FIXME: used to induce context switch.
 	// Determine more deterministic method for prompting a context switch
 	startedWG.Wait()
-	requireConnect(t, rpcConfig.ListenAddress, 20)
+	requireConnect(t, rpcConfig.ListenAddress)
 	cli, err := httpclient.New(rpcConfig.ListenAddress, "/websocket")
 	require.NoError(t, err)
 
@@ -571,21 +571,19 @@ func TestBlockSearch(t *testing.T) {
 	stateStoreMock.AssertExpectations(t)
 }
 
-func requireConnect(t testing.TB, addr string, retries int) {
+func requireConnect(t testing.TB, addr string) {
+	t.Helper()
 	parts := strings.SplitN(addr, "://", 2)
 	if len(parts) != 2 {
 		t.Fatalf("malformed address to dial: %s", addr)
 	}
-	var err error
-	for i := 0; i < retries; i++ {
-		var conn net.Conn
-		conn, err = net.Dial(parts[0], parts[1])
-		if err == nil {
-			conn.Close()
-			return
+	// On a busy machine the server can take much longer than usual to start.
+	require.Eventually(t, func() bool {
+		conn, err := net.Dial(parts[0], parts[1])
+		if err != nil {
+			return false
 		}
-		// FIXME attempt to yield and let the other goroutine continue execution.
-		time.Sleep(time.Microsecond * 100)
-	}
-	t.Fatalf("unable to connect to server %s after %d tries: %s", addr, retries, err)
+		conn.Close()
+		return true
+	}, 10*time.Second, time.Millisecond, "unable to connect to server %s", addr)
 }

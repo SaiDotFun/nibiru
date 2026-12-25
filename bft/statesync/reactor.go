@@ -33,7 +33,6 @@ type Reactor struct {
 	cfg       config.StateSyncConfig
 	conn      proxy.AppConnSnapshot
 	connQuery proxy.AppConnQuery
-	tempDir   string
 	metrics   *Metrics
 
 	// This will only be set when a state sync is in progress. It is used to feed received
@@ -277,7 +276,7 @@ func (r *Reactor) Sync(stateProvider StateProvider, discoveryTime time.Duration)
 		return sm.State{}, nil, errors.New("a state sync is already in progress")
 	}
 	r.metrics.Syncing.Set(1)
-	r.syncer = newSyncer(r.cfg, r.Logger, r.conn, r.connQuery, stateProvider, r.tempDir)
+	r.syncer = newSyncer(r.cfg, r.Logger, r.conn, r.connQuery, stateProvider)
 	r.syncer.onHeader = r.onHeader
 	r.mtx.Unlock()
 

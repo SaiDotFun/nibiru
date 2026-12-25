@@ -72,7 +72,6 @@ func newSyncer(
 	conn proxy.AppConnSnapshot,
 	connQuery proxy.AppConnQuery,
 	stateProvider StateProvider,
-	tempDir string,
 ) *syncer {
 
 	return &syncer{
@@ -81,7 +80,7 @@ func newSyncer(
 		conn:          conn,
 		connQuery:     connQuery,
 		snapshots:     newSnapshotPool(),
-		tempDir:       tempDir,
+		tempDir:       cfg.TempDir,
 		chunkFetchers: cfg.ChunkFetchers,
 		retryTimeout:  cfg.ChunkRequestTimeout,
 	}
