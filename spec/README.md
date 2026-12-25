@@ -26,3 +26,10 @@ is not part of the Nibiru website documentation.
 - [09. Event attribute keys and Wasm compatibility](./09-event-attribute-keys.md)
 - [10. Indexed event search and live event filters](./10-indexed-event-search-and-live-filters.md)
 - [11. CW3 Flex Multisig 3.0](./11-cw3-flex-multisig-v3.md)
+
+## Proposed Decisions
+
+- [12. When is a module retired?](./12-module-retirement.md)
+- [13. Which parts of the Cosmos SDK should Nibiru own?](./13-sdk-ownership.md)
+- [14. When does an X contract take over a module?](./14-x-contract-activation.md)
+- [15. Why retire IBC in a separate upgrade?](./15-ibc-retirement.md)
