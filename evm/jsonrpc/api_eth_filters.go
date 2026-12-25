@@ -186,6 +186,7 @@ func (api *FiltersAPI) NewPendingTransactionFilter() gethrpc.ID {
 				api.filtersMu.Lock()
 				delete(api.filters, pendingTxSub.ID())
 				api.filtersMu.Unlock()
+				return
 			}
 		}
 	}(pendingTxSub.EventCh, pendingTxSub.Error())

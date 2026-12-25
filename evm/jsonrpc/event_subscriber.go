@@ -143,7 +143,7 @@ func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.U
 		if err != nil {
 			return nil, nil, err
 		}
-		return sub, unsubFn, nil
+		return sub, es.leaveTopic(sub, unsubFn), nil
 	}
 	es.startsMux.Unlock()
 
@@ -153,12 +153,28 @@ func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.U
 			return nil, nil, start.err
 		}
 	}
+	// Locked, so that the last other subscription does not close the topic before
+	// this one is in the index.
+	es.IndexMux.Lock()
+	defer es.IndexMux.Unlock()
 	eventCh, unsubFn, err := es.EventBus.Subscribe(sub.Event)
 	if err != nil {
 		return nil, nil, pkgerrors.Wrapf(err, "failed to subscribe to topic: %s", sub.Event)
 	}
+	es.Index[sub.Typ][sub.Id] = sub
 	sub.EventCh = eventCh
-	return sub, unsubFn, nil
+	return sub, es.leaveTopic(sub, unsubFn), nil
+}
+
+// leaveTopic extends unsubFn to remove sub from the index. The topic stays open
+// until a filter that uses it is uninstalled and no other subscription is left.
+func (es *EventSubscriber) leaveTopic(sub *Subscription, unsubFn pubsub.UnsubscribeFunc) pubsub.UnsubscribeFunc {
+	return func() {
+		unsubFn()
+		es.IndexMux.Lock()
+		defer es.IndexMux.Unlock()
+		delete(es.Index[sub.Typ], sub.Id)
+	}
 }
 
 // startTopic installs the topic before it asks the node for the events, because
