@@ -362,6 +362,57 @@ mod integration_test {
 
     /// Rewards earned in a counted epoch survive the withdrawal of the lock.
     #[test]
+    fn late_claim_uses_the_locks_at_epoch_end() -> TestResult {
+        let TestDeps { mut app, contracts } = app()?;
+        let alice = Addr::unchecked(addr!("alice"));
+        let bob = Addr::unchecked(addr!("bob"));
+        let carol = Addr::unchecked(addr!("carol"));
+        let atoms = [Coin::new(1_000u128, "ATOM")];
+        mint(&mut app, &Addr::unchecked(ADDR_ROOT), &atoms);
+        for (owner, duration) in [(&alice, 4), (&bob, 5), (&carol, 30)] {
+            mint_and_lock(
+                &mut app,
+                contracts.clone(),
+                owner,
+                &[Coin::new(100u128, "NIBI_LP")],
+                duration,
+            );
+        }
+        create_program(
+            &mut app,
+            contracts.clone(),
+            "NIBI_LP".to_string(),
+            5,
+            20,
+            5,
+        );
+        fund_program(&mut app, contracts.clone(), 1, &atoms);
+
+        // Process late. Only Carol exceeded the five-block minimum at epoch end.
+        app.update_block(|block| block.height += 30);
+        let epoch = process_epoch(&mut app, contracts.clone(), 1);
+        assert_eq!(epoch.total_locked.u128(), 100);
+
+        // Alice stays locked and Bob starts unlocking after the epoch.
+        execute_lockup(
+            &mut app,
+            &contracts,
+            &bob,
+            lockup::msgs::ExecuteMsg::InitiateUnlock { id: 2 },
+        );
+        app.update_block(|block| block.height += 10);
+        for owner in [&alice, &bob] {
+            assert!(withdraw_rewards(&mut app, contracts.clone(), owner, 1)
+                .is_empty());
+        }
+        assert_eq!(
+            withdraw_rewards(&mut app, contracts, &carol, 1),
+            vec![Coin::new(200u128, "ATOM")],
+        );
+        Ok(())
+    }
+
+    #[test]
     fn withdrawn_lock_keeps_earned_rewards() -> TestResult {
         let TestDeps { mut app, contracts } = app()?;
         let alice = Addr::unchecked(addr!("alice"));

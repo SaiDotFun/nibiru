@@ -239,7 +239,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
                 )
                 .map(|lock| -> Lock { lock.unwrap().1 })
                 .filter(|lock| {
-                    lock.is_locked_past(env.block.height, unlocking_after)
+                    lock.is_locked_between(locked_before, unlocking_after)
                 })
                 .collect::<Vec<Lock>>(),
         )?),
@@ -262,7 +262,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
                 )
                 .map(|lock| -> Lock { lock.unwrap().1 })
                 .filter(|lock| {
-                    lock.is_locked_past(env.block.height, unlocking_after)
+                    lock.is_locked_between(locked_before, unlocking_after)
                 })
                 .collect::<Vec<Lock>>(),
         )?),
@@ -435,7 +435,7 @@ mod tests {
     ) -> [Vec<u64>; 4] {
         let denom = "ATOM".to_string();
         let address = "alice".to_string();
-        let locked_before = env.block.height + 1;
+        let locked_before = env.block.height;
         [
             QueryMsg::LocksByDenomBetween {
                 denom: denom.clone(),
