@@ -272,7 +272,6 @@ func (s *Suite) TestAnteHandlerEVM() {
 					HandlerOptions: authante.HandlerOptions{
 						AccountKeeper:          deps.App.AccountKeeper,
 						BankKeeper:             deps.App.BankKeeper,
-						FeegrantKeeper:         deps.App.FeeGrantKeeper,
 						SignModeHandler:        deps.App.GetTxConfig().SignModeHandler(),
 						SigGasConsumer:         authante.DefaultSigVerificationGasConsumer,
 						ExtensionOptionChecker: func(*codectypes.Any) bool { return true },

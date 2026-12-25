@@ -5,7 +5,6 @@ import (
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
-	feegrantkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/keeper"
 	govkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/keeper"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 
@@ -25,7 +24,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/wasmext"
 	evmstate "github.com/NibiruChain/nibiru/v2/evm/evmstate"
 	consensuskeeper "github.com/NibiruChain/nibiru/v2/x/consensus/keeper"
-	devgaskeeper "github.com/NibiruChain/nibiru/v2/x/devgas/v1/keeper"
 	epochskeeper "github.com/NibiruChain/nibiru/v2/x/epochs/keeper"
 	inflationkeeper "github.com/NibiruChain/nibiru/v2/x/mint/keeper"
 	oraclekeeper "github.com/NibiruChain/nibiru/v2/x/oracle/keeper"
@@ -40,10 +38,9 @@ type PublicKeepers struct {
 	BankKeeper    *evmstate.NibiruBankKeeper
 	StakingKeeper *stakingkeeper.Keeper
 	/* DistrKeeper is the keeper of the distribution store */
-	DistrKeeper    distrkeeper.Keeper
-	GovKeeper      *govkeeper.Keeper
-	FeeGrantKeeper feegrantkeeper.Keeper
-	UpgradeKeeper  *upgradekeeper.Keeper
+	DistrKeeper   distrkeeper.Keeper
+	GovKeeper     *govkeeper.Keeper
+	UpgradeKeeper *upgradekeeper.Keeper
 
 	// make scoped keepers public for test purposes
 	ScopedIBCKeeper           capabilitykeeper.ScopedKeeper
@@ -62,7 +59,6 @@ type PublicKeepers struct {
 	OracleKeeper       oraclekeeper.Keeper
 	InflationKeeper    inflationkeeper.Keeper
 	SudoKeeper         sudokeeper.Keeper
-	DevGasKeeper       devgaskeeper.Keeper
 	TokenFactoryKeeper tokenfactorykeeper.Keeper
 	EvmKeeper          *evmstate.Keeper
 
