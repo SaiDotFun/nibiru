@@ -347,6 +347,26 @@ func TestManager_DuplicateExtension(t *testing.T) {
 	require.Len(t, ext.state, 1)
 }
 
+type rejectingExtension struct{ *extSnapshotter }
+
+func (rejectingExtension) RestoreExtension(uint64, uint32, types.ExtensionPayloadReader) error {
+	return types.ErrInvalidSnapshot
+}
+
+// A store that cannot start over must not ask state sync for another snapshot.
+func TestManager_BadExtensionWithoutVerifiedStore(t *testing.T) {
+	manager := snapshots.NewManager(setupStore(t), opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	require.NoError(t, manager.RegisterExtensions(rejectingExtension{newExtSnapshotter(0)}))
+	chunks := snapshotItems(nil, newExtSnapshotter(1))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 1, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	_, err := manager.RestoreChunk(chunks[0])
+	require.ErrorContains(t, err, types.ErrInvalidSnapshot.Error())
+	require.NotErrorIs(t, err, types.ErrInvalidSnapshot)
+}
+
 type guardedTarget struct {
 	mockSnapshotter
 	finished bool
@@ -374,6 +394,8 @@ func TestRestoreExtraListedChunk(t *testing.T) {
 			break
 		}
 	}
-	require.ErrorIs(t, err, types.ErrInvalidSnapshot)
+	require.ErrorContains(t, err, "stream ended after 1 of 2 chunks")
+	require.ErrorContains(t, err, "fresh application database")
+	require.NotErrorIs(t, err, types.ErrInvalidSnapshot)
 	require.False(t, target.finished)
 }
