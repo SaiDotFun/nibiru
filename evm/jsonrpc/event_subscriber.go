@@ -4,7 +4,9 @@ package jsonrpc
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pkgerrors "github.com/pkg/errors"
@@ -14,6 +16,7 @@ import (
 	tmquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
+	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -38,6 +41,19 @@ var (
 	blockEventsQuery  = cmttypes.QueryForEvent(cmttypes.EventNewBlock).String()
 )
 
+// subscribeTimeout limits the wait for the node to confirm a subscription.
+var subscribeTimeout = 10 * time.Second
+
+// firstSubscribeID keeps the IDs of subscribe requests apart from those that
+// WSClient gives to other requests, which count up from zero.
+const firstSubscribeID = 1 << 30
+
+// topicStart is the first subscription of a query while the node confirms it.
+type topicStart struct {
+	done chan struct{} // closed once err is set
+	err  error
+}
+
 // EventSubscriber creates subscriptions, processes events and broadcasts them to the
 // subscription which match the subscription criteria using the Tendermint's RPC
 // client.
@@ -57,6 +73,12 @@ type EventSubscriber struct {
 	Install   chan *Subscription // install filter for event notification
 	Uninstall chan *Subscription // remove filter for event notification
 	EventBus  pubsub.EventBus
+
+	startsMux sync.Mutex
+	starts    map[string]*topicStart // by query
+
+	lastSubscribeID atomic.Int64
+	confirmations   sync.Map // request ID -> chan error
 }
 
 // NewEventSubscriber creates a new manager that listens for event on the given mux,
@@ -84,7 +106,7 @@ func NewEventSubscriber(
 		IndexMux:   new(sync.RWMutex),
 		Install:    make(chan *Subscription),
 		Uninstall:  make(chan *Subscription),
-		EventBus:   pubsub.NewEventBus(),
+		EventBus:   pubsub.NewEventBus(logger),
 	}
 
 	go es.EventLoop()
@@ -98,58 +120,133 @@ func (es *EventSubscriber) WithContext(ctx context.Context) {
 	es.Ctx = ctx
 }
 
-// subscribe performs a new event subscription to a given Tendermint event.
-// The subscription creates a unidirectional receive event channel to receive the ResultEvent.
+// subscribe adds sub to the events of its query. For the first subscription of
+// a query, it returns once the node has confirmed that it sends them.
 func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.UnsubscribeFunc, error) {
-	var (
-		err      error
-		cancelFn context.CancelFunc
-	)
+	es.startsMux.Lock()
+	start, starting := es.starts[sub.Event]
+	if !starting && !slices.Contains(es.EventBus.Topics(), sub.Event) {
+		start = &topicStart{done: make(chan struct{})}
+		if es.starts == nil {
+			es.starts = make(map[string]*topicStart)
+		}
+		es.starts[sub.Event] = start
+		es.startsMux.Unlock()
 
-	ctx, cancelFn := context.WithCancel(context.Background())
-	defer cancelFn()
+		unsubFn, err := es.startTopic(sub)
 
-	existingSubs := es.EventBus.Topics()
-	for _, topic := range existingSubs {
-		if topic == sub.Event {
-			eventCh, unsubFn, err := es.EventBus.Subscribe(sub.Event)
-			if err != nil {
-				err := pkgerrors.Wrapf(err, "failed to subscribe to topic: %s", sub.Event)
-				return nil, nil, err
-			}
+		es.startsMux.Lock()
+		delete(es.starts, sub.Event)
+		es.startsMux.Unlock()
+		start.err = err
+		close(start.done)
+		if err != nil {
+			return nil, nil, err
+		}
+		return sub, unsubFn, nil
+	}
+	es.startsMux.Unlock()
 
-			sub.EventCh = eventCh
-			return sub, unsubFn, nil
+	if starting {
+		<-start.done
+		if start.err != nil {
+			return nil, nil, start.err
 		}
 	}
-
-	switch sub.Typ {
-	case filters.LogsSubscription:
-		err = es.TmWSClient.Subscribe(ctx, sub.Event)
-	case filters.BlocksSubscription:
-		err = es.TmWSClient.Subscribe(ctx, sub.Event)
-	case filters.PendingTransactionsSubscription:
-		err = es.TmWSClient.Subscribe(ctx, sub.Event)
-	default:
-		err = fmt.Errorf("invalid filter subscription type %d", sub.Typ)
-	}
-
+	eventCh, unsubFn, err := es.EventBus.Subscribe(sub.Event)
 	if err != nil {
-		sub.ErrCh <- err
-		return nil, nil, err
+		return nil, nil, pkgerrors.Wrapf(err, "failed to subscribe to topic: %s", sub.Event)
+	}
+	sub.EventCh = eventCh
+	return sub, unsubFn, nil
+}
+
+// startTopic installs the topic before it asks the node for the events, because
+// an event without a topic is dropped.
+func (es *EventSubscriber) startTopic(sub *Subscription) (pubsub.UnsubscribeFunc, error) {
+	switch sub.Typ {
+	case filters.LogsSubscription, filters.BlocksSubscription, filters.PendingTransactionsSubscription:
+	default:
+		return nil, fmt.Errorf("invalid filter subscription type %d", sub.Typ)
 	}
 
-	// wrap events in a go routine to prevent blocking
 	es.Install <- sub
 	<-sub.Installed
 
 	eventCh, unsubFn, err := es.EventBus.Subscribe(sub.Event)
+	if err == nil {
+		err = es.subscribeToNode(sub.Event)
+	}
 	if err != nil {
-		return nil, nil, pkgerrors.Wrapf(err, "failed to subscribe to topic after installed: %s", sub.Event)
+		es.removeTopic(sub)
+		return nil, pkgerrors.Wrapf(err, "failed to subscribe to query: %s", sub.Event)
+	}
+	sub.EventCh = eventCh
+	return unsubFn, nil
+}
+
+// subscribeToNode waits until the node has confirmed the subscription.
+func (es *EventSubscriber) subscribeToNode(query string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), subscribeTimeout)
+	defer cancel()
+
+	id := rpctypes.JSONRPCIntID(firstSubscribeID + es.lastSubscribeID.Add(1))
+	request, err := rpctypes.MapToRequest(id, "subscribe", map[string]any{"query": query})
+	if err != nil {
+		return err
+	}
+	confirmation := make(chan error, 1)
+	es.confirmations.Store(id, confirmation)
+	defer es.confirmations.Delete(id)
+
+	if err := es.TmWSClient.Send(ctx, request); err != nil {
+		return err
+	}
+	select {
+	case err := <-confirmation:
+		return err
+	case <-ctx.Done():
 	}
 
-	sub.EventCh = eventCh
-	return sub, unsubFn, nil
+	// The node may still subscribe, and would then refuse the next attempt.
+	unsubCtx, unsubCancel := context.WithTimeout(context.Background(), time.Second)
+	defer unsubCancel()
+	if err := es.TmWSClient.Unsubscribe(unsubCtx, query); err != nil {
+		es.Logger.Error("failed to unsubscribe from query", "query", query, "error", err.Error())
+	}
+	return fmt.Errorf("no confirmation from the node within %s", subscribeTimeout)
+}
+
+// confirm passes the node's first reply to a subscribe request on. It reports
+// false for any other reply.
+func (es *EventSubscriber) confirm(reply rpctypes.RPCResponse) bool {
+	confirmation, ok := es.confirmations.LoadAndDelete(reply.ID)
+	if !ok {
+		return false
+	}
+	var err error
+	if reply.Error != nil {
+		err = reply.Error
+	}
+	confirmation.(chan error) <- err
+	return true
+}
+
+// removeTopic undoes the installation of a topic that the node did not confirm.
+func (es *EventSubscriber) removeTopic(sub *Subscription) {
+	es.IndexMux.Lock()
+	defer es.IndexMux.Unlock()
+	delete(es.Index[sub.Typ], sub.Id)
+	es.closeTopic(sub.Event)
+}
+
+// closeTopic requires es.IndexMux.
+func (es *EventSubscriber) closeTopic(event string) {
+	if ch, ok := es.TopicChans[event]; ok {
+		es.EventBus.RemoveTopic(event)
+		close(ch)
+		delete(es.TopicChans, event)
+	}
 }
 
 // SubscribeLogs creates a subscription that will write all logs matching the
@@ -195,16 +292,16 @@ func (es *EventSubscriber) SubscribeLogs(crit filters.FilterCriteria) (*Subscrip
 }
 
 // SubscribeNewHeads subscribes to new block headers events.
-func (es EventSubscriber) SubscribeNewHeads() (*Subscription, pubsub.UnsubscribeFunc, error) {
+func (es *EventSubscriber) SubscribeNewHeads() (*Subscription, pubsub.UnsubscribeFunc, error) {
 	return es.subscribeBlocks(headerEventsQuery)
 }
 
 // SubscribeNewBlocks includes the events needed to construct Ethereum headers.
-func (es EventSubscriber) SubscribeNewBlocks() (*Subscription, pubsub.UnsubscribeFunc, error) {
+func (es *EventSubscriber) SubscribeNewBlocks() (*Subscription, pubsub.UnsubscribeFunc, error) {
 	return es.subscribeBlocks(blockEventsQuery)
 }
 
-func (es EventSubscriber) subscribeBlocks(query string) (*Subscription, pubsub.UnsubscribeFunc, error) {
+func (es *EventSubscriber) subscribeBlocks(query string) (*Subscription, pubsub.UnsubscribeFunc, error) {
 	sub := &Subscription{
 		Id:        gethrpc.NewID(),
 		Typ:       filters.BlocksSubscription,
@@ -218,7 +315,7 @@ func (es EventSubscriber) subscribeBlocks(query string) (*Subscription, pubsub.U
 }
 
 // SubscribePendingTxs subscribes to new pending transactions events from the mempool.
-func (es EventSubscriber) SubscribePendingTxs() (*Subscription, pubsub.UnsubscribeFunc, error) {
+func (es *EventSubscriber) SubscribePendingTxs() (*Subscription, pubsub.UnsubscribeFunc, error) {
 	sub := &Subscription{
 		Id:        gethrpc.NewID(),
 		Typ:       filters.PendingTransactionsSubscription,
@@ -267,12 +364,7 @@ func (es *EventSubscriber) EventLoop() {
 					es.Logger.Error("failed to unsubscribe from query", "query", f.Event, "error", err.Error())
 				}
 
-				ch, ok := es.TopicChans[f.Event]
-				if ok {
-					es.EventBus.RemoveTopic(f.Event)
-					close(ch)
-					delete(es.TopicChans, f.Event)
-				}
+				es.closeTopic(f.Event)
 			}
 
 			es.IndexMux.Unlock()
@@ -286,8 +378,12 @@ func (es *EventSubscriber) consumeEvents() {
 		for rpcResp := range es.TmWSClient.ResponsesCh {
 			var ev coretypes.ResultEvent
 
+			confirmed := es.confirm(rpcResp)
 			if rpcResp.Error != nil {
-				time.Sleep(5 * time.Second)
+				// A pause here would delay the events of all subscriptions.
+				if !confirmed {
+					es.Logger.Error("the node reported an error on the event connection", "error", rpcResp.Error.Error())
+				}
 				continue
 			} else if err := tmjson.Unmarshal(rpcResp.Result, &ev); err != nil {
 				es.Logger.Error("failed to JSON unmarshal ResponsesCh result event", "error", err.Error())
@@ -301,8 +397,8 @@ func (es *EventSubscriber) consumeEvents() {
 
 			es.IndexMux.RLock()
 			ch, ok := es.TopicChans[ev.Query]
-			es.IndexMux.RUnlock()
 			if !ok {
+				es.IndexMux.RUnlock()
 				es.Logger.Debug("channel for subscription not found", "topic", ev.Query)
 				es.Logger.Debug("list of available channels", "channels", es.EventBus.Topics())
 				continue
@@ -312,9 +408,12 @@ func (es *EventSubscriber) consumeEvents() {
 			t := time.NewTimer(time.Second)
 			select {
 			case <-t.C:
-				es.Logger.Debug("dropped event during lagging subscription", "topic", ev.Query)
+				es.Logger.Error("dropped event during lagging subscription", "topic", ev.Query)
 			case ch <- ev:
 			}
+			t.Stop()
+			// Held until here, so that the channel is not closed during the send.
+			es.IndexMux.RUnlock()
 		}
 
 		time.Sleep(time.Second)
