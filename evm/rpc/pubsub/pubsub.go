@@ -6,8 +6,14 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 )
+
+// subscriberBuffer is the number of events a subscriber can fall behind before
+// it loses some. It is slightly more than the 200 events that the node keeps per
+// subscription by default.
+const subscriberBuffer = 256
 
 type UnsubscribeFunc func()
 
@@ -28,19 +34,26 @@ type EventBus interface {
 type memEventBus struct {
 	topics          map[string]<-chan coretypes.ResultEvent
 	topicsMux       *sync.RWMutex
-	subscribers     map[string]map[uint64]chan<- coretypes.ResultEvent
+	subscribers     map[string]map[uint64]*subscriber
 	subscribersMux  *sync.RWMutex
 	currentUniqueID uint64
+	logger          log.Logger
+}
+
+type subscriber struct {
+	ch      chan<- coretypes.ResultEvent
+	dropped int // events lost since the channel was last ready
 }
 
 // NewEventBus returns a fresh imlpemention of `memEventBus`, which implements
 // the `EventBus` interface for managing Ethereum topics and subscriptions.
-func NewEventBus() EventBus {
+func NewEventBus(logger log.Logger) EventBus {
 	return &memEventBus{
 		topics:         make(map[string]<-chan coretypes.ResultEvent),
 		topicsMux:      new(sync.RWMutex),
-		subscribers:    make(map[string]map[uint64]chan<- coretypes.ResultEvent),
+		subscribers:    make(map[string]map[uint64]*subscriber),
 		subscribersMux: new(sync.RWMutex),
+		logger:         logger,
 	}
 }
 
@@ -83,35 +96,35 @@ func (m *memEventBus) AddTopic(name string, src <-chan coretypes.ResultEvent) er
 	return nil
 }
 
-// RemoveTopic: Removes the specified topic and all its related data, ensuring
-// clean up of resources.
+// RemoveTopic: Removes the specified topic and closes its subscribers.
 func (m *memEventBus) RemoveTopic(name string) {
 	m.topicsMux.Lock()
+	defer m.topicsMux.Unlock()
 	delete(m.topics, name)
-	m.topicsMux.Unlock()
+	m.closeAllSubscribers(name)
 }
 
 // Subscribe attempts to create a subscription to the specified topic. It returns
 // a channel to receive messages, a function to unsubscribe, and an error if the
 // topic does not exist.
 func (m *memEventBus) Subscribe(name string) (<-chan coretypes.ResultEvent, UnsubscribeFunc, error) {
+	// Hold the topic, so that it is not removed before the subscriber is added.
 	m.topicsMux.RLock()
-	_, ok := m.topics[name]
-	m.topicsMux.RUnlock()
+	defer m.topicsMux.RUnlock()
 
-	if !ok {
+	if _, ok := m.topics[name]; !ok {
 		return nil, nil, fmt.Errorf("topic not found: %s", name)
 	}
 
-	ch := make(chan coretypes.ResultEvent, 1)
+	ch := make(chan coretypes.ResultEvent, subscriberBuffer)
 	m.subscribersMux.Lock()
 	defer m.subscribersMux.Unlock()
 
 	id := m.GenUniqueID()
 	if _, ok := m.subscribers[name]; !ok {
-		m.subscribers[name] = make(map[uint64]chan<- coretypes.ResultEvent)
+		m.subscribers[name] = make(map[uint64]*subscriber)
 	}
-	m.subscribers[name][id] = ch
+	m.subscribers[name][id] = &subscriber{ch: ch}
 
 	unsubscribe := func() {
 		m.subscribersMux.Lock()
@@ -126,10 +139,13 @@ func (m *memEventBus) publishTopic(name string, src <-chan coretypes.ResultEvent
 	for {
 		msg, ok := <-src
 		if !ok {
-			m.closeAllSubscribers(name)
 			m.topicsMux.Lock()
-			delete(m.topics, name)
-			m.topicsMux.Unlock()
+			defer m.topicsMux.Unlock()
+			// A new topic may already use the name of a removed one.
+			if m.topics[name] == src {
+				delete(m.topics, name)
+				m.closeAllSubscribers(name)
+			}
 			return
 		}
 		m.publishAllSubscribers(name, msg)
@@ -149,7 +165,7 @@ func (m *memEventBus) closeAllSubscribers(name string) {
 	delete(m.subscribers, name)
 	// #nosec G705
 	for _, sub := range subscribers {
-		close(sub)
+		close(sub.ch)
 	}
 }
 
@@ -157,17 +173,25 @@ func (m *memEventBus) closeAllSubscribers(name string) {
 // topic. It uses a non-blocking send operation to deliver the message to
 // subscriber channels. If a subscriber's channel is not ready to receive the
 // message (i.e., the channel is full), the message is skipped for that
-// subscriber to avoid blocking the publisher. This function ensures thread-safe
-// access to subscribers by using a read lock.
+// subscriber to avoid blocking the publisher. It logs when a subscriber starts
+// to lose events and how many it lost, not each event.
 func (m *memEventBus) publishAllSubscribers(name string, msg coretypes.ResultEvent) {
-	m.subscribersMux.RLock()
-	defer m.subscribersMux.RUnlock()
+	m.subscribersMux.Lock()
+	defer m.subscribersMux.Unlock()
 	subscribers := m.subscribers[name]
 	// #nosec G705
-	for _, sub := range subscribers {
+	for id, sub := range subscribers {
 		select {
-		case sub <- msg:
+		case sub.ch <- msg:
+			if sub.dropped > 0 {
+				m.logger.Error("event subscriber lost events", "topic", name, "subscriber", id, "events", sub.dropped)
+				sub.dropped = 0
+			}
 		default:
+			if sub.dropped == 0 {
+				m.logger.Error("event subscriber is full, dropping events", "topic", name, "subscriber", id)
+			}
+			sub.dropped++
 		}
 	}
 }
