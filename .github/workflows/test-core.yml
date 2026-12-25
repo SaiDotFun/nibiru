@@ -992,6 +992,23 @@ jobs:
         run: |
           bash proto/buf.gen.rs.sh
 
+  flat-store:
+    needs: [changes-nibiru-go, build-cranelift-test-library]
+    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2604
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+      - uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
+      - name: Test flat storage with Pebble
+        run: go test -tags pebbledb ./lib/cosmos-sdk/store/flat/...
+      - name: Check concurrent delta reads for races
+        run: go test -tags pebbledb -race -run '^TestConcurrentReads$' ./lib/cosmos-sdk/store/flat/delta
+
   cosmos-sdk:
     needs: [changes-nibiru-go, build-cranelift-test-library]
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.cosmos-sdk == 'true') }}
