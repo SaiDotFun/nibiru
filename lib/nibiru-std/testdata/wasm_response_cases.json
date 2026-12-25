@@ -25,6 +25,13 @@
     {"name": "custom: two letter type", "path": "custom", "type": "ab", "attributes": [], "error": "Event type too short: 'ab'"},
     {"name": "custom: short type after trimming", "path": "custom", "type": " ab ", "attributes": [], "error": "Event type too short: 'ab'"}
   ],
+  "reply_events": [
+    {"name": "bank: no events", "message": "bank", "want": []},
+    {"name": "execute: attributes are sorted by key", "message": "execute", "attributes": [["b", "1"], ["a", "2"], ["B", "3"]], "want": [
+      ["execute", [["_contract_address", "{contract}"]]],
+      ["wasm", [["B", "3"], ["_contract_address", "{contract}"], ["a", "2"], ["b", "1"]]]
+    ]}
+  ],
   "redacted_errors": [
     {"failure": "instantiate", "error": "codespace: wasm, code: 4"},
     {"failure": "execute", "error": "codespace: wasm, code: 5"},

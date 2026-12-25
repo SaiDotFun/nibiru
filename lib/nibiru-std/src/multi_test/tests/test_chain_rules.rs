@@ -2,16 +2,18 @@
 //! test `x/wasm/keeper/response_cases_test.go` runs against the real keeper.
 
 use crate::cw::{
-    to_json_binary, Addr, Attribute, BankMsg, Binary, Coin, CosmosMsg, Deps, DepsMut, Empty, Env,
-    Event, MessageInfo, Reply, Response, StdError, StdResult, SubMsg, SubMsgResult, WasmMsg,
+    from_json, to_json_binary, Addr, Attribute, BankMsg, Binary, Coin,
+    CosmosMsg, Deps, DepsMut, Empty, Env, Event, MessageInfo, Reply, Response,
+    StdError, StdResult, SubMsg, SubMsgResult, WasmMsg,
 };
 use crate::multi_test::error::Error;
-use crate::multi_test::{App, ContractWrapper, Executor};
+use crate::multi_test::{App, BankSudo, ContractWrapper, Executor};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 struct Cases {
     events: Vec<EventCase>,
+    reply_events: Vec<ReplyEventCase>,
     redacted_errors: Vec<RedactedError>,
 }
 
@@ -31,13 +33,26 @@ struct EventCase {
 }
 
 #[derive(Deserialize)]
+struct ReplyEventCase {
+    name: String,
+    message: String,
+    #[serde(default)]
+    attributes: Vec<(String, String)>,
+    /// The type and the attributes of each event that the reply receives.
+    want: Vec<(String, Vec<(String, String)>)>,
+}
+
+#[derive(Deserialize)]
 struct RedactedError {
     failure: String,
     error: String,
 }
 
 fn cases() -> Cases {
-    serde_json::from_str(include_str!("../../../testdata/wasm_response_cases.json")).unwrap()
+    serde_json::from_str(include_str!(
+        "../../../testdata/wasm_response_cases.json"
+    ))
+    .unwrap()
 }
 
 /// Builds attributes without the debug-only `_` check in `Attribute::new`.
@@ -71,14 +86,18 @@ fn events_match_the_chain() {
         };
 
         let owner = suite.owner.clone();
-        let result = suite.app.execute_contract(owner, contract.clone(), &msg, &[]);
+        let result =
+            suite
+                .app
+                .execute_contract(owner, contract.clone(), &msg, &[]);
         if !case.error.is_empty() {
             let error: Error = result.expect_err(name).downcast().unwrap();
             assert_eq!(error.to_string(), case.error, "{name}");
             continue;
         }
 
-        let mut want = vec![("_contract_address".to_string(), contract.to_string())];
+        let mut want =
+            vec![("_contract_address".to_string(), contract.to_string())];
         want.extend(case.want_attributes);
         let mut event = Event::new(want_type);
         event.attributes = raw_attributes(&want);
@@ -87,7 +106,9 @@ fn events_match_the_chain() {
 }
 
 /// What the probe contract does when it is called.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
+#[derive(
+    Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 enum Probe {
     Nothing {},
@@ -99,12 +120,14 @@ enum Probe {
         attributes: Vec<Attribute>,
         events: Vec<Event>,
     },
-    /// Sends a message and records the error that the reply receives.
+    /// Sends a message and records the error or the events that the reply receives.
     Send(CosmosMsg),
     /// Sends messages in order and fails when one of them fails.
     SendOrFail(CosmosMsg),
     /// Queries a contract and records the error.
-    Query { contract: String },
+    Query {
+        contract: String,
+    },
 }
 
 fn run_probe(deps: Deps, msg: Probe) -> StdResult<Response> {
@@ -132,8 +155,12 @@ fn run_probe(deps: Deps, msg: Probe) -> StdResult<Response> {
 
 fn probe_reply(_: DepsMut, _: Env, reply: Reply) -> StdResult<Response> {
     Ok(match reply.result {
-        SubMsgResult::Ok(_) => Response::new(),
-        SubMsgResult::Err(error) => Response::new().add_attribute("seen_error", error),
+        SubMsgResult::Ok(res) => {
+            Response::new().set_data(to_json_binary(&res.events)?)
+        }
+        SubMsgResult::Err(error) => {
+            Response::new().add_attribute("seen_error", error)
+        }
     })
 }
 
@@ -156,11 +183,17 @@ impl ProbeSuite {
         let mut app = App::default();
         let owner = app.api().addr_make("owner");
         let contract = ContractWrapper::new(
-            |deps: DepsMut, _: Env, _: MessageInfo, msg: Probe| run_probe(deps.as_ref(), msg),
-            |deps: DepsMut, _: Env, _: MessageInfo, msg: Probe| run_probe(deps.as_ref(), msg),
+            |deps: DepsMut, _: Env, _: MessageInfo, msg: Probe| {
+                run_probe(deps.as_ref(), msg)
+            },
+            |deps: DepsMut, _: Env, _: MessageInfo, msg: Probe| {
+                run_probe(deps.as_ref(), msg)
+            },
             probe_query,
         )
-        .with_migrate(|deps: DepsMut, _: Env, msg: Probe| run_probe(deps.as_ref(), msg))
+        .with_migrate(|deps: DepsMut, _: Env, msg: Probe| {
+            run_probe(deps.as_ref(), msg)
+        })
         .with_reply(probe_reply);
         let code_id = app.store_code(Box::new(contract));
         let [caller, target] = ["caller", "target"].map(|label| {
@@ -201,6 +234,18 @@ impl ProbeSuite {
         .into()
     }
 
+    /// An instantiation that fails in the contract if the code exists.
+    fn instantiate(&self, code_id: u64) -> CosmosMsg {
+        WasmMsg::Instantiate {
+            admin: None,
+            code_id,
+            msg: to_json_binary(&Probe::Fail {}).unwrap(),
+            funds: vec![],
+            label: "probe".to_string(),
+        }
+        .into()
+    }
+
     /// Runs `msg` on the caller and returns the errors that contracts saw.
     fn seen_errors(&mut self, msg: &Probe) -> Vec<String> {
         self.app
@@ -215,13 +260,64 @@ impl ProbeSuite {
     }
 }
 
-/// A transfer that fails because contracts in this suite hold no funds.
-fn unfunded_transfer(to: &Addr) -> CosmosMsg {
+/// A transfer of funds that contracts in this suite do not hold by default.
+fn transfer(to: &Addr) -> CosmosMsg {
     BankMsg::Send {
         to_address: to.to_string(),
         amount: vec![Coin::new(1u128, "unibi")],
     }
     .into()
+}
+
+#[test]
+fn replies_see_the_events_of_the_chain() {
+    let mut suite = ProbeSuite::new();
+    let funds = vec![Coin::new(1u128, "unibi")];
+    suite
+        .app
+        .sudo(
+            BankSudo::Mint {
+                to_address: suite.caller.to_string(),
+                amount: funds,
+            }
+            .into(),
+        )
+        .unwrap();
+    for case in cases().reply_events {
+        let msg = match case.message.as_str() {
+            "bank" => transfer(&suite.owner),
+            "execute" => suite.execute_target(&Probe::Emit {
+                attributes: raw_attributes(&case.attributes),
+                events: vec![],
+            }),
+            other => panic!("unknown message {other}"),
+        };
+        let data = suite
+            .app
+            .execute_contract(
+                suite.owner.clone(),
+                suite.caller.clone(),
+                &Probe::Send(msg),
+                &[],
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        let got: Vec<Event> = from_json(data).unwrap();
+        let want: Vec<Event> = case
+            .want
+            .into_iter()
+            .map(|(ty, mut attributes)| {
+                for (_, value) in &mut attributes {
+                    *value = value.replace("{contract}", suite.target.as_str());
+                }
+                let mut event = Event::new(ty);
+                event.attributes = raw_attributes(&attributes);
+                event
+            })
+            .collect();
+        assert_eq!(got, want, "{}", case.name);
+    }
 }
 
 #[test]
@@ -231,16 +327,7 @@ fn contracts_see_the_error_codes_of_the_chain() {
     for case in cases().redacted_errors {
         let target = suite.target.to_string();
         let msg = match case.failure.as_str() {
-            "instantiate" => Probe::Send(
-                WasmMsg::Instantiate {
-                    admin: None,
-                    code_id: suite.code_id,
-                    msg: fail.clone(),
-                    funds: vec![],
-                    label: "probe".to_string(),
-                }
-                .into(),
-            ),
+            "instantiate" => Probe::Send(suite.instantiate(suite.code_id)),
             "execute" => Probe::Send(suite.execute_target(&Probe::Fail {})),
             "migrate" => Probe::Send(
                 WasmMsg::Migrate {
@@ -250,10 +337,16 @@ fn contracts_see_the_error_codes_of_the_chain() {
                 }
                 .into(),
             ),
-            "event" => Probe::Send(suite.execute_target(&Probe::EmitInvalidEvent {})),
+            "event" => {
+                Probe::Send(suite.execute_target(&Probe::EmitInvalidEvent {}))
+            }
             "missing contract" => Probe::Send(
                 WasmMsg::Execute {
-                    contract_addr: suite.app.api().addr_make("nobody").to_string(),
+                    contract_addr: suite
+                        .app
+                        .api()
+                        .addr_make("nobody")
+                        .to_string(),
                     msg: fail.clone(),
                     funds: vec![],
                 }
@@ -263,7 +356,9 @@ fn contracts_see_the_error_codes_of_the_chain() {
             other => panic!("unknown failure {other}"),
         };
         let want = match case.failure.as_str() {
-            "query" => format!("Generic error: Querier contract error: {}", case.error),
+            "query" => {
+                format!("Generic error: Querier contract error: {}", case.error)
+            }
             _ => case.error,
         };
         assert_eq!(suite.seen_errors(&msg), [want], "{}", case.failure);
@@ -276,7 +371,9 @@ fn contracts_see_the_error_codes_of_the_chain() {
 fn a_query_names_a_missing_contract() {
     let mut suite = ProbeSuite::new();
     let contract = suite.app.api().addr_make("nobody").to_string();
-    let want = format!("Generic error: Querier system error: No such contract: {contract}");
+    let want = format!(
+        "Generic error: Querier system error: No such contract: {contract}"
+    );
     assert_eq!(suite.seen_errors(&Probe::Query { contract }), [want]);
 }
 
@@ -284,7 +381,7 @@ fn a_query_names_a_missing_contract() {
 fn the_innermost_failure_sets_the_code() {
     let mut suite = ProbeSuite::new();
     let unknown = "codespace: undefined, code: 1";
-    let transfer = unfunded_transfer(&suite.owner);
+    let transfer = transfer(&suite.owner);
 
     // A failed transfer is not a contract failure, directly or one call down.
     assert_eq!(suite.seen_errors(&Probe::Send(transfer.clone())), [unknown]);
@@ -292,7 +389,8 @@ fn the_innermost_failure_sets_the_code() {
     assert_eq!(suite.seen_errors(&Probe::Send(nested)), [unknown]);
 
     // A failure that a reply already handled does not leak into a later one.
-    let handled = suite.execute_target(&Probe::Send(suite.execute_target(&Probe::Fail {})));
+    let handled = suite
+        .execute_target(&Probe::Send(suite.execute_target(&Probe::Fail {})));
     assert_eq!(
         suite.seen_errors(&Probe::Send(handled)),
         ["codespace: wasm, code: 5"]

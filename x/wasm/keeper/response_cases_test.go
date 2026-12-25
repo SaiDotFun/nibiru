@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -32,6 +33,12 @@ func TestResponseCases(t *testing.T) {
 			WantType       string      `json:"want_type"`
 			WantAttributes [][2]string `json:"want_attributes"`
 		}
+		ReplyEvents []struct {
+			Name       string
+			Message    string
+			Attributes [][2]string
+			Want       []replyEvent
+		} `json:"reply_events"`
 		RedactedErrors []struct {
 			Failure string
 			Error   string
@@ -39,6 +46,7 @@ func TestResponseCases(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(bz, &cases))
 	require.NotEmpty(t, cases.Events)
+	require.NotEmpty(t, cases.ReplyEvents)
 	require.NotEmpty(t, cases.RedactedErrors)
 
 	contract := RandomAccountAddress(t)
@@ -77,11 +85,52 @@ func TestResponseCases(t *testing.T) {
 	}
 
 	suite := newResponseSuite(t)
+	for _, tc := range cases.ReplyEvents {
+		t.Run("reply events "+tc.Name, func(t *testing.T) {
+			suite.target = wvm.Response{}
+			for _, kv := range tc.Attributes {
+				suite.target.Attributes = append(suite.target.Attributes, wvm.EventAttribute{Key: kv[0], Value: kv[1]})
+			}
+			messages := map[string]wvm.CosmosMsg{
+				"bank": {Bank: &wvm.BankMsg{Send: &wvm.SendMsg{
+					ToAddress: suite.creator.String(),
+					Amount:    wvm.Coins{wvm.NewCoin(1, "denom")},
+				}}},
+				"execute": suite.executeTarget(),
+			}
+			require.Contains(t, messages, tc.Message)
+			result := suite.send(t, messages[tc.Message])
+			require.Empty(t, result.Err)
+			require.NotNil(t, result.Ok)
+
+			want := []wvm.Event{}
+			for _, event := range tc.Want {
+				attrs := wvm.EventAttributes{}
+				for _, kv := range event.Attributes {
+					value := strings.ReplaceAll(kv[1], "{contract}", suite.targetAddr)
+					attrs = append(attrs, wvm.EventAttribute{Key: kv[0], Value: value})
+				}
+				want = append(want, wvm.Event{Type: event.Type, Attributes: attrs})
+			}
+			require.Equal(t, want, []wvm.Event(result.Ok.Events))
+		})
+	}
+
 	for _, tc := range cases.RedactedErrors {
 		t.Run("redacted "+tc.Failure, func(t *testing.T) {
 			require.Equal(t, tc.Error, suite.fail(t, tc.Failure))
 		})
 	}
+}
+
+// replyEvent reads an event written as [type, attributes].
+type replyEvent struct {
+	Type       string
+	Attributes [][2]string
+}
+
+func (e *replyEvent) UnmarshalJSON(bz []byte) error {
+	return json.Unmarshal(bz, &[]any{&e.Type, &e.Attributes})
 }
 
 // responseSuite has two contracts on a real keeper. Only the Wasm engine is

@@ -97,6 +97,9 @@ Wasm keeper does not:
 
 - Event attribute keys and values are trimmed and must not be empty. Event types
   need at least three characters. A repeated key keeps its last value.
+- A reply sees events only when the submessage was a Wasm message. It does not
+  see events of type `message`, and attributes are sorted by key. The events that
+  `App` returns to your test keep the order in which contracts set them.
 - A contract that handles a failed submessage or a failed smart query sees
   `codespace: wasm, code: N`, as on chain, not the error text. A query to an
   address without a contract still names the address. Your test gets the full

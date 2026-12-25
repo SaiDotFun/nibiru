@@ -9,7 +9,7 @@ use crate::multi_test::transactions::transactional;
 use crate::cw::testing::mock_wasmd_attr;
 use crate::cw::{
     to_json_binary, Addr, Api, Attribute, BankMsg, Binary, BlockInfo, Coin, ContractInfo,
-    ContractInfoResponse, CustomMsg, CustomQuery, Deps, DepsMut, Env, Event, HexBinary,
+    ContractInfoResponse, CosmosMsg, CustomMsg, CustomQuery, Deps, DepsMut, Env, Event, HexBinary,
     MessageInfo, Order, Querier, QuerierWrapper, Record, Reply, ReplyOn, Response, StdResult,
     Storage, SubMsg, SubMsgResponse, SubMsgResult, TransactionInfo, WasmMsg, WasmQuery,
 };
@@ -844,6 +844,7 @@ where
             msg, id, reply_on, ..
         } = msg;
 
+        let is_wasm_msg = matches!(msg, CosmosMsg::Wasm(_));
         self.failure_code.set(None);
         // execute in cache
         let res = transactional(storage, |write_cache, _| {
@@ -853,10 +854,15 @@ where
         // call reply if meaningful
         if let Ok(mut r) = res {
             if matches!(reply_on, ReplyOn::Always | ReplyOn::Success) {
+                let events = if is_wasm_msg {
+                    reply_events(r.events.clone())
+                } else {
+                    vec![]
+                };
                 let reply = Reply {
                     id,
                     result: SubMsgResult::Ok(SubMsgResponse {
-                        events: r.events.clone(),
+                        events,
                         data: r.data,
                     }),
                 };
@@ -1249,6 +1255,25 @@ where
     }
 }
 
+/// Prepares the events of a successful Wasm submessage for the reply, as
+/// functions `DispatchSubmessages` and `sdkEventsToWasmVMEvents` do in the
+/// chain's `x/wasm/keeper/msg_dispatcher.go`.
+fn reply_events(mut events: Vec<Event>) -> Vec<Event> {
+    events.retain(|event| event.ty != "message");
+    for event in &mut events {
+        event.attributes.sort_by(|a, b| a.key.cmp(&b.key));
+        // The sort is stable, so the last of the equal keys has the last value.
+        event.attributes.dedup_by(|later, kept| {
+            let repeated = later.key == kept.key;
+            if repeated {
+                std::mem::swap(&mut later.value, &mut kept.value);
+            }
+            repeated
+        });
+    }
+    events
+}
+
 #[derive(Clone, PartialEq, Message)]
 struct InstantiateResponse {
     #[prost(string, tag = "1")]
@@ -1299,6 +1324,22 @@ mod test {
     use crate::multi_test::{GovFailingModule, IbcFailingModule};
     use crate::cw::testing::{mock_env, mock_info, MockApi, MockQuerier, MockStorage};
     use crate::cw::{coin, from_json, to_json_vec, CanonicalAddr, CosmosMsg, Empty, StdError};
+
+    #[test]
+    fn reply_events_drop_messages_and_repeated_keys() {
+        let events = vec![
+            Event::new("message").add_attribute("module", "wasm"),
+            Event::new("custom")
+                .add_attribute("b", "1")
+                .add_attribute("a", "2")
+                .add_attribute("b", "3")
+                .add_attribute("b", "4"),
+        ];
+        let want = Event::new("custom")
+            .add_attribute("a", "2")
+            .add_attribute("b", "4");
+        assert_eq!(reply_events(events), [want]);
+    }
 
     /// Type alias for default build `Router` to make its reference in typical scenario
     type BasicRouter<ExecC = Empty, QueryC = Empty> = Router<

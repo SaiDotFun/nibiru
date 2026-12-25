@@ -642,10 +642,8 @@ fn reflect_sub_message_reply_works() {
     // ensure success was written
     let res: Reply = app.wrap().query_wasm_smart(&reflect_addr, &query).unwrap();
     assert_eq!(res.id, 123);
-    // validate the events written in the reply blob...should just be bank transfer
-    let reply = res.result.unwrap();
-    assert_eq!(1, reply.events.len());
-    AppResponse::from(reply).assert_event(&Event::new("transfer").add_attribute("amount", "7eth"));
+    // the chain gives a reply no events of a message that is not a Wasm message
+    assert_eq!(res.result.unwrap().events, []);
 
     // reflect sends 300 btc, failure, but error caught by sub-message (so shows success)
     let msg = SubMsg::reply_always(
