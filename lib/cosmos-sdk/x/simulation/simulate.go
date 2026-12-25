@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -137,7 +138,7 @@ func SimulateFromSeed(
 
 	blockSimulator := createBlockSimulator(
 		testingMode, tb, w, params, eventStats.Tally,
-		ops, operationQueue, timeOperationQueue, logWriter, config)
+		ops, operationQueue, &timeOperationQueue, logWriter, config)
 
 	if !testingMode {
 		b.ResetTimer()
@@ -176,13 +177,13 @@ func SimulateFromSeed(
 		)
 
 		numQueuedTimeOpsRan, timeFutureOps := runQueuedTimeOperations(
-			timeOperationQueue, int(header.Height), header.Time,
+			&timeOperationQueue, int(header.Height), header.Time,
 			tb, r, app, ctx, accs, logWriter, eventStats.Tally,
 			config.Lean, config.ChainID,
 		)
 
 		futureOps = append(futureOps, timeFutureOps...)
-		queueOperations(operationQueue, timeOperationQueue, futureOps)
+		queueOperations(operationQueue, &timeOperationQueue, futureOps)
 
 		// run standard operations
 		operations := blockSimulator(r, app, ctx, accs, header)
@@ -257,7 +258,7 @@ type blockSimFn func(r *rand.Rand, app *baseapp.BaseApp, ctx sdk.Context,
 // parameters being passed everytime, to minimize memory overhead.
 func createBlockSimulator(testingMode bool, tb testing.TB, w io.Writer, params Params,
 	event func(route, op, evResult string), ops WeightedOperations,
-	operationQueue OperationQueue, timeOperationQueue []simulation.FutureOperation,
+	operationQueue OperationQueue, timeOperationQueue *[]simulation.FutureOperation,
 	logWriter LogWriter, config simulation.Config,
 ) blockSimFn {
 	lastBlockSizeState := 0 // state for [4 * uniform distribution]
@@ -350,7 +351,8 @@ func runQueuedOperations(queueOps map[int][]simulation.Operation,
 
 		if err != nil {
 			logWriter.PrintLogs()
-			tb.FailNow()
+			tb.Fatalf("error on block %d, queued operation from x/%s: %v\nComment: %s",
+				height, opMsg.Route, err, opMsg.Comment)
 		}
 	}
 	delete(queueOps, height)
@@ -358,18 +360,22 @@ func runQueuedOperations(queueOps map[int][]simulation.Operation,
 	return numOpsRan, allFutureOps
 }
 
-func runQueuedTimeOperations(queueOps []simulation.FutureOperation,
+func runQueuedTimeOperations(queueOps *[]simulation.FutureOperation,
 	height int, currentTime time.Time, tb testing.TB, r *rand.Rand,
 	app *baseapp.BaseApp, ctx sdk.Context, accounts []simulation.Account,
 	logWriter LogWriter, event func(route, op, evResult string),
 	lean bool, chainID string,
 ) (numOpsRan int, allFutureOps []simulation.FutureOperation) {
+	slices.SortStableFunc(*queueOps, func(a, b simulation.FutureOperation) int {
+		return a.BlockTime.Compare(b.BlockTime)
+	})
+
 	// Keep all future operations
 	allFutureOps = make([]simulation.FutureOperation, 0)
 
 	numOpsRan = 0
-	for len(queueOps) > 0 && currentTime.After(queueOps[0].BlockTime) {
-		opMsg, futureOps, err := queueOps[0].Op(r, app, ctx, accounts, chainID)
+	for len(*queueOps) > 0 && currentTime.After((*queueOps)[0].BlockTime) {
+		opMsg, futureOps, err := (*queueOps)[0].Op(r, app, ctx, accounts, chainID)
 
 		opMsg.LogEvent(event)
 
@@ -379,14 +385,15 @@ func runQueuedTimeOperations(queueOps []simulation.FutureOperation,
 
 		if err != nil {
 			logWriter.PrintLogs()
-			tb.FailNow()
+			tb.Fatalf("error on block %d, queued operation from x/%s: %v\nComment: %s",
+				height, opMsg.Route, err, opMsg.Comment)
 		}
 
 		if len(futureOps) > 0 {
 			allFutureOps = append(allFutureOps, futureOps...)
 		}
 
-		queueOps = queueOps[1:]
+		*queueOps = (*queueOps)[1:]
 		numOpsRan++
 	}
 
