@@ -6,7 +6,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	cryptocodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/codec"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/msgservice"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	authzcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/codec"
 	govcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/codec"
 )
@@ -38,7 +38,9 @@ func RegisterInterfaces(registry types.InterfaceRegistry) {
 		&AllowedMsgAllowance{},
 	)
 
-	msgservice.RegisterMsgServiceDesc(registry, &_Msg_serviceDesc)
+	registry.RegisterImplementations((*tx.MsgResponse)(nil),
+		&MsgGrantAllowanceResponse{}, &MsgRevokeAllowanceResponse{},
+	)
 }
 
 var (

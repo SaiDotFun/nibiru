@@ -49,9 +49,13 @@ const (
 
 // BaseApp reflects the ABCI application implementation.
 type BaseApp struct { //nolint: maligned
-	checkStateMu           sync.Mutex
-	pendingABCICommit      bool
+	checkStateMu      sync.Mutex
+	pendingABCICommit bool
+	// Restore replaces the store asynchronously, before extensions finish.
+	// Readers hold either lock. Writers take checkStateMu then commitInfoMu.
+	restoring              bool
 	commitInfoMu           sync.RWMutex
+	committedHeader        tmproto.Header
 	commitWaitSource       func() (time.Duration, bool)
 	restoreCommitWait      func()
 	committedNextBlockWait *abci.CommitWait
@@ -85,7 +89,7 @@ type BaseApp struct { //nolint: maligned
 
 	// volatile states:
 	//
-	// checkState is set on InitChain and reset on Commit
+	// checkState is set on load, InitChain, snapshot restoration and Commit
 	// deliverState is set on InitChain and BeginBlock and set to nil on Commit
 	checkState           *state // for CheckTx
 	deliverState         *state // for DeliverTx
@@ -373,17 +377,26 @@ func (app *BaseApp) Init() error {
 		panic("cannot call initFromMainStore: baseapp already sealed")
 	}
 
-	emptyHeader := tmproto.Header{ChainID: app.chainID}
-
-	// needed for the export command which inits from store but never calls initchain
-	app.setState(runTxModeCheck, emptyHeader)
-	app.Seal()
-
 	if app.cms == nil {
 		return errors.New("commit multi-store must not be nil")
 	}
 
+	app.resetCheckStateFromStore()
+	app.Seal()
 	return app.cms.GetPruning().Validate()
+}
+
+func (app *BaseApp) resetCheckStateFromStore() {
+	// CheckTx and simulation can run before the first block after a restart or state sync.
+	// At height zero signature verification uses the genesis account number.
+	header := tmproto.Header{ChainID: app.chainID, Height: app.LastBlockHeight()}
+	if header.Height > 0 {
+		if info, err := app.cms.GetCommitInfo(header.Height); err == nil && info != nil {
+			header.Time = info.Timestamp
+		}
+	}
+	app.committedHeader = header
+	app.setState(runTxModeCheck, header)
 }
 
 func (app *BaseApp) setMinGasPrices(gasPrices sdk.DecCoins) {
@@ -641,7 +654,7 @@ func (app *BaseApp) runTx(mode runTxMode, txBytes []byte) (gInfo sdk.GasInfo, re
 	case runTxModeCheck, runTxModeReCheck, runTxModeSimulate:
 		app.checkStateMu.Lock()
 		defer app.checkStateMu.Unlock()
-		if app.pendingABCICommit {
+		if app.pendingABCICommit || app.restoring {
 			return gInfo, nil, nil, 0, sdkerrors.ErrBlockCommitPending
 		}
 	}

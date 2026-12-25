@@ -105,7 +105,25 @@ func TestOldHeightsAfterTheSwitch(t *testing.T) {
 	level, err := dbm.NewDB("application", dbm.GoLevelDBBackend, n.dir)
 	require.NoError(t, err)
 	require.NoError(t, level.Close())
-	_, err = WithOldHeights(db, n.dir)
-	require.ErrorContains(t, err, "--db-convert")
-	require.NoError(t, db.Close())
+	both, err := WithOldHeights(db, n.dir)
+	require.NoError(t, err)
+	require.Error(t, both.(withFrozen).frozen.Set([]byte("k"), []byte("v")))
+	_, err = StoreOption(both, log.NewNopLogger())
+	require.ErrorContains(t, err, "frozen store")
+	require.NoError(t, both.Close())
+}
+
+func TestOldHeightsOnGoLevelDB(t *testing.T) {
+	engine = dbm.GoLevelDBBackend
+	t.Cleanup(func() { engine = dbm.PebbleDBBackend })
+	TestOldHeightsAfterTheSwitch(t)
+}
+
+func TestOpenFrozenRejectsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "application.db")
+	require.NoError(t, os.Mkdir(path, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(path, "unknown"), nil, 0600))
+	_, err := OpenFrozen(dir)
+	require.ErrorContains(t, err, "unrecognized database files")
 }

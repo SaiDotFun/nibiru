@@ -115,6 +115,7 @@ func (n *node) requireStateSurvives() {
 func TestAFailingCopyIsGivenUp(t *testing.T) {
 	setTime(t, &stopLimit, time.Second)
 	setTime(t, &reportEvery, 10*time.Millisecond)
+	writing := make(chan struct{})
 	release := make(chan struct{})
 	defer close(release)
 	for _, tc := range []struct {
@@ -134,7 +135,7 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 		}, "panic: planted", false},
 		{"the journal hangs", func(s *Shadow, _ *disk) {
 			maxQueuedBlocks = 1
-			s.sink.append = func(journal.Entry) error { <-release; return nil }
+			s.sink.append = func(journal.Entry) error { close(writing); <-release; return nil }
 		}, "the journal is too slow", false},
 		{"the disk is nearly full", func(_ *Shadow, d *disk) { d.free.Store(freeToKeep - 1) }, "not enough free disk space", true},
 	} {
@@ -150,7 +151,11 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			setLimit(t, &maxQueuedBlocks, maxQueuedBlocks)
 			tc.fail(s, d)
 			begun := time.Now()
-			n.blocks(2)
+			n.blocks(1)
+			if tc.name == "the journal hangs" {
+				<-writing
+			}
+			n.blocks(1)
 			require.Less(t, time.Since(begun), 2*time.Second)
 			<-s.guard.failed
 			begun = time.Now()
@@ -159,7 +164,7 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			require.EqualValues(t, 10, n.app.LastBlockHeight())
 			require.NotEmpty(t, s.Note())
 			begun = time.Now()
-			require.NoError(t, s.Stop())
+			err := s.Stop()
 			require.Less(t, time.Since(begun), 3*time.Second)
 			l.requireOne(t, tc.reason)
 			if tc.deleted {
@@ -167,8 +172,10 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			}
 
 			if tc.name == "the journal hangs" {
+				require.ErrorContains(t, err, "did not stop")
 				return // this process still holds the journal's lock
 			}
+			require.NoError(t, err)
 			setTime(t, &commitLimit, time.Minute)
 			d.free.Store(freeToImport)
 			n.restart()
@@ -346,7 +353,7 @@ func TestQueueBounds(t *testing.T) {
 			for height := range int64(3) {
 				require.Equal(t, entry(height+1), <-got)
 			}
-			require.True(t, s.idle(time.Minute))
+			require.True(t, s.idle(time.After(time.Minute)))
 
 			held = make(chan struct{})
 			defer close(held)
@@ -507,9 +514,12 @@ func TestTheDiskFillsDuringTheImport(t *testing.T) {
 	n.blocks(1)
 	<-s.guard.failed
 	n.blocks(3)
-	require.NoError(t, s.Stop())
-	l.requireOne(t, "no space left on device; restart the node to free the space")
-	n.requireNoCopy()
+	require.ErrorContains(t, s.Stop(), "did not stop")
+	require.Len(t, l.errors, 2)
+	require.Contains(t, l.errors[0], "no space left on device; restart the node before cleaning up the copy")
+	require.Contains(t, l.errors[1], "databases may still be open")
+	require.DirExists(t, s.path(flatName))
+	require.DirExists(t, s.path(checkpointName))
 	n.requireStateSurvives()
 }
 
@@ -564,4 +574,89 @@ func TestDiscardRefusesANodesState(t *testing.T) {
 		require.ErrorContains(t, s.free(), "not a copy that may be deleted")
 		require.DirExists(t, s.path(flatName))
 	}
+}
+
+// A timeout in Stop must not turn a live copy or journal into a closed one.
+func TestStopWhileDatabaseIsBusy(t *testing.T) {
+	for _, step := range []string{"importing", "comparing", "journal"} {
+		t.Run(step, func(t *testing.T) {
+			setTime(t, &stopLimit, 50*time.Millisecond)
+			n := newNode(t)
+			n.blocks(2)
+			reached, release := holdAt(t, step)
+			defer release()
+			var s *Shadow
+			if step == "journal" {
+				s, _ = n.startFollowing()
+				setTime(t, &commitLimit, 10*time.Millisecond)
+				s.sink.append = func(e journal.Entry) error {
+					atStep("journal")
+					return s.journal.Append(e)
+				}
+			} else {
+				s = n.start()
+			}
+			n.blocks(1)
+			<-reached
+			first := s.Stop()
+			release()
+			require.ErrorContains(t, first, "did not stop")
+			select {
+			case <-s.done:
+			case <-time.After(time.Minute):
+				t.Fatal("shutdown did not finish after the disk resumed")
+			}
+			require.NoError(t, s.Stop())
+
+			db, _, err := s.openFlat()
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+			j, err := journal.Open(filepath.Join(n.dir, journalDir), s.guard.options())
+			require.NoError(t, err)
+			require.NoError(t, j.Close())
+			require.NoError(t, n.db.Close())
+		})
+	}
+}
+
+// A failed diagnostic must prevent adoption even when an active writer keeps
+// the supervisor from deleting the copy.
+func TestFailedMarkerWhileJournalBusy(t *testing.T) {
+	setTime(t, &stopLimit, 500*time.Millisecond)
+	n := newNode(t)
+	n.blocks(2)
+	s, _ := n.startFollowing()
+	reached, release := holdAt(t, "journal")
+	defer release()
+	setTime(t, &commitLimit, 10*time.Millisecond)
+	s.sink.append = func(e journal.Entry) error {
+		atStep("journal")
+		return s.journal.Append(e)
+	}
+	n.blocks(1)
+	<-reached
+	s.guard.fail(s.keepRefusal(syscall.ENOSPC))
+	require.ErrorContains(t, s.Stop(), "did not stop")
+	require.DirExists(t, s.path(flatName))
+	require.DirExists(t, filepath.Join(n.dir, journalDir))
+	require.ErrorContains(t, s.refuseDiffers(), differsFile)
+
+	release()
+	require.True(t, s.sink.idle(time.After(time.Minute)))
+	require.NoError(t, s.journal.Close())
+	require.NoError(t, n.db.Close())
+	flat, err := choose(n.dir, n.height+1)
+	require.ErrorContains(t, err, differsFile)
+	require.False(t, flat)
+	_, err = OpenStore(n.dir, false, log.NewNopLogger())
+	require.ErrorContains(t, err, differsFile)
+}
+
+func TestUnreadableRefusalMarker(t *testing.T) {
+	s := &Shadow{dataDir: t.TempDir()}
+	require.NoError(t, s.claim())
+	// The directory entry exists but its target is on a missing volume.
+	require.NoError(t, os.Symlink("missing/marker", filepath.Join(s.dataDir, differsFile)))
+	require.Error(t, s.markDiffers(errors.New("mismatch")))
+	require.ErrorContains(t, s.refuseDiffers(), differsFile)
 }

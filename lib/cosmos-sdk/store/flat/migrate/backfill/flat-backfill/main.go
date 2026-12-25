@@ -25,6 +25,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 )
 
 func main() {
@@ -72,6 +73,10 @@ func run(args []string, out io.Writer) (err error) {
 		return fmt.Errorf("open destination: %w", err)
 	}
 	defer func() { err = errors.Join(err, dst.Close()) }()
+
+	if err := live.VerifySource(src, dst); err != nil {
+		return fmt.Errorf("verify import source: %w", err)
+	}
 
 	start := time.Now()
 	var reported time.Time

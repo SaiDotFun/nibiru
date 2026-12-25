@@ -106,7 +106,7 @@ func (s *Suite) TestAnteStepValidateBasic() {
 }
 
 func (s *Suite) TestAnteStepValidateBasic_ZeroGasSkipsDynamicFeeOnlyValidation() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	sdb := deps.NewStateDB()
 	to := evmtest.NewEthPrivAcc().EthAddr
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{

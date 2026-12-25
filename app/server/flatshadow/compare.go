@@ -215,7 +215,7 @@ func differs(err error) bool {
 func (s *Shadow) markDiffers(reason error) (err error) {
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("%w: %w", errNotMarked, err)
+			err = s.keepRefusal(err)
 		}
 	}()
 	file, err := os.OpenFile(filepath.Join(s.dataDir, differsFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -229,13 +229,27 @@ func (s *Shadow) markDiffers(reason error) (err error) {
 	return syncDir(s.dataDir)
 }
 
+// Even an empty refusal marker blocks adoption. Linking the existing ownership
+// marker needs no new inode or data block for the diagnostic.
+func (s *Shadow) keepRefusal(cause error) error {
+	err := os.Link(filepath.Join(s.dataDir, ownedFile), filepath.Join(s.dataDir, differsFile))
+	if err == nil || errors.Is(err, os.ErrExist) {
+		err = syncDir(s.dataDir)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errNotMarked, errors.Join(cause, err))
+	}
+	return fmt.Errorf("could not write the comparison diagnostic: %w", cause)
+}
+
 // refuseDiffers refuses the switch after a comparison has found a difference.
 func (s *Shadow) refuseDiffers() error {
 	path := filepath.Join(s.dataDir, differsFile)
-	reason, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
-	} else if err != nil {
+	}
+	reason, err := os.ReadFile(path)
+	if err != nil {
 		return err
 	}
 	return fmt.Errorf("this node cannot switch, because a comparison found a wrong flat copy. To run on with IAVL, "+

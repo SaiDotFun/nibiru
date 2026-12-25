@@ -19,6 +19,7 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/router"
@@ -198,11 +199,45 @@ func testReads(t *testing.T, fastIndex bool) {
 	require.Zero(t, proof.Code, proof.Log)
 	require.NotEmpty(t, proof.ProofOps.Ops, "IAVL heights keep their proofs")
 
-	// Backfill moves the boundary, and pruning on flat does not hide IAVL.
+	// Hold the old view across publication, then read the same height on flat.
+	old, err := app.CreateQueryContext(5, false)
+	require.NoError(t, err)
+	require.NoError(t, backfill.Run(t.Context(), backfill.Config{Source: frozenDB, Dest: flatDB.DB()}))
+	current, err := app.CreateQueryContext(5, false)
+	require.NoError(t, err)
+	require.Equal(t, old.BlockTime(), current.BlockTime())
+	require.Equal(t, want[5], dump(old, bankKey, wasmKey))
+	require.Equal(t, want[5], dump(current, bankKey, wasmKey))
+	var missing, empty bool
+	for _, key := range []types.StoreKey{bankKey, wasmKey} {
+		for i := range byte(20) {
+			k := []byte{1, i}
+			value := old.KVStore(key).Get(k)
+			require.Equal(t, value, current.KVStore(key).Get(k))
+			missing = missing || value == nil
+			empty = empty || (value != nil && len(value) == 0)
+		}
+	}
+	require.True(t, missing && empty, "exercise absent and present-empty values")
+	require.Positive(t, old.GasMeter().GasConsumed())
+	require.Equal(t, old.GasMeter().GasConsumed(), current.GasMeter().GasConsumed())
+	for h := int64(1); h <= last; h++ {
+		check(h)
+	}
+	proof = app.Query(abci.RequestQuery{Path: "/store/bank/key", Data: []byte{1, 1}, Height: 5, Prove: true})
+	require.Zero(t, proof.Code, proof.Log)
+	require.NotEmpty(t, proof.ProofOps.Ops)
+
+	// Pruning prevents new reads on either engine. Open views stay valid.
 	require.NoError(t, flatDB.SetSync(flat.MetaKey("prune/cutoff"), sdk.Uint64ToBigEndian(last+2)))
 	_, err = routed.CacheMultiStoreWithVersion(last + 1)
 	require.ErrorIs(t, err, router.ErrGap)
-	check(last)
+	_, err = routed.CacheMultiStoreWithVersion(last)
+	require.ErrorIs(t, err, flat.ErrPruned)
+	_, err = app.CreateQueryContext(5, false)
+	require.Error(t, err)
+	require.Equal(t, want[5], dump(old, bankKey, wasmKey))
+	require.Equal(t, want[5], dump(current, bankKey, wasmKey))
 }
 
 // Another node's database, or this node's own after it ran on, is refused.

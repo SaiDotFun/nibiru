@@ -458,6 +458,21 @@ func addDiskNeed(needs map[uint64]*diskNeed, db database, size uint64) error {
 	if !ok {
 		return fmt.Errorf("cannot identify the filesystem of %s", dir)
 	}
+	child, err := os.Stat(db.path)
+	if err != nil {
+		return err
+	}
+	device, ok := child.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot identify the filesystem of %s", db.path)
+	}
+	mounted, err := mountRoot(db.path)
+	if err != nil {
+		return fmt.Errorf("check database mount %s: %w", db.path, err)
+	}
+	if device.Dev != stat.Dev || mounted {
+		return fmt.Errorf("%s is a mount point and cannot be exchanged with its staged copy. Mount the parent directory instead", db.path)
+	}
 	need := needs[uint64(stat.Dev)]
 	if need == nil {
 		need = &diskNeed{dir: dir, bytes: reserveBytes}

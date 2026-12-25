@@ -111,7 +111,7 @@ func Completed(dst dbm.DB) (*Result, error) {
 // hold an earlier import of the same commit. It returns at once if that import
 // is complete.
 func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result, error) {
-	info, err := begin(src, dst, opts.Height)
+	info, err := loadSource(src, dst, opts.Height, true)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,13 @@ func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result,
 // begin returns the commit info being imported. The first call for a flat
 // database records it there, so a restart continues with the same height even if
 // the source has moved on.
-func begin(src Source, dst dbm.DB, height int64) (*storetypes.CommitInfo, error) {
+// VerifySource checks the recorded IAVL commit without starting a new import.
+func VerifySource(src Source, dst dbm.DB) error {
+	_, err := loadSource(src, dst, 0, false)
+	return err
+}
+
+func loadSource(src Source, dst dbm.DB, height int64, allowNew bool) (*storetypes.CommitInfo, error) {
 	started, err := dst.Get(flat.MetaKey(metaSource))
 	if err != nil {
 		return nil, err
@@ -173,8 +179,14 @@ func begin(src Source, dst dbm.DB, height int64) (*storetypes.CommitInfo, error)
 		if height != 0 && height != info.Version {
 			return nil, fmt.Errorf("flat database holds an import of height %d, not %d", info.Version, height)
 		}
+		if info.Version <= 0 {
+			return nil, fmt.Errorf("%w: invalid import height %d", flat.ErrCorrupt, info.Version)
+		}
 		height = info.Version
 	} else {
+		if !allowNew {
+			return nil, errors.New("flat database has no recorded import source")
+		}
 		it, err := dst.Iterator(nil, nil)
 		if err != nil {
 			return nil, err

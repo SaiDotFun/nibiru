@@ -9,6 +9,7 @@
 package flatshadow
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -144,13 +145,15 @@ func Start(app any, appDB dbm.DB, dataDir string, switchAt int64, logger log.Log
 	case err = <-prepared:
 	case <-s.guard.failed:
 		err = s.guard.err // prepare may never return
+		s.closeErr = err
 	}
 	if err == nil {
 		s.sink = &sink{guard: s.guard, append: s.journal.Append}
 		// A chain upgrade that changes the stores fails here once.
 		err = capture.Attach(a.GetBaseApp(), s.sink)
 		if err != nil {
-			err = errors.Join(err, s.closeJournal(), s.free())
+			s.closeErr = s.closeJournal()
+			err = errors.Join(err, s.closeErr, s.free())
 		}
 	} else if outOfSpace(err) {
 		err = errors.Join(err, s.free())
@@ -223,10 +226,10 @@ func (s *Shadow) supervise(ctx context.Context) {
 	case <-s.guard.failed:
 	case <-ctx.Done():
 	}
-	if stopped := ctx.Err() != nil; stopped {
+	if ctx.Err() != nil {
 		err = errStopped
 		// The node has committed the queued blocks, so the next start needs them.
-		if s.guard.Err() == nil && !s.sink.idle(stopLimit) {
+		if s.guard.Err() == nil && !s.sink.idle(time.After(stopLimit)) {
 			blocks, height := s.sink.behind()
 			s.logger.Error("the node stops before the journal of the flat copy has every block; "+
 				"the next start imports the state again", "missing", blocks, "node_height", height)
@@ -241,15 +244,23 @@ func (s *Shadow) supervise(ctx context.Context) {
 		go s.remind()
 	}
 	s.cancel()
+	// Stop bounds its own wait. Keep closing a slow copy even after the
+	// caller times out. A failed database can hold its locks permanently.
+	var abandon <-chan time.Time
+	if !errors.Is(err, errStopped) {
+		abandon = time.After(stopLimit)
+	}
 	if !finished {
 		select {
 		case <-ran:
 			finished = true
-		case <-time.After(stopLimit):
+		case <-abandon:
 		}
 	}
-	if finished && s.sink.idle(stopLimit) {
+	if finished && s.sink.idle(abandon) {
 		s.closeErr = s.journal.Close()
+	} else {
+		s.closeErr = errors.New("the flat copy did not stop after a database failure")
 	}
 	// Without its mark a wrong copy could be used at the next start.
 	if outOfSpace(err) || errors.Is(err, errNotMarked) {
@@ -312,8 +323,8 @@ func (s *Shadow) Height() int64 {
 	return 0
 }
 
-// Stop waits for the current block or import step and closes the copy. It gives
-// up waiting for a database that hangs.
+// Stop waits for the copy to close. After a timeout, call Stop again before
+// reusing the databases in this process.
 func (s *Shadow) Stop() error {
 	s.stopOnce.Do(func() { close(s.quit) })
 	s.cancel()
@@ -321,10 +332,11 @@ func (s *Shadow) Stop() error {
 	case <-s.done:
 		select {
 		case <-s.told:
+			return s.closeErr
 		case <-time.After(time.Second): // it can wait for a journal that hangs
+			return errors.Join(s.closeErr, errors.New("the flat copy status writer did not stop"))
 		}
-		return s.closeErr
-	case <-time.After(4 * stopLimit): // supervise waits up to three times
+	case <-time.After(4 * stopLimit):
 		return errors.New("the flat copy did not stop")
 	}
 }
@@ -338,13 +350,14 @@ func (s *Shadow) recover(source types.CommitID) error {
 	if err != nil {
 		return err
 	}
-	if imported.Version == 0 {
-		// Without the checkpoint that an unfinished import was reading, its
-		// height may be gone. The next import starts at source or later, so it
-		// needs none of the blocks so far, which would pile up with each restart.
-		if resumable, err := exists(s.path(checkpointName)); err != nil {
-			return err
-		} else if !resumable {
+	if height == 0 {
+		// Recover can truncate a rolled-back journal. Never resume a checkpoint
+		// from the abandoned branch, even if its height will be replayed.
+		entry, e := s.journal.At(imported.Version)
+		if e != nil && !errors.Is(e, journal.ErrGap) {
+			return e
+		}
+		if imported.Version == 0 || imported.Version > source.Version || e != nil || !bytes.Equal(entry.Root, imported.Hash) {
 			return errors.Join(s.discard(), s.journal.Reset())
 		}
 	}
@@ -436,7 +449,7 @@ func (s *Shadow) discard() error {
 }
 
 // copied returns the source commit that the copy was imported from and the
-// height it has reached. Both are zero without a finished import.
+// height it has reached. The height stays zero until adoption.
 func (s *Shadow) copied() (imported types.CommitID, height int64, err error) {
 	if _, err := os.Stat(s.path(flatName)); errors.Is(err, os.ErrNotExist) {
 		return imported, 0, nil
@@ -447,8 +460,22 @@ func (s *Shadow) copied() (imported types.CommitID, height int64, err error) {
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	res, err := live.Completed(db)
-	if err != nil || res == nil {
+	if err != nil {
 		return imported, 0, err
+	}
+	if res == nil {
+		if ok, err := exists(s.path(checkpointName)); err != nil || !ok {
+			return imported, 0, err
+		}
+		raw, err := db.Get(multi.SourceKey())
+		if err != nil || raw == nil {
+			return imported, 0, err
+		}
+		var info types.CommitInfo
+		if err := info.Unmarshal(raw); err != nil {
+			return imported, 0, err
+		}
+		return types.CommitID{Version: info.Version, Hash: info.Hash()}, 0, nil
 	}
 	height, err = latestHeight(db)
 	return types.CommitID{Version: res.Height, Hash: res.AppHash}, height, err
