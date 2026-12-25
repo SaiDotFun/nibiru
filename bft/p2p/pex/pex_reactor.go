@@ -404,32 +404,35 @@ func (r *Reactor) SetEnsurePeersPeriod(d time.Duration) {
 
 // Ensures that sufficient peers are connected. (continuous)
 func (r *Reactor) ensurePeersRoutine() {
-	var (
-		seed   = cmtrand.NewRand()
-		jitter = seed.Int63n(r.ensurePeersPeriod.Nanoseconds())
-	)
+	rng := cmtrand.NewRand()
 
 	// Randomize first round of communication to avoid thundering herd.
 	// If no peers are present directly start connecting so we guarantee swift
 	// setup with the help of configured seeds.
 	if r.nodeHasSomePeersOrDialingAny() {
-		time.Sleep(time.Duration(jitter))
+		time.Sleep(time.Duration(rng.Int63n(r.ensurePeersPeriod.Nanoseconds())))
 	}
 
 	// fire once immediately.
 	// ensures we dial the seeds right away if the book is empty
 	r.ensurePeers(true)
 
-	// fire periodically
-	ticker := time.NewTicker(r.ensurePeersPeriod)
+	// Then wait 0.75 to 1.25 periods before each round. Two nodes that dial each
+	// other at the same moment can both drop the connection, so they must not
+	// stay in step. Peers refuse requests that come within a third of a period.
+	nextWait := func() time.Duration {
+		return r.ensurePeersPeriod*3/4 + time.Duration(rng.Int63n(int64(r.ensurePeersPeriod/2)+1))
+	}
+	timer := time.NewTimer(nextWait())
+	defer timer.Stop()
 	for {
 		select {
-		case <-ticker.C:
+		case <-timer.C:
 			r.ensurePeers(true)
+			timer.Reset(nextWait())
 		case <-r.ensurePeersCh:
 			r.ensurePeers(false)
 		case <-r.Quit():
-			ticker.Stop()
 			return
 		}
 	}
