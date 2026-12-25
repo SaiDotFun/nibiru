@@ -49,8 +49,11 @@ const (
 
 // BaseApp reflects the ABCI application implementation.
 type BaseApp struct { //nolint: maligned
-	checkStateMu           sync.Mutex
-	pendingABCICommit      bool
+	checkStateMu      sync.Mutex
+	pendingABCICommit bool
+	// checkCtxMu guards the checkState pointer and its ctx for queries, which do
+	// not take checkStateMu. Hold it only to read or assign them.
+	checkCtxMu             sync.RWMutex
 	commitInfoMu           sync.RWMutex
 	commitWaitSource       func() (time.Duration, bool)
 	restoreCommitWait      func()
@@ -440,7 +443,9 @@ func (app *BaseApp) setState(mode runTxMode, header tmproto.Header) {
 		baseState.ctx = baseState.ctx.WithIsCheckTx(true).
 			WithMinGasPrices(app.minGasPrices).
 			WithLastCommittedHeight(app.LastBlockHeight())
+		app.checkCtxMu.Lock()
 		app.checkState = baseState
+		app.checkCtxMu.Unlock()
 	case runTxModeDeliver:
 		// It is set on InitChain and BeginBlock and set to nil on Commit.
 		app.deliverState = baseState

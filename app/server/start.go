@@ -505,18 +505,10 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			apiSrv.SetTelemetry(metrics)
 		}
 
-		errCh := make(chan error)
-		go func() {
-			if err := apiSrv.Start(conf.Config); err != nil {
-				errCh <- err
-			}
-		}()
-
-		select {
-		case err := <-errCh:
+		if err := apiSrv.Listen(conf.Config); err != nil {
 			return err
-		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
+		go func() { _ = apiSrv.Serve(conf.Config) }() // logs why it stopped
 
 		defer apiSrv.Close()
 	}
@@ -527,13 +519,17 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	)
 
 	if conf.GRPC.Enable {
-		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, conf.GRPC, recorder)
+		grpcSrv, err = servergrpc.StartGRPCServer(ctx.Logger, clientCtx, app, conf.GRPC, recorder)
 		if err != nil {
 			return err
 		}
 		defer grpcSrv.Stop()
+		// The client dialed this port before it was bound and is backing off.
+		if clientCtx.GRPCClient != nil {
+			clientCtx.GRPCClient.ResetConnectBackoff()
+		}
 		if conf.GRPCWeb.Enable {
-			grpcWebSrv, err = servergrpc.StartGRPCWeb(grpcSrv, conf.Config)
+			grpcWebSrv, err = servergrpc.StartGRPCWeb(ctx.Logger, grpcSrv, conf.Config)
 			if err != nil {
 				ctx.Logger.Error("failed to start grpc-web http server", "error", err.Error())
 				return err
@@ -671,7 +667,7 @@ func OpenEVMIndexer(
 	select {
 	case err := <-errCh:
 		return nil, nil, err
-	case <-time.After(types.ServerStartTime): // assume server started successfully
+	case <-evmIndexerService.ready:
 	}
 	return evmIndexer, evmIndexerService, nil
 }
