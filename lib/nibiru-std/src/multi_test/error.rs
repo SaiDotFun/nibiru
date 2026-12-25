@@ -12,16 +12,15 @@ pub enum Error {
     EmptyAttributeKey(String),
 
     /// Error variant for reporting an empty attribute value.
-    #[deprecated(note = "This error is not reported anymore. Will be removed in next release.")]
     #[error("Empty attribute value. Key: {0}")]
     EmptyAttributeValue(String),
 
     /// Error variant for reporting a usage of reserved key prefix.
-    #[error("Attribute key starts with reserved prefix _: {0}")]
+    #[error("Attribute key starts with reserved prefix _: '{0}'")]
     ReservedAttributeKey(String),
 
     /// Error variant for reporting too short event types.
-    #[error("Event type too short: {0}")]
+    #[error("Event type too short: '{0}'")]
     EventTypeTooShort(String),
 
     /// Error variant for reporting that unsupported wasm query was encountered during processing.
@@ -59,10 +58,8 @@ impl Error {
         Self::EmptyAttributeKey(value.into())
     }
 
-    #[deprecated(note = "This error is not reported anymore. Will be removed in next release.")]
     /// Creates an instance of the [Error](Self) for empty attribute value.
     pub fn empty_attribute_value(key: impl Into<String>) -> Self {
-        #[allow(deprecated)]
         Self::EmptyAttributeValue(key.into())
     }
 
