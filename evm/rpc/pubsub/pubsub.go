@@ -11,8 +11,9 @@ import (
 )
 
 // subscriberBuffer is the number of events a subscriber can fall behind before
-// it loses some. It is about five times what the node keeps per subscription.
-const subscriberBuffer = 1024
+// it loses some. It is slightly more than the 200 events that the node keeps per
+// subscription by default.
+const subscriberBuffer = 256
 
 type UnsubscribeFunc func()
 
