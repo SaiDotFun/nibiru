@@ -142,6 +142,9 @@ func NewSDKMessageHandler(router MessageRouter, encoders msgEncoder) SDKMessageH
 }
 
 func (h SDKMessageHandler) DispatchMsg(ctx sdk.Context, contractAddr sdk.AccAddress, contractIBCPortID string, msg wvm.CosmosMsg) (events []sdk.Event, data [][]byte, err error) {
+	if msg.Custom != nil {
+		return nil, nil, wasmkeeper.DispatchXMessage(ctx, contractAddr, msg.Custom)
+	}
 	sdkMsgs, err := h.encoders.Encode(ctx, contractAddr, contractIBCPortID, msg)
 	if err != nil {
 		return nil, nil, err

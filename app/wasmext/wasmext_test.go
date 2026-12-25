@@ -191,3 +191,11 @@ func (s *Suite) TestWasmSdkMessageHandlerRejectsBlockedMessages() {
 		})
 	}
 }
+
+func (s *Suite) TestCustomMessageWithoutRole() {
+	deps := evmtest.NewTestDeps()
+	handler := wasmext.WasmMessageHandler(deps.App.WasmMsgHandlerArgs)
+	msg := wvm.CosmosMsg{Custom: []byte("{}")}
+	_, _, err := handler.DispatchMsg(deps.Ctx(), deps.Sender.NibiruAddr, "", msg)
+	s.Require().EqualError(err, "no handler found: unknown message from the contract")
+}
