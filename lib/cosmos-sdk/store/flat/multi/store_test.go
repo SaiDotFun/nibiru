@@ -758,35 +758,50 @@ func TestConcurrentQueries(t *testing.T) {
 	require.GreaterOrEqual(t, reads.Load(), int64(wantReads))
 }
 
-func TestRememberedReads(t *testing.T) {
-	db := openDB(t, vfs.NewMem())
-	s := load(t, db, "bank")
-	defer s.Close()
-	set(s, "bank", "a", "1")
+// A query gets a fresh cache even when the underlying reader is shared.
+func TestLatestQueriesShareSnapshot(t *testing.T) {
+	db := newDB(t)
+	s := load(t, db, "wasm")
+	set(s, "wasm", "a", "first")
+	set(s, "wasm", "b", "old")
 	commit(t, s)
-
-	reader, err := s.readers.pin(db, 1)
-	require.NoError(t, err)
-	reader.remember()
-	a := flat.Value{Present: true, Bytes: []byte("1")}
-	for range 3 { // the database, then twice what it remembers
-		value, err := reader.Get("bank", []byte("a"))
+	key := s.keysByName["wasm"]
+	set(s, "wasm", "a", "pending")
+	set(s, "wasm", "b", "new")
+	var branches []types.CacheMultiStore
+	for range 50 {
+		branch, err := s.CacheMultiStoreWithVersion(1)
 		require.NoError(t, err)
-		require.Equal(t, a, value)
-		value.Bytes[0] = 'x' // the caller's own copy
-		value, err = reader.Get("bank", []byte("b"))
-		require.NoError(t, err)
-		require.Equal(t, flat.Value{}, value)
+		require.Equal(t, "first", string(branch.GetKVStore(key).Get([]byte("a"))))
+		branch.GetKVStore(key).Set([]byte("a"), []byte("private"))
+		branches = append(branches, branch)
 	}
-	require.Len(t, reader.seen.stores["bank"], 2)
+	require.EqualValues(t, 1, db.Metrics().Snapshots.Count)
+	commit(t, s)
+	requireVersion(t, s, 2, state{"wasm": {"a": "pending", "b": "new"}})
+	for _, branch := range branches {
+		require.Equal(t, "private", string(branch.GetKVStore(key).Get([]byte("a"))))
+		require.Equal(t, "old", string(branch.GetKVStore(key).Get([]byte("b"))))
+		it := branch.GetKVStore(key).Iterator(nil, nil)
+		require.True(t, it.Valid())
+		require.Equal(t, "private", string(it.Value()))
+		require.NoError(t, it.Close())
+	}
+}
 
-	reader.seen.bytes = maxSeenBytes
-	value, err := reader.Get("bank", []byte("c"))
-	require.NoError(t, err)
-	require.False(t, value.Present)
-	require.Len(t, reader.seen.stores["bank"], 2, "a full cache takes no more")
-
-	require.NoError(t, reader.handle.close())
-	_, err = reader.Get("bank", []byte("a"))
-	require.ErrorIs(t, err, errClosed)
+func BenchmarkLatestQuery(b *testing.B) {
+	s := load(b, newDB(b), "wasm")
+	set(s, "wasm", "a", "value")
+	commit(b, s)
+	key := s.keysByName["wasm"]
+	b.ReportAllocs()
+	for b.Loop() {
+		branch, err := s.CacheMultiStoreWithVersion(1)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(branch.GetKVStore(key).Get([]byte("a"))) != 5 {
+			b.Fatal("missing value")
+		}
+	}
 }

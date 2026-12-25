@@ -17,6 +17,9 @@ import (
 // store has it too, until HandOff removes it.
 func ActiveKey() []byte { return flat.MetaKey("active") }
 
+// RestoredKey identifies state installed from a verified snapshot, without an IAVL switch.
+func RestoredKey() []byte { return flat.MetaKey("restore/height") }
+
 // SourceKey holds the IAVL commit info of the last height whose app hash came
 // from IAVL. The import writes it, and HandOff moves it forward.
 func SourceKey() []byte { return flat.MetaKey("import/source") }

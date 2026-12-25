@@ -1,7 +1,6 @@
 package multi
 
 import (
-	"bytes"
 	"errors"
 	"runtime"
 	"sync"
@@ -109,56 +108,6 @@ func (r *readers) closeAll() (err error) {
 type pinned struct {
 	handle *handle
 	height int64
-	seen   *seen // nil unless remember was called
-}
-
-// remember makes Get keep what it reads. The live state uses it, because a
-// block commits the old value of each key it changes and has often read it.
-func (p *pinned) remember() *pinned {
-	p.seen = &seen{stores: map[string]map[string]flat.Value{}}
-	return p
-}
-
-// maxSeenBytes limits what one block keeps. Later reads go to the database.
-const maxSeenBytes = 32 << 20
-
-// seen holds values read at one height. Those never change, so no write has to
-// clear them.
-type seen struct {
-	mu     sync.RWMutex
-	stores map[string]map[string]flat.Value
-	bytes  int
-}
-
-func (s *seen) get(store string, key []byte) (flat.Value, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	value, ok := s.stores[store][string(key)]
-	return value, ok
-}
-
-func (s *seen) add(store string, key []byte, value flat.Value) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	const overhead = 128 // about what the map and the headers of an entry take
-	size := len(key) + len(value.Bytes) + overhead
-	if s.bytes+size > maxSeenBytes {
-		return
-	}
-	if s.stores[store] == nil {
-		s.stores[store] = map[string]flat.Value{}
-	}
-	if _, ok := s.stores[store][string(key)]; ok {
-		return // another goroutine read it too
-	}
-	s.stores[store][string(key)] = clone(value)
-	s.bytes += size
-}
-
-// clone lets a caller change its bytes without changing a later old value.
-func clone(v flat.Value) flat.Value {
-	v.Bytes = bytes.Clone(v.Bytes)
-	return v
 }
 
 func (p *pinned) Height() int64 { return p.height }
@@ -173,17 +122,7 @@ func (p *pinned) Get(store string, key []byte) (flat.Value, error) {
 	if p.handle.reader == nil {
 		return flat.Value{}, errClosed
 	}
-	if p.seen == nil {
-		return p.handle.reader.Get(store, key)
-	}
-	if value, ok := p.seen.get(store, key); ok {
-		return clone(value), nil
-	}
-	value, err := p.handle.reader.Get(store, key)
-	if err == nil {
-		p.seen.add(store, key, value)
-	}
-	return value, err
+	return p.handle.reader.Get(store, key)
 }
 
 // Iterator returns an iterator that outlives the reader: Pebble iterators hold
