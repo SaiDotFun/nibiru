@@ -19,7 +19,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 	"github.com/stretchr/testify/require"
 )
 
@@ -73,7 +75,7 @@ func TestMandatoryReplay(t *testing.T) {
 					require.NoError(t, os.WriteFile(f, []byte("broken"), 0600))
 				}
 			}
-			opts := sims.AppOptionsMap{flags.FlagHome: home}
+			opts := sims.AppOptionsMap{flags.FlagHome: home, flags.FlagChainID: "nibiru-localnet-0"}
 			switch test {
 			case "missing":
 				move(file)
@@ -186,4 +188,27 @@ func (n *node) checkMandatory() {
 	}
 	require.Len(t, info.StoreInfos, 24)
 	require.Equal(t, id.Hash, info.Hash())
+}
+
+func TestMandatorySkipOnIAVL(t *testing.T) {
+	n := newNode(t)
+	defer func() { require.NoError(t, n.db.Close()) }()
+	n.blocks(2)
+	n.schedule(upgradetypes.Plan{Name: scheduledName, Height: switchAt})
+	n.blocks(switchAt - 3)
+	require.NoError(t, n.db.Close())
+	n.openDB()
+	opts := sims.AppOptionsMap{flags.FlagHome: t.TempDir(), flags.FlagChainID: "nibiru-localnet-0", sdkserver.FlagUnsafeSkipUpgrades: []int{switchAt}}
+	n.app = app.NewNibiruApp(log.NewNopLogger(), n.db, nil, true, opts)
+	k := n.app.UpgradeKeeper
+	require.True(t, k.IsMandatoryUpgrade(scheduledName))
+	require.True(t, k.IsSkipHeight(switchAt))
+	require.False(t, k.HasHandler(scheduledName))
+	cache := n.app.CommitMultiStore().CacheMultiStore()
+	ctx := sdk.NewContext(cache, tmproto.Header{Height: switchAt, Time: n.time}, false, log.NewNopLogger())
+	plan, found := k.GetUpgradePlan(ctx)
+	require.True(t, found)
+	require.PanicsWithValue(t, upgrade.BuildUpgradeNeededMsg(plan), func() { upgrade.BeginBlocker(k, ctx, sdk.RequestBeginBlock{}) })
+	_, found = k.GetUpgradePlan(ctx)
+	require.True(t, found)
 }

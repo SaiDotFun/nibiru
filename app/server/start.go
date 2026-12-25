@@ -292,7 +292,9 @@ func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 		return err
 	}
 	if flatshadow.ScheduledEnabled() {
-		// Only the committed plan can select the test successor.
+		if ctx.Viper.GetInt64(flatshadow.SwitchFlag) != 0 || ctx.Viper.GetBool(flatshadow.Flag) || ctx.Viper.GetBool(flatshadow.StoreFlag) {
+			ctx.Logger.Info("ignoring local flat flags on the scheduled successor", "chain_id", chainID)
+		}
 		ctx.Viper.Set(flatshadow.SwitchFlag, int64(0))
 		ctx.Viper.Set(flatshadow.Flag, false)
 		ctx.Viper.Set(flatshadow.StoreFlag, false)

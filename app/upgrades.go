@@ -61,13 +61,14 @@ func (app *NibiruApp) setUpgradeHandlers(chainID string) {
 			if chainID != "" && !slices.Contains(u.FlatStore.ChainIDs, chainID) {
 				continue
 			}
+			// A local skip must never clear the plan, including on IAVL.
+			app.UpgradeKeeper.SetMandatoryUpgrade(u.UpgradeName)
 			// Only the selected flat store may execute this handler.
 			if _, flat := app.CommitMultiStore().(interface {
 				SetSnapshotHeader(int64, []byte, time.Time)
 			}); !flat {
 				continue
 			}
-			app.UpgradeKeeper.SetMandatoryUpgrade(u.UpgradeName)
 		}
 		handler := u.Handler.Handler(
 			app.ModuleManager,
