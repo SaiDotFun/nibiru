@@ -143,7 +143,7 @@ func TestFilterReceivesEventsFromItsStart(t *testing.T) {
 	})
 	id, err := api.NewFilter(filters.FilterCriteria{})
 	require.NoError(t, err)
-	const txs = 300
+	const txs = 200 // less than the buffer of a subscriber
 	for i := range uint64(txs) {
 		node.publishTx(t, i)
 	}
