@@ -44,6 +44,21 @@ func TestBackfillCommand(t *testing.T) {
 	}
 	_, err = command()
 	require.ErrorContains(t, err, "open source", "a node still holds the database")
+	raw, err := src.Get([]byte("s/100"))
+	require.NoError(t, err)
+	var info types.CommitInfo
+	require.NoError(t, info.Unmarshal(raw))
+	info.StoreInfos[0].CommitId.Hash[0] ^= 1
+	other, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, src.Set([]byte("s/100"), other))
+	require.NoError(t, src.Close())
+	_, err = command()
+	require.ErrorContains(t, err, "source's commit at height 100")
+
+	src, err = dbm.NewPebbleDB("application", dir)
+	require.NoError(t, err)
+	require.NoError(t, src.Set([]byte("s/100"), raw))
 	require.NoError(t, src.Close())
 
 	_, err = command("-max-io", "-1")

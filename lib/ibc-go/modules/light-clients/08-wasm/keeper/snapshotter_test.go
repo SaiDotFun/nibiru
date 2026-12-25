@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	"encoding/hex"
+	"io"
 	"time"
 
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -9,6 +10,7 @@ import (
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
+	"github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
 	wasmtesting "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/testing"
 	"github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/testing/simapp"
 	"github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
@@ -117,4 +119,38 @@ func (suite *KeeperTestSuite) TestSnapshotter() {
 			suite.Require().Equal(srcChecksumCodes, allDestAppChecksumsInWasmVMStore)
 		})
 	}
+}
+
+func (suite *KeeperTestSuite) TestSnapshotterRequiresAllCodes() {
+	app := suite.SetupSnapshotterWithMockVM()
+	ctx := app.NewUncachedContext(false, tmproto.Header{Height: 1})
+	s := keeper.NewWasmSnapshotter(ctx.MultiStore(), &app.WasmClientKeeper)
+	restore := func(payloads ...[]byte) error {
+		return s.RestoreExtension(1, keeper.SnapshotFormat, func() ([]byte, error) {
+			if len(payloads) == 0 {
+				return nil, io.EOF
+			}
+			payload := payloads[0]
+			payloads = payloads[1:]
+			return payload, nil
+		})
+	}
+	suite.Require().NoError(restore())
+	add := func(name string) []byte {
+		code := wasmtesting.CreateMockContract([]byte(name))
+		hash, err := types.CreateChecksum(code)
+		suite.Require().NoError(err)
+		suite.Require().NoError(types.AddChecksum(ctx, app.AppCodec(), app.GetKey(types.StoreKey), hash))
+		payload, err := types.GzipIt(code)
+		suite.Require().NoError(err)
+		return payload
+	}
+	a, b := add("a"), add("b")
+	suite.ErrorContains(restore(), "missing 2")
+	suite.ErrorContains(restore(a), "missing 1")
+	suite.ErrorContains(restore(a, a), "missing 1")
+	suite.NoError(restore(b, a))
+	unexpected, err := types.GzipIt(wasmtesting.CreateMockContract([]byte("unregistered")))
+	suite.Require().NoError(err)
+	suite.ErrorContains(restore(a, unexpected), "unexpected 08-wasm code")
 }

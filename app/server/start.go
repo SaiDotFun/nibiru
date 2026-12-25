@@ -126,30 +126,22 @@ which accepts a path for the resulting pprof file.
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverCtx := sdkserver.GetServerContextFromCmd(cmd)
-			skipCheck, _ := cmd.Flags().GetBool(node.SkipMainnetBuildCheckFlag)
-			if skipCheck {
-				serverCtx.Logger.Error(node.SkipMainnetBuildCheckWarning)
-			}
 			withTM, _ := cmd.Flags().GetBool(WithTendermint)
-			if !withTM && serverCtx.Viper.GetString(flags.FlagChainID) == "" {
-				// The separate BFT process may already have the block store open.
-				genesis, err := cmttypes.GenesisDocFromFile(serverCtx.Config.GenesisFile())
-				if err != nil {
-					return fmt.Errorf("read chain ID from genesis: %w", err)
-				}
-				serverCtx.Viper.Set(flags.FlagChainID, genesis.ChainID)
+			chainID, err := startupChainID(serverCtx, withTM)
+			if err != nil {
+				return err
 			}
-
+			serverCtx.Viper.Set(flags.FlagChainID, chainID)
 			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
-			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
+			serverCtx.Logger.Info("libwasmvm build", "chain_id", chainID, "platform", runtime.GOOS+"/"+runtime.GOARCH, "version", vm.Version, "compiler", vm.Compiler,
 				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
 
-			if !skipCheck {
-				buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
-				if buildErr == nil {
-					buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
-				}
-				if err := checkAppMainnetBuild(serverCtx, withTM, buildErr); err != nil {
+			buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
+			if buildErr == nil {
+				buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
+			}
+			if !withTM {
+				if err := node.CheckChainBuild(chainID, buildErr); err != nil {
 					return err
 				}
 			}
@@ -189,7 +181,7 @@ which accepts a path for the resulting pprof file.
 			serverCtx.Logger.Info("starting ABCI with Tendermint")
 
 			// amino is needed here for backwards compatibility of REST routes
-			err = startInProcess(serverCtx, clientCtx, opts)
+			err = startInProcess(serverCtx, clientCtx, opts, buildErr)
 			if errCode, ok := err.(sdkserver.ErrorCode); ok {
 				serverCtx.Logger.Debug(fmt.Sprintf("received quit signal: %d", errCode.Code))
 				cmd.SilenceUsage, cmd.SilenceErrors = true, true
@@ -307,9 +299,22 @@ func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 	dataDir := filepath.Join(ctx.Viper.GetString(flags.FlagHome), "data")
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	flat, err := flatshadow.ChooseStore(stopCtx, dataDir, height, ctx.Viper.GetBool(flatshadow.CompareFlag), func() (dbm.DB, error) {
+	openApp := func() (dbm.DB, error) {
 		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
-	}, ctx.Logger)
+	}
+	var flat bool
+	var err error
+	if flatshadow.ScheduledEnabled() {
+		if !embedded || ctx.Viper.GetString(flags.FlagChainID) != "nibiru-localnet-0" || height != 0 || ctx.Viper.GetBool(flatshadow.StoreFlag) || ctx.Viper.GetBool(flatshadow.Flag) {
+			return fmt.Errorf("scheduled flat upgrade requires embedded nibiru-localnet-0 without manual flat storage flags")
+		}
+		flat, err = flatshadow.ChooseScheduled(stopCtx, dataDir, ctx.Config.StateSync.Enable, ctx.Viper.GetIntSlice(sdkserver.FlagUnsafeSkipUpgrades), openApp, ctx.Logger)
+		if flat && err == nil {
+			ctx.Viper.Set(flatshadow.OldHeightsFlag, true)
+		}
+	} else {
+		flat, err = flatshadow.ChooseStore(stopCtx, dataDir, height, ctx.Viper.GetBool(flatshadow.CompareFlag), openApp, ctx.Logger)
+	}
 	if err != nil {
 		return err
 	}
@@ -344,7 +349,11 @@ func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 	if err != nil || !ctx.Viper.GetBool(flatshadow.OldHeightsFlag) {
 		return db, err
 	}
-	both, err := flatshadow.WithOldHeights(db, dataDir)
+	attach := flatshadow.WithOldHeights
+	if flatshadow.ScheduledEnabled() {
+		attach = flatshadow.WithRetainedHistory
+	}
+	both, err := attach(db, dataDir)
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
@@ -418,7 +427,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 
 	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
 
-	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
+	svr, err := abciserver.NewServer(addr, transport, standaloneApp{app.ABCIServer(), ctx.Viper.GetString(flags.FlagChainID)})
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
@@ -444,7 +453,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 }
 
 // legacyAminoCdc is used for the legacy REST API
-func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions) (err error) {
+func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions, buildErr error) (err error) {
 	cfg := ctx.Config
 	home := cfg.RootDir
 	logger := ctx.Logger
@@ -550,7 +559,8 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			}
 		}
 
-		tmNode, err = node.NewNode(
+		tmNode, err = node.NewNodeWithBuildCheck(
+			ctx.Viper.GetString(flags.FlagChainID), buildErr,
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
 			nodeKey,
@@ -563,12 +573,18 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			ctx.Logger.With("server", "node"),
 			node.WithRPCMetrics(recorder),
 			node.WithCommitObserver(blocks.observe),
+			node.WithSnapshotHeader(flatshadow.SnapshotHeader(app.CommitMultiStore())),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
 			return orSwitch(switchDue, err)
 		}
 
+		if tmNode.StartsWithStateSync() && ctx.Viper.GetBool(flatshadow.StoreFlag) {
+			if err := flatshadow.CheckJoin(app.CommitMultiStore()); err != nil {
+				return err
+			}
+		}
 		startHeight := tmNode.BlockStore().Height()
 		defer func() { committedBlock = tmNode.BlockStore().Height() > startHeight }()
 

@@ -17,6 +17,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/iavl"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/mem"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
@@ -74,7 +75,9 @@ func NewStore(live *multi.Store, db *pebble.DB, frozenDB dbm.DB, logger log.Logg
 	s.router = Router[reads]{
 		Flat: Source[reads]{
 			Coverage: func() (Coverage, error) {
-				covered, err := history.ReadCoverage(db)
+				snap := db.NewSnapshot()
+				defer snap.Close()
+				covered, err := history.ReadCoverage(snap)
 				return Coverage{First: covered.Oldest, Last: covered.Tip}, err
 			},
 			At: func(int64) (reads, error) { return live, nil },
@@ -82,7 +85,17 @@ func NewStore(live *multi.Store, db *pebble.DB, frozenDB dbm.DB, logger log.Logg
 		Frozen: Source[reads]{
 			// A height that IAVL pruned fails when it is read.
 			Coverage: func() (Coverage, error) { return Coverage{First: 1, Last: last}, nil },
-			At:       func(int64) (reads, error) { return s.frozen() },
+			At: func(h int64) (reads, error) {
+				// A frozen database keeps data even after the flat pruner expires it.
+				cutoff, err := prune.Cutoff(db)
+				if err != nil {
+					return nil, err
+				}
+				if h < cutoff {
+					return nil, fmt.Errorf("%w: %d", flat.ErrPruned, h)
+				}
+				return s.frozen()
+			},
 		},
 	}
 	return s, nil
@@ -218,6 +231,24 @@ func (s *Store) CacheMultiStoreWithVersion(height int64) (types.CacheMultiStore,
 		return nil, err
 	}
 	return store.CacheMultiStoreWithVersion(height)
+}
+
+// HistoricalView selects once, even if backfill publishes this height while
+// the view opens. Commits at an already published height are immutable.
+func (s *Store) HistoricalView(height int64) (types.CacheMultiStore, *types.CommitInfo, error) {
+	store, err := s.router.At(height)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := store.GetCommitInfo(height)
+	if err != nil {
+		return nil, nil, err
+	}
+	if info == nil || info.Version != height {
+		return nil, nil, fmt.Errorf("router: missing commit at height %d", height)
+	}
+	view, err := store.CacheMultiStoreWithVersion(height)
+	return view, info, err
 }
 
 // GetCommitInfo implements types.CommitInfoStore. BaseApp takes the block time

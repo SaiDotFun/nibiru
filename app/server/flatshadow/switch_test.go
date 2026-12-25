@@ -40,7 +40,20 @@ func TestMain(m *testing.M) {
 	commitLimit = time.Minute
 	dir := os.Getenv(killDirEnv)
 	if dir == "" {
-		os.Exit(m.Run())
+		// EmptyAppOptions puts mapped Wasm modules under the working directory.
+		// Give each test process its own cache, including during parallel CI runs.
+		work, err := os.MkdirTemp("", "flatshadow-*")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.Chdir(work); err != nil {
+			panic(err)
+		}
+		code := m.Run()
+		if err := os.RemoveAll(work); err != nil {
+			panic(err)
+		}
+		os.Exit(code)
 	}
 	atStep = func(step string) {
 		if step == os.Getenv(killAtEnv) {
@@ -163,7 +176,7 @@ func TestSwitchWithAnImportOfTheLastBlock(t *testing.T) {
 			require.True(t, flat)
 			// "comparing" comes between them if the node stopped before it was done.
 			steps = slices.DeleteFunc(steps, func(step string) bool { return step == "comparing" })
-			require.Equal(t, []string{"finishing", "finished"}, steps)
+			require.Equal(t, []string{"finishing", "verified", "finished"}, steps)
 			require.Equal(t, want, n.runFlat())
 		})
 	}
@@ -219,6 +232,7 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 		flat    bool // after the kill
 	}{
 		{step: "finishing"},
+		{step: "verified"},
 		{step: "finished", flat: true},
 		{step: "released", flat: true},
 		{step: "discarding", rebuild: true},

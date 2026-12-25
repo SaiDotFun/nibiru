@@ -757,3 +757,51 @@ func TestConcurrentQueries(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, reads.Load(), int64(wantReads))
 }
+
+// A query gets a fresh cache even when the underlying reader is shared.
+func TestLatestQueriesShareSnapshot(t *testing.T) {
+	db := newDB(t)
+	s := load(t, db, "wasm")
+	set(s, "wasm", "a", "first")
+	set(s, "wasm", "b", "old")
+	commit(t, s)
+	key := s.keysByName["wasm"]
+	set(s, "wasm", "a", "pending")
+	set(s, "wasm", "b", "new")
+	var branches []types.CacheMultiStore
+	for range 50 {
+		branch, err := s.CacheMultiStoreWithVersion(1)
+		require.NoError(t, err)
+		require.Equal(t, "first", string(branch.GetKVStore(key).Get([]byte("a"))))
+		branch.GetKVStore(key).Set([]byte("a"), []byte("private"))
+		branches = append(branches, branch)
+	}
+	require.EqualValues(t, 1, db.Metrics().Snapshots.Count)
+	commit(t, s)
+	requireVersion(t, s, 2, state{"wasm": {"a": "pending", "b": "new"}})
+	for _, branch := range branches {
+		require.Equal(t, "private", string(branch.GetKVStore(key).Get([]byte("a"))))
+		require.Equal(t, "old", string(branch.GetKVStore(key).Get([]byte("b"))))
+		it := branch.GetKVStore(key).Iterator(nil, nil)
+		require.True(t, it.Valid())
+		require.Equal(t, "private", string(it.Value()))
+		require.NoError(t, it.Close())
+	}
+}
+
+func BenchmarkLatestQuery(b *testing.B) {
+	s := load(b, newDB(b), "wasm")
+	set(s, "wasm", "a", "value")
+	commit(b, s)
+	key := s.keysByName["wasm"]
+	b.ReportAllocs()
+	for b.Loop() {
+		branch, err := s.CacheMultiStoreWithVersion(1)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(branch.GetKVStore(key).Get([]byte("a"))) != 5 {
+			b.Fatal("missing value")
+		}
+	}
+}

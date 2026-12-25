@@ -8,11 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
-	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
@@ -21,6 +21,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/router"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
 // StoreFlag runs the application on the flat store instead of IAVL. It changes
@@ -272,11 +273,15 @@ type withFrozen struct {
 	database
 	raw    *pebble.DB
 	frozen dbm.DB
+	worker *historyWorker
 }
 
 func (db withFrozen) DB() *pebble.DB { return db.raw }
 
-func (db withFrozen) Close() error { return errors.Join(db.database.Close(), db.frozen.Close()) }
+func (db withFrozen) Close() error {
+	db.worker.stop()
+	return errors.Join(db.database.Close(), db.frozen.Close())
+}
 
 // WithOldHeights adds the node's application.db, read-only, to a database from
 // OpenStore. StoreOption then answers heights before the switch from it. Do not
@@ -286,17 +291,11 @@ func WithOldHeights(db dbm.DB, dataDir string) (dbm.DB, error) {
 	if !ok {
 		return nil, fmt.Errorf("--%s needs Pebble, not %T", OldHeightsFlag, db)
 	}
-	path := filepath.Join(dataDir, "application.db")
-	if engine, err := dbdetect.DetectEngine(path); err != nil {
-		return nil, fmt.Errorf("--%s: the node's old application.db: %w", OldHeightsFlag, err)
-	} else if engine == dbdetect.GoLevelDB {
-		return nil, fmt.Errorf("--%s: %s uses GoLevelDB; start once with --db-convert", OldHeightsFlag, path)
-	}
 	frozen, err := OpenFrozen(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("--%s: the node's old application.db: %w", OldHeightsFlag, err)
 	}
-	return withFrozen{db, backed.DB(), frozen}, nil
+	return withFrozen{database: db, raw: backed.DB(), frozen: frozen}, nil
 }
 
 // StoreOption makes a BaseApp use the flat store on a database from OpenStore.
@@ -311,6 +310,17 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 		routed, err := router.NewStore(store, old.raw, old.frozen, logger)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("--%s: %w", OldHeightsFlag, err), store.Close())
+		}
+		if old.worker != nil {
+			active, err := old.Get(multi.ActiveKey())
+			if err != nil {
+				return nil, errors.Join(err, store.Close())
+			}
+			indexed := &historyStore{Store: routed, db: old, logger: logger}
+			if active != nil {
+				indexed.start()
+			}
+			return func(app *baseapp.BaseApp) { app.SetCMS(indexed) }, nil
 		}
 		return func(app *baseapp.BaseApp) { app.SetCMS(routed) }, nil
 	}
@@ -327,4 +337,25 @@ func CloseStore(app any) (func() error, error) {
 		}
 	}
 	return nil, errors.New("--" + StoreFlag + ": the application did not select the flat store")
+}
+
+// CheckJoin runs before opening RPC listeners. A crash after finishing the
+// snapshot but before bootstrapping consensus leaves two different heights.
+// Never discard a finished store automatically or restore another one over it.
+func CheckJoin(store types.CommitMultiStore) error {
+	if height := store.LastCommitID().Version; height != 0 {
+		return fmt.Errorf("consensus needs state sync but flat.db already has height %d; restore matching consensus data or %s", height, joinAgain)
+	}
+	return nil
+}
+
+// SnapshotHeader passes verified block time to the store restoring the snapshot.
+func SnapshotHeader(cms types.CommitMultiStore) func(int64, []byte, time.Time) {
+	store, ok := cms.(interface {
+		SetSnapshotHeader(int64, []byte, time.Time)
+	})
+	if !ok {
+		return nil
+	}
+	return store.SetSnapshotHeader
 }

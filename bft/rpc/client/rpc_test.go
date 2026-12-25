@@ -213,6 +213,16 @@ func TestGenesisChunked(t *testing.T) {
 	}
 }
 
+// pollHeight is client.DefaultWaitStrategy for a node that makes a block every
+// few milliseconds: it aborts at the same distance, but checks more often.
+func pollHeight(delta int64) error {
+	if delta > 0 && delta <= 10 {
+		time.Sleep(10 * time.Millisecond)
+		return nil
+	}
+	return client.DefaultWaitStrategy(delta)
+}
+
 func TestABCIQuery(t *testing.T) {
 	for i, c := range GetClients() {
 		// write something
@@ -222,7 +232,7 @@ func TestABCIQuery(t *testing.T) {
 		apph := bres.Height + 1 // this is where the tx will be applied to the state
 
 		// wait before querying
-		err = client.WaitForHeight(c, apph, nil)
+		err = client.WaitForHeight(c, apph, pollHeight)
 		require.NoError(t, err)
 		res, err := c.ABCIQuery(context.Background(), "/key", k)
 		qres := res.Response
@@ -257,7 +267,7 @@ func TestAppCalls(t *testing.T) {
 		apph := txh + 1 // this is where the tx will be applied to the state
 
 		// wait before querying
-		err = client.WaitForHeight(c, apph, nil)
+		err = client.WaitForHeight(c, apph, pollHeight)
 		require.NoError(err)
 
 		_qres, err := c.ABCIQueryWithOptions(context.Background(), "/key", k, client.ABCIQueryOptions{Prove: false})
@@ -528,7 +538,7 @@ func TestBlockSearch(t *testing.T) {
 		_, err := c.BroadcastTxCommit(context.Background(), tx)
 		require.NoError(t, err)
 	}
-	require.NoError(t, client.WaitForHeight(c, 5, nil))
+	require.NoError(t, client.WaitForHeight(c, 5, pollHeight))
 	result, err := c.BlockSearch(context.Background(), "begin_event.foo = 100", nil, nil, "asc")
 	require.NoError(t, err)
 	blockCount := len(result.Blocks)
@@ -623,14 +633,18 @@ func TestTxSearch(t *testing.T) {
 		require.Nil(t, err)
 		for k := 0; k < len(result.Txs)-1; k++ {
 			require.LessOrEqual(t, result.Txs[k].Height, result.Txs[k+1].Height)
-			require.LessOrEqual(t, result.Txs[k].Index, result.Txs[k+1].Index)
+			if result.Txs[k].Height == result.Txs[k+1].Height {
+				require.Less(t, result.Txs[k].Index, result.Txs[k+1].Index)
+			}
 		}
 
 		result, err = c.TxSearch(context.Background(), "tx.height >= 1", false, nil, nil, "desc")
 		require.Nil(t, err)
 		for k := 0; k < len(result.Txs)-1; k++ {
 			require.GreaterOrEqual(t, result.Txs[k].Height, result.Txs[k+1].Height)
-			require.GreaterOrEqual(t, result.Txs[k].Index, result.Txs[k+1].Index)
+			if result.Txs[k].Height == result.Txs[k+1].Height {
+				require.Greater(t, result.Txs[k].Index, result.Txs[k+1].Index)
+			}
 		}
 		// check pagination
 		perPage = 3
@@ -693,7 +707,7 @@ func testBatchedJSONRPCCalls(t *testing.T, c *rpchttp.HTTP) {
 	require.Equal(t, *bresult2, *r2)
 	apph := cmtmath.MaxInt64(bresult1.Height, bresult2.Height) + 1
 
-	err = client.WaitForHeight(c, apph, nil)
+	err = client.WaitForHeight(c, apph, pollHeight)
 	require.NoError(t, err)
 
 	q1, err := batch.ABCIQuery(context.Background(), "/key", k1)

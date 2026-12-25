@@ -608,3 +608,63 @@ func TestReportsFallingBehind(t *testing.T) {
 	require.GreaterOrEqual(t, reports, 2)
 	require.LessOrEqual(t, reports, 3, "reports must get rarer:\n%s", out.String())
 }
+
+func waitIdle(t *testing.T, p *Pruner) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.running
+	}, 30*time.Second, time.Millisecond)
+}
+
+// Each pass falls eight heights further behind than the one before. No pass
+// reaches the reporting limit of 20 by itself, but together they do.
+func TestBacklogCountsAcrossPasses(t *testing.T) {
+	c := newChain(openDB(t, vfs.NewMem()), 1)
+	defer c.db.Close()
+	for range 320 {
+		c.commit(t)
+	}
+	p := newPruner(t, c.db, custom(5, 1), 0)
+	p.batchBytes = defaultBatchBytes // one batch per pass
+	p.fullSpeedLag = 10
+	var out bytes.Buffer
+	p.SetLogger(log.NewTMLogger(log.NewSyncWriter(&out)))
+	tip, blocks, passes := int64(40), 10, 0
+	p.beforeBatchCommit = func() {
+		if passes++; passes > 7 {
+			return
+		}
+		for range blocks {
+			tip++
+			_ = p.Committed(tip)
+		}
+		blocks += 8
+	}
+	require.NoError(t, p.Committed(tip))
+	waitIdle(t, p)
+	require.GreaterOrEqual(t, passes, 7)
+	require.Contains(t, out.String(), "heights_behind")
+}
+
+// A rest asks again every 50 ms. The heights of its batch count only once, or
+// the backlog would seem to shrink while the pass sleeps.
+func TestRestCountsHeightsOnce(t *testing.T) {
+	c := newChain(openDB(t, vfs.NewMem()), 1)
+	defer c.db.Close()
+	for range 50 {
+		c.commit(t)
+	}
+	p := newPruner(t, c.db, custom(10, 1_000_000), 0)
+	p.batchBytes = defaultBatchBytes
+	calls, total := 0, int64(0)
+	_, err := p.prune(context.Background(), c.tip(), func(heights int64, _ time.Duration) time.Duration {
+		calls++
+		total += heights
+		return 150 * time.Millisecond
+	})
+	require.NoError(t, err)
+	require.Greater(t, calls, 1)
+	require.LessOrEqual(t, total, int64(40))
+}

@@ -128,6 +128,10 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 		}
 	}
 	s.block.Store(block)
+	s.latest = nil
+	if version > 0 && version == tip {
+		s.latest = reader
+	}
 	s.summaries, s.prepared, s.removed = summaries, nil, removed
 	s.source, s.tip, s.lastCommitInfo = sourceID, tip, info
 	return nil

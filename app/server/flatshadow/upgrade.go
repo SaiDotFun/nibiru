@@ -95,6 +95,17 @@ func planAt(db dbm.DB, height int64) (plan upgradetypes.Plan, err error) {
 	store.SetLazyLoading(true)
 	store.MountStoreWithDB(upgradeKey, types.StoreTypeIAVL, nil)
 	store.MountStoreWithDB(wasmKey, types.StoreTypeIAVL, nil)
+	// LoadVersion checks the complete historical layout. The two stores
+	// above are required even if the commit metadata omits one of them.
+	info, err := store.GetCommitInfo(height)
+	if err != nil {
+		return plan, err
+	}
+	for _, entry := range info.StoreInfos {
+		if entry.Name != upgradeKey.Name() && entry.Name != wasmKey.Name() {
+			store.MountStoreWithDB(types.NewKVStoreKey(entry.Name), types.StoreTypeIAVL, nil)
+		}
+	}
 	if err := store.LoadVersion(height); err != nil {
 		return plan, err
 	}
@@ -109,13 +120,14 @@ func planAt(db dbm.DB, height int64) (plan upgradetypes.Plan, err error) {
 	}
 	var pending struct {
 		Name   string `json:"name"`
+		Info   string `json:"info"`
 		Height *int64 `json:"block_height,string"` // null until a planned time has a height
 	}
 	if err := json.Unmarshal(raw, &pending); err != nil {
 		return plan, fmt.Errorf("x-upgrade contract: %w", err)
 	}
 	if pending.Height != nil {
-		plan.Name, plan.Height = pending.Name, *pending.Height
+		plan.Name, plan.Height, plan.Info = pending.Name, *pending.Height, pending.Info
 	}
 	return plan, nil
 }

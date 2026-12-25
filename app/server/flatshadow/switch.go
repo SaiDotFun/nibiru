@@ -3,10 +3,12 @@ package flatshadow
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/cockroachdb/pebble"
@@ -32,6 +34,72 @@ const SwitchFlag = "flat-switch-height"
 // atStep is a hook for tests that kill the process between two steps.
 var atStep = func(string) {}
 
+func (s *Shadow) noRecoverySource() error {
+	return fmt.Errorf("%s exists, so the flat store is being replaced, but application.db has no state "+
+		"to build it from: %s", s.path(damagedName), joinAgain)
+}
+
+// Only the experimental successor registers a scheduled transition.
+var scheduled func(string, stoppedApp, []int) (int64, error)
+
+func ScheduledEnabled() bool { return scheduled != nil }
+
+func ChooseScheduled(ctx context.Context, dataDir string, stateSync bool, skipped []int, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
+	if !ScheduledEnabled() {
+		return false, errors.New("scheduled flat upgrade disabled")
+	}
+	if join, err := snapshotJoin(dataDir, stateSync); join || err != nil {
+		return join, err
+	}
+	return chooseStore(ctx, dataDir, 0, true, openApp, logger, &skipped)
+}
+
+// A new state-sync peer has no IAVL upgrade to execute. Never mistake a
+// partial import, a missing disk or an old validator home for a fresh peer.
+func snapshotJoin(dir string, enabled bool) (bool, error) {
+	if found, err := exists(filepath.Join(dir, "application.db")); err != nil || found {
+		return false, err
+	}
+	used, err := exists(filepath.Join(dir, usedFile))
+	if err != nil {
+		return false, err
+	}
+	found, err := exists(filepath.Join(dir, "flat.db"))
+	if err != nil {
+		return false, err
+	}
+	if !found && !used && enabled {
+		for _, file := range []string{"state.db", "blockstore.db", damagedName + ".db"} {
+			if present, err := exists(filepath.Join(dir, file)); present || err != nil {
+				return false, fmt.Errorf("cannot start empty state sync over %s", file)
+			}
+		}
+		return true, nil
+	}
+	if !used || !found {
+		return false, nil
+	}
+	if openPebble == nil {
+		return false, errors.New("state sync needs Pebble")
+	}
+	db, err := openPebble(flatName, dir, &pebble.Options{ReadOnly: true})
+	if err != nil {
+		return false, err
+	}
+	restored, getErr := db.Get(multi.RestoredKey())
+	latest, readErr := latestHeight(db)
+	if err := errors.Join(getErr, readErr, db.Close()); err != nil {
+		return false, err
+	}
+	if restored == nil {
+		return enabled && latest == 0, nil
+	}
+	if len(restored) != 8 || binary.BigEndian.Uint64(restored) == 0 || binary.BigEndian.Uint64(restored) > uint64(latest) {
+		return false, errors.New("inconsistent verified snapshot height")
+	}
+	return true, nil
+}
+
 // ChooseStore decides which store the node starts on and finishes a switch that
 // is due. Call it at every start, before the application opens its database.
 // height is the configured switch height or 0. With compare, the copy is compared
@@ -43,6 +111,10 @@ func ChooseStore(
 	ctx context.Context, dataDir string, height int64, compare bool,
 	openApp func() (dbm.DB, error), logger log.Logger,
 ) (flat bool, err error) {
+	return chooseStore(ctx, dataDir, height, compare, openApp, logger, nil)
+}
+
+func chooseStore(ctx context.Context, dataDir string, height int64, compare bool, openApp func() (dbm.DB, error), logger log.Logger, skipped *[]int) (flat bool, err error) {
 	s := &Shadow{dataDir: dataDir, logger: logger.With("module", "flatswitch")}
 	if err := os.RemoveAll(s.path(discardedName)); err != nil {
 		return false, err
@@ -61,7 +133,7 @@ func ChooseStore(
 		return false, err
 	}
 	recovering, err := s.recovering()
-	if err != nil || recorded == 0 && height == 0 && !recovering {
+	if err != nil || recorded == 0 && height == 0 && !recovering && skipped == nil {
 		return false, err
 	}
 	if recovering {
@@ -72,6 +144,43 @@ func ChooseStore(
 	} else if used && recorded == 0 {
 		return false, fmt.Errorf("--%s: this node already runs on %s", SwitchFlag, s.path(flatName))
 	}
+	if skipped != nil && recorded != 0 {
+		if slices.Contains(*skipped, int(recorded)) {
+			return false, fmt.Errorf("cannot skip flat upgrade at %d", recorded)
+		}
+		// After the first durable commit neither the old plan nor the handoff
+		// file is authoritative. They may even belong to different upgrades.
+		db, err := openPebble(flatName, dataDir, &pebble.Options{ReadOnly: true})
+		if err != nil {
+			return false, err
+		}
+		active, err := db.Get(multi.ActiveKey())
+		if err = errors.Join(err, db.Close()); err != nil {
+			return false, err
+		}
+		if active != nil {
+			if len(active) != 8 || binary.BigEndian.Uint64(active) != uint64(recorded) {
+				return false, errors.New("flat activation and switch heights differ")
+			}
+			return true, nil
+		}
+	}
+	// Opening a missing application.db creates a new empty one. After a
+	// switch the operator may have removed it deliberately.
+	if (recorded != 0 || recovering) && skipped == nil {
+		if ok, err := exists(s.path("application")); err != nil {
+			return false, err
+		} else if !ok {
+			if recovering {
+				return false, s.noRecoverySource()
+			}
+			side, err := flatswitch.Choose(recorded, height, 0)
+			return side == flatswitch.Flat, err
+		}
+	}
+	if skipped != nil && (recorded != 0 || recovering) {
+		openApp = func() (dbm.DB, error) { return OpenFrozen(dataDir) }
+	}
 	appDB, err := openApp()
 	if err != nil {
 		return false, err
@@ -81,9 +190,20 @@ func ChooseStore(
 	if err != nil {
 		return false, err
 	}
+	if skipped != nil {
+		height, err = scheduled(dataDir, source, *skipped)
+		if err != nil {
+			return false, err
+		}
+		if recorded != 0 && recorded != height {
+			return false, fmt.Errorf("unfinished switch at %d lacks a matching scheduled upgrade", recorded)
+		}
+		if height != 0 {
+			s.logger.Info("authorized scheduled flat upgrade", "height", height, "iavl_hash", fmt.Sprintf("%X", source.last.Hash))
+		}
+	}
 	if recovering && source.last.Version == 0 {
-		return false, fmt.Errorf("%s exists, so the flat store is being replaced, but application.db has no state "+
-			"to build it from: %s", s.path(damagedName), joinAgain)
+		return false, s.noRecoverySource()
 	}
 	if recovering && height != source.last.Version+1 {
 		// Any other height would run blocks on application.db that this node has
@@ -96,7 +216,12 @@ func ChooseStore(
 		return side == flatswitch.Flat, err
 	}
 
-	if err := errors.Join(s.refuseUpgrade(appDB, height), s.refuseDiffers()); err != nil {
+	if skipped == nil {
+		if err := s.refuseUpgrade(appDB, height); err != nil {
+			return false, err
+		}
+	}
+	if err := s.refuseDiffers(); err != nil {
 		return false, err
 	}
 	s.compareAtSwitch = compare
@@ -230,7 +355,11 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 		DB: raw, Store: store, Journal: j, Keys: s.keys,
 		Imported: types.CommitID{Version: imported.Height, Hash: imported.AppHash},
 		Check: func(ctx context.Context, height int64) error {
-			return s.compareStopped(ctx, source.db, raw, imported.Height, height)
+			if err := s.compareStopped(ctx, source.db, raw, imported.Height, height); err != nil {
+				return err
+			}
+			atStep("verified")
+			return nil
 		},
 	}, source, height)
 	return importAfter(err)

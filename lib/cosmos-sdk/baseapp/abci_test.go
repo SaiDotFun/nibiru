@@ -625,10 +625,15 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 		require.Equal(t, abci.ResponseApplySnapshotChunk{
 			Result: abci.ResponseApplySnapshotChunk_ACCEPT,
 		}, respApply)
+		if index+1 < snapshot.Chunks {
+			require.Zero(t, getCheckStateCtx(targetSuite.baseApp).BlockHeight())
+		}
 	}
 
 	// the target should now have the same hash as the source
 	require.Equal(t, srcSuite.baseApp.LastCommitID(), targetSuite.baseApp.LastCommitID())
+	require.Equal(t, int64(snapshot.Height), getCheckStateCtx(targetSuite.baseApp).BlockHeight())
+	require.Equal(t, int64(snapshot.Height), getCheckStateCtx(targetSuite.baseApp).LastCommittedHeight())
 }
 
 func TestABCI_EndBlock(t *testing.T) {

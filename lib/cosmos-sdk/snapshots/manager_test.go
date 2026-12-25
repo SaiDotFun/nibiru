@@ -2,6 +2,8 @@ package snapshots_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	db "github.com/cometbft/cometbft-db"
@@ -247,6 +249,42 @@ func TestManager_Restore(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A process that dies during a restore leaves chunks that no snapshot lists. The
+// next restore removes them, and keeps the snapshots that are listed.
+func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
+	store := setupStore(t)
+	listed, err := store.List()
+	require.NoError(t, err)
+	require.NotEmpty(t, listed)
+	chunks := snapshotItems([][]byte{{1, 2, 3}, {4, 5, 6}}, newExtSnapshotter(10))
+	// Recreate what is left on disk after exit. Starting a second manager
+	// beside a live worker lets that worker recreate the directory.
+	left := store.PathChunk(100, types.CurrentFormat, 0)
+	require.NoError(t, os.MkdirAll(filepath.Dir(left), 0o750))
+	require.NoError(t, os.WriteFile(left, chunks[0], 0o600))
+
+	manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	require.NoError(t, manager.RegisterExtensions(newExtSnapshotter(0)))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height:   101,
+		Format:   types.CurrentFormat,
+		Hash:     []byte{1, 2, 3},
+		Chunks:   uint32(len(chunks)),
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	for i, chunk := range chunks {
+		complete, err := manager.RestoreChunk(chunk)
+		require.NoError(t, err)
+		require.Equal(t, i == len(chunks)-1, complete)
+	}
+	require.NoDirExists(t, filepath.Dir(filepath.Dir(left)))
+	for _, snapshot := range listed {
+		for i := uint32(0); i < snapshot.Chunks; i++ {
+			require.FileExists(t, store.PathChunk(snapshot.Height, snapshot.Format, i))
+		}
+	}
+}
+
 func TestManager_TakeError(t *testing.T) {
 	snapshotter := &mockErrorSnapshotter{}
 	store, err := snapshots.NewStore(db.NewMemDB(), testutil.GetTempDir(t))
@@ -255,4 +293,22 @@ func TestManager_TakeError(t *testing.T) {
 
 	_, err = manager.Create(1)
 	require.Error(t, err)
+}
+
+func TestManager_DuplicateExtension(t *testing.T) {
+	store, err := snapshots.NewStore(db.NewMemDB(), t.TempDir())
+	require.NoError(t, err)
+	manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	ext := newExtSnapshotter(0)
+	require.NoError(t, manager.RegisterExtensions(ext))
+	chunks := snapshotItems(nil, newExtSnapshotter(1), newExtSnapshotter(1))
+	require.Len(t, chunks, 1)
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 1, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	complete, err := manager.RestoreChunk(chunks[0])
+	require.ErrorContains(t, err, "duplicate extension")
+	require.False(t, complete)
+	require.Len(t, ext.state, 1)
 }

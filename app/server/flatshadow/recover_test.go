@@ -159,12 +159,18 @@ func TestWayBackAfterTheOldDatabaseWasDeleted(t *testing.T) {
 	require.Contains(t, WayBack(n.dir), "ends at height 3")
 	require.Contains(t, WayBack(n.dir), "--flat-switch-height=4")
 
-	// The next start makes an empty database.
-	require.NoError(t, os.RemoveAll(filepath.Join(n.dir, "application.db")))
-	flat, err := choose(n.dir, at)
-	require.NoError(t, err)
-	require.True(t, flat)
-	require.DirExists(t, filepath.Join(n.dir, "application.db"))
+	old := filepath.Join(n.dir, "application.db")
+	require.NoError(t, os.RemoveAll(old))
+	for _, height := range []int64{0, at} {
+		flat, err := choose(n.dir, height)
+		require.NoError(t, err)
+		require.True(t, flat)
+		require.NoDirExists(t, old)
+	}
+	flat, err := choose(n.dir, at+1)
+	require.ErrorContains(t, err, "configuration says")
+	require.False(t, flat)
+	require.NoDirExists(t, old)
 	require.Contains(t, WayBack(n.dir), "state sync")
 	require.NotContains(t, WayBack(n.dir), "rename")
 
@@ -173,6 +179,7 @@ func TestWayBackAfterTheOldDatabaseWasDeleted(t *testing.T) {
 		flat, err = choose(n.dir, height)
 		require.ErrorContains(t, err, "state sync")
 		require.False(t, flat)
+		require.NoDirExists(t, old)
 	}
 	require.NoDirExists(t, filepath.Join(n.dir, "flat.db"))
 }
