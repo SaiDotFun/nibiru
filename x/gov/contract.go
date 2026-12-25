@@ -291,10 +291,28 @@ func (k Keeper) EndBlock(ctx sdk.Context) {
 		return
 	}
 	for k.proposalDue(ctx, addr) {
-		if err := k.execute(ctx, adapterAddr, endBlockGasLimit, "end_block", struct{}{}); err != nil {
-			// The failed step left no changes. The next block tries it again.
+		if err := k.closeProposal(ctx, addr); err != nil {
 			k.native.Logger(ctx).Error("x-gov end block failed", "error", err.Error())
-			return
+			// The proposal rolled back. Record its result in a fresh callback.
+			if err := k.execute(ctx, adapterAddr, endBlockGasLimit, "fail_closing", struct{}{}); err != nil {
+				k.native.Logger(ctx).Error("x-gov could not record failed proposal", "error", err.Error())
+				return
+			}
+		}
+	}
+}
+
+// Commit pages together so an error on a later page leaves the deposit
+// records and module balance consistent with the proposal's total deposit.
+func (k Keeper) closeProposal(ctx sdk.Context, addr sdk.AccAddress) error {
+	cache, commit := ctx.CacheContext()
+	for {
+		if err := k.execute(cache, adapterAddr, endBlockGasLimit, "end_block", struct{}{}); err != nil {
+			return err
+		}
+		if !k.state(cache, addr).Has(closingKey) {
+			commit()
+			return nil
 		}
 	}
 }
