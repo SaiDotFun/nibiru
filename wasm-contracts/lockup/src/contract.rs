@@ -491,9 +491,10 @@ mod tests {
         assert_eq!(eligible_locks(deps.as_ref(), &env, start + 99), found);
         assert_eq!(eligible_locks(deps.as_ref(), &env, start + 101), none);
 
-        // A withdrawn lock is never returned.
+        // A withdrawn lock counts only for heights before its end block.
         env.block.height = start + 100;
         execute_withdraw_funds(deps.as_mut(), env.clone(), info, 1).unwrap();
-        assert_eq!(eligible_locks(deps.as_ref(), &env, 0), none);
+        assert_eq!(eligible_locks(deps.as_ref(), &env, start + 99), found);
+        assert_eq!(eligible_locks(deps.as_ref(), &env, start + 100), none);
     }
 }

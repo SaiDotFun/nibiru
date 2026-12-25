@@ -345,8 +345,74 @@ mod integration_test {
         Ok(())
     }
 
+    fn execute_lockup(
+        app: &mut App,
+        contracts: &TestContracts,
+        sender: &Addr,
+        msg: lockup::msgs::ExecuteMsg,
+    ) {
+        app.execute_contract(
+            sender.clone(),
+            contracts.contract_lockup_addr.clone(),
+            &msg,
+            &[],
+        )
+        .unwrap();
+    }
+
+    /// Rewards earned in a counted epoch survive the withdrawal of the lock,
+    /// whichever account sends the unlock and the withdrawal.
     #[test]
-    fn withdrawn_lock_earns_no_rewards() -> TestResult {
+    fn withdrawn_lock_keeps_earned_rewards() -> TestResult {
+        let TestDeps { mut app, contracts } = app()?;
+        let alice = Addr::unchecked(addr!("alice"));
+        let bob = Addr::unchecked(addr!("bob"));
+        let atoms = [Coin::new(1_000u128, "ATOM")];
+        mint(&mut app, &Addr::unchecked(ADDR_ROOT), &atoms);
+        mint_and_lock(
+            &mut app,
+            contracts.clone(),
+            &alice,
+            &[Coin::new(100u128, "NIBI_LP")],
+            30,
+        );
+        create_program(
+            &mut app,
+            contracts.clone(),
+            "NIBI_LP".to_string(),
+            5,
+            20,
+            5,
+        );
+        fund_program(&mut app, contracts.clone(), 1, &atoms);
+
+        app.update_block(|block| block.height += 21);
+        let epoch = process_epoch(&mut app, contracts.clone(), 1);
+        assert_eq!(epoch.total_locked.u128(), 100);
+
+        execute_lockup(
+            &mut app,
+            &contracts,
+            &bob,
+            lockup::msgs::ExecuteMsg::InitiateUnlock { id: 1 },
+        );
+        app.update_block(|block| block.height += 30);
+        execute_lockup(
+            &mut app,
+            &contracts,
+            &bob,
+            lockup::msgs::ExecuteMsg::WithdrawFunds { id: 1 },
+        );
+
+        assert_eq!(
+            withdraw_rewards(&mut app, contracts, &alice, 1),
+            vec![Coin::new(200u128, "ATOM"), Coin::new(100u128, "NIBI_LP")],
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lock_withdrawn_before_epoch_earns_no_rewards() -> TestResult {
         let TestDeps { mut app, contracts } = app()?;
         let alice = Addr::unchecked(addr!("alice"));
         let bob = Addr::unchecked(addr!("bob"));
