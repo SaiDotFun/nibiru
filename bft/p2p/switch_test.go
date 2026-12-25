@@ -570,6 +570,56 @@ func TestSwitchDialPeersAsync(t *testing.T) {
 	}, (dialRandomizerIntervalMilliseconds+2000)*time.Millisecond, 10*time.Millisecond)
 }
 
+// dialOnStartReactor dials a peer from its own start, as the PEX reactor does.
+type dialOnStartReactor struct {
+	*TestReactor
+	addr  *NetAddress
+	added chan bool // whether the reactor was running when it got a peer
+}
+
+func (r *dialOnStartReactor) OnStart() error {
+	go func() { _ = r.Switch.DialPeerWithAddress(r.addr) }()
+	// Leave time for a peer to arrive before the next reactor starts.
+	time.Sleep(500 * time.Millisecond)
+	return nil
+}
+
+func (r *dialOnStartReactor) AddPeer(Peer) { r.added <- r.IsRunning() }
+
+func TestSwitchAddsPeersAfterAllReactorsStarted(t *testing.T) {
+	rp := &remotePeer{PrivKey: ed25519.GenPrivKey(), Config: cfg}
+	rp.Start()
+	defer rp.Stop()
+
+	// Both reactors dial, so the start order does not matter.
+	added := make(chan bool, 2)
+	sw := MakeSwitch(cfg, 1, func(_ int, sw *Switch) *Switch {
+		for i, name := range []string{"foo", "bar"} {
+			r := &dialOnStartReactor{
+				TestReactor: NewTestReactor([]*conn.ChannelDescriptor{
+					{ID: byte(i), Priority: 10, MessageType: &p2pproto.Message{}},
+				}, false),
+				addr:  rp.Addr(),
+				added: added,
+			}
+			r.BaseReactor = *NewBaseReactor(name, r)
+			sw.AddReactor(name, r)
+		}
+		return sw
+	})
+	require.NoError(t, sw.Start())
+	t.Cleanup(func() { require.NoError(t, sw.Stop()) })
+
+	for i := 0; i < 2; i++ {
+		select {
+		case running := <-added:
+			require.True(t, running, "a reactor got a peer before it had started")
+		case <-time.After(5 * time.Second):
+			t.Fatal("the peer was not added")
+		}
+	}
+}
+
 func waitUntilSwitchHasAtLeastNPeers(sw *Switch, n int) {
 	for i := 0; i < 20; i++ {
 		time.Sleep(250 * time.Millisecond)
