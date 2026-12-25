@@ -289,6 +289,13 @@ func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
 // chooseStore finishes a switch to the flat store that is due, and selects that
 // store for this run if the node has switched, whatever the flags say.
 func chooseStore(ctx *sdkserver.Context, embedded bool) error {
+	if flatshadow.ScheduledEnabled() && embedded && ctx.Viper.GetString(flags.FlagChainID) == "nibiru-localnet-0" {
+		// The test successor and the upgrade keeper must follow the same committed plan.
+		ctx.Viper.Set(sdkserver.FlagUnsafeSkipUpgrades, []int{})
+		ctx.Viper.Set(flatshadow.SwitchFlag, int64(0))
+		ctx.Viper.Set(flatshadow.Flag, false)
+		ctx.Viper.Set(flatshadow.StoreFlag, false)
+	}
 	height := ctx.Viper.GetInt64(flatshadow.SwitchFlag)
 	if height != 0 && ctx.Viper.GetBool(flatshadow.StoreFlag) {
 		return fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.SwitchFlag)

@@ -51,6 +51,10 @@ func ChooseScheduled(ctx context.Context, dataDir string, stateSync bool, skippe
 	if join, err := snapshotJoin(dataDir, stateSync); join || err != nil {
 		return join, err
 	}
+	if len(skipped) > 0 {
+		logger.Info("ignoring local skip requests for the mandatory scheduled upgrade")
+		skipped = nil
+	}
 	return chooseStore(ctx, dataDir, 0, true, openApp, logger, &skipped)
 }
 

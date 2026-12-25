@@ -47,30 +47,32 @@ func TestScheduled(t *testing.T) {
 		return ChooseScheduled(t.Context(), n.dir, false, skipped, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger())
 	}
 	require.NoError(t, os.Remove(filepath.Join(n.dir, upgradetypes.UpgradeInfoFilename)))
-	_, err = start()
-	require.ErrorIs(t, err, os.ErrNotExist)
 	changed := plan
 	changed.Name = "other"
-	handoff(changed)
-	_, err = start()
-	require.ErrorContains(t, err, "matching committed plan")
-	require.NoDirExists(t, filepath.Join(n.dir, "flat.db"))
-	handoff(plan)
-	for range 2 {
-		_, err = start(switchAt)
-		require.ErrorContains(t, err, "cannot skip")
-		flat, err := start()
+	for _, kind := range []string{"missing", "stale", "malformed"} {
+		if kind == "stale" {
+			handoff(changed)
+		}
+		path := filepath.Join(n.dir, upgradetypes.UpgradeInfoFilename)
+		if kind == "malformed" {
+			require.NoError(t, os.WriteFile(path, []byte("{"), 0600))
+		}
+		flat, err := start(switchAt)
 		require.NoError(t, err)
 		require.True(t, flat)
-		handoff(changed)
-		_, err = start()
-		require.ErrorContains(t, err, "matching committed plan")
-		handoff(plan)
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var restored upgradetypes.Plan
+		require.NoError(t, json.Unmarshal(raw, &restored))
+		require.Equal(t, plan, restored)
+		flat, err = start()
+		require.NoError(t, err)
+		require.True(t, flat)
 	}
 	n.runFlat()
 	handoff(changed)
 	require.NoError(t, os.Rename(filepath.Join(n.dir, "application.db"), filepath.Join(n.dir, "retained")))
-	flat, err := start()
+	flat, err := start(switchAt)
 	require.NoError(t, err)
 	require.True(t, flat)
 	require.NoError(t, os.Rename(filepath.Join(n.dir, "flat.db"), filepath.Join(n.dir, "missing")))

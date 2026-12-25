@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/tempfile"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 )
 
@@ -36,7 +37,29 @@ func authorize(dir string, source stoppedApp, skipped []int) (int64, error) {
 		return 0, err
 	}
 	due := plan.Name == scheduledName && plan.Height == source.last.Version+1
-	raw, err := os.ReadFile(filepath.Join(dir, upgradetypes.UpgradeInfoFilename))
+	path := filepath.Join(dir, upgradetypes.UpgradeInfoFilename)
+	raw, err := os.ReadFile(path)
+	if due && (err == nil || os.IsNotExist(err)) {
+		if err := plan.ValidateBasic(); err != nil {
+			return 0, err
+		}
+		// A crash can leave the local handoff missing or stale. Restore it
+		// from the committed plan before the store loader reads it.
+		var local upgradetypes.Plan
+		if json.Unmarshal(raw, &local) != nil || local != plan {
+			raw, err = json.Marshal(plan)
+			if err != nil {
+				return 0, err
+			}
+			if err := tempfile.WriteFileAtomic(path, raw, 0600); err != nil {
+				return 0, err
+			}
+			if err := syncDir(dir); err != nil {
+				return 0, err
+			}
+			raw, err = os.ReadFile(path)
+		}
+	}
 	if os.IsNotExist(err) && !due {
 		return 0, nil
 	}
