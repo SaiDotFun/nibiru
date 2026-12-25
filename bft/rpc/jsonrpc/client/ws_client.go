@@ -386,10 +386,21 @@ func (c *WSClient) reconnect() error {
 	}
 }
 
+// stopped does not use IsRunning, which is false for a client that was started
+// with OnStart instead of Start, as the EVM server does.
+func (c *WSClient) stopped() bool {
+	select {
+	case <-c.Quit():
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *WSClient) startReadWriteRoutines() {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
-	if !c.IsRunning() {
+	if c.stopped() {
 		// The client stopped during a reconnect.
 		c.conn.Close()
 		return
@@ -569,7 +580,7 @@ func (c *WSClient) readRoutine() {
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
 			// writeRoutine closes the connection when the client stops.
-			if !c.IsRunning() {
+			if c.stopped() {
 				return
 			}
 			if !c.disableReconnect && websocket.IsCloseError(err, websocket.CloseNormalClosure) {

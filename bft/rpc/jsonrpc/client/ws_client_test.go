@@ -233,6 +233,22 @@ func TestWSClientReconnectsAfterReset(t *testing.T) {
 	}
 }
 
+// The EVM server calls OnStart directly, so IsRunning is false for its client.
+func TestWSClientStartedWithOnStartReconnects(t *testing.T) {
+	addr, conns := connServer(t)
+	c, err := NewWS(addr, "/websocket", MaxReconnectAttempts(0))
+	require.NoError(t, err)
+	require.NoError(t, c.OnStart())
+
+	resetConn(t, nextConn(t, conns))
+	conn := nextConn(t, conns)
+	call(t, "a", c)
+	var req types.RPCRequest
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(wsCallTimeout)))
+	require.NoError(t, conn.ReadJSON(&req))
+	require.Equal(t, "a", req.Method)
+}
+
 func TestWSClientReadErrorsWithoutReconnect(t *testing.T) {
 	expectNoReconnect := func(t *testing.T, c *WSClient, conns chan *websocket.Conn) {
 		t.Helper()
