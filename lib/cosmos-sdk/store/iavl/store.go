@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -37,8 +38,10 @@ var (
 
 // Store Implements types.KVStore and CommitKVStore.
 type Store struct {
-	tree   Tree
-	logger log.Logger
+	versionMu     sync.RWMutex
+	fastIterators bool
+	tree          Tree
+	logger        log.Logger
 }
 
 // LoadStore returns an IAVL Store as a CommitKVStore. Internally, it will load the
@@ -53,6 +56,19 @@ func LoadStore(db dbm.DB, logger log.Logger, key types.StoreKey, id types.Commit
 // provided DB. An error is returned if the version fails to load, or if called with a positive
 // version on an empty tree.
 func LoadStoreWithInitialVersion(db dbm.DB, logger log.Logger, key types.StoreKey, id types.CommitID, lazyLoading bool, initialVersion uint64, cacheSize int, disableFastNode bool) (types.CommitKVStore, error) {
+	return LoadStoreWithPrefix(db, nil, logger, key, id, lazyLoading, initialVersion, cacheSize, disableFastNode)
+}
+
+// LoadStoreWithPrefix selects the iterator before PrefixDB hides the backend.
+func LoadStoreWithPrefix(db dbm.DB, prefix []byte, logger log.Logger, key types.StoreKey, id types.CommitID, lazyLoading bool, initialVersion uint64, cacheSize int, disableFastNode bool) (types.CommitKVStore, error) {
+	fastIterators := true
+	switch db.(type) {
+	case *dbm.MemDB, *dbm.PrefixDB: // A pre-wrapped store could also be MemDB.
+		fastIterators = false
+	}
+	if prefix != nil {
+		db = dbm.NewPrefixDB(db, prefix)
+	}
 	tree, err := iavl.NewMutableTreeWithOpts(db, cacheSize, &iavl.Options{InitialVersion: initialVersion}, disableFastNode)
 	if err != nil {
 		return nil, err
@@ -88,8 +104,9 @@ func LoadStoreWithInitialVersion(db dbm.DB, logger log.Logger, key types.StoreKe
 	}
 
 	return &Store{
-		tree:   tree,
-		logger: logger,
+		tree:          tree,
+		fastIterators: fastIterators,
+		logger:        logger,
 	}, nil
 }
 
@@ -115,13 +132,16 @@ func (st *Store) GetImmutable(version int64) (*Store, error) {
 		return nil, fmt.Errorf("version mismatch on immutable IAVL tree; version does not exist. Version has either been pruned, or is for a future block height")
 	}
 
+	if view, ok := st.tree.(*immutableTree); ok {
+		return &Store{tree: view}, nil
+	}
 	iTree, err := st.tree.GetImmutable(version)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Store{
-		tree: &immutableTree{iTree},
+		tree: &immutableTree{iTree, st},
 	}, nil
 }
 
@@ -130,6 +150,8 @@ func (st *Store) GetImmutable(version int64) (*Store, error) {
 func (st *Store) Commit() types.CommitID {
 	defer telemetry.MeasureSince(time.Now(), "store", "iavl", "commit")
 
+	st.versionMu.Lock()
+	defer st.versionMu.Unlock()
 	hash, version, err := st.tree.SaveVersion()
 	if err != nil {
 		panic(err)
@@ -378,7 +400,13 @@ func (st *Store) Query(req abci.RequestQuery) (res abci.ResponseQuery) {
 		subspace := req.Data
 		res.Key = subspace
 
-		iterator := types.KVStorePrefixIterator(st, subspace)
+		// The working tree may already contain writes from the next block.
+		committed, err := st.GetImmutable(res.Height)
+		if err != nil {
+			return sdkerrors.QueryResult(sdkerrors.Wrapf(sdkerrors.ErrInvalidHeight,
+				"cannot read subspace at height %d: %v", res.Height, err), false)
+		}
+		iterator := types.KVStorePrefixIterator(committed, subspace)
 		for ; iterator.Valid(); iterator.Next() {
 			pairs.Pairs = append(pairs.Pairs, kv.Pair{Key: iterator.Key(), Value: iterator.Value()})
 		}

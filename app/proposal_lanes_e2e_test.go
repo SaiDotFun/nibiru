@@ -34,6 +34,7 @@ import (
 // app's own ante handler.
 type laneE2EAccount struct {
 	priv   cryptotypes.PrivKey
+	pub    cryptotypes.PubKey // of priv, which derives it on every call
 	addr   sdk.AccAddress
 	accNum uint64
 }
@@ -43,13 +44,14 @@ type laneE2EAccount struct {
 func newLaneE2EAccount(t testing.TB, deps *evmtest.TestDeps) laneE2EAccount {
 	t.Helper()
 	priv := evmtest.NewEthPrivAcc().PrivKey
-	addr := sdk.AccAddress(priv.PubKey().Address())
+	pub := priv.PubKey()
+	addr := sdk.AccAddress(pub.Address())
 	keeper := deps.App.AccountKeeper
 	account := keeper.NewAccountWithAddress(deps.Ctx(), addr)
 	keeper.SetAccount(deps.Ctx(), account)
 	require.NoError(t, testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), addr,
 		sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 1_000_000_000))))
-	return laneE2EAccount{priv: priv, addr: addr, accNum: account.GetAccountNumber()}
+	return laneE2EAccount{priv: priv, pub: pub, addr: addr, accNum: account.GetAccountNumber()}
 }
 
 // signLaneE2ETx encodes msgs signed by signers, in tx-level signer order, at
@@ -78,7 +80,7 @@ func signLaneE2ETx(
 	sigs := make([]signingtypes.SignatureV2, len(signers))
 	for i, signer := range signers {
 		sigs[i] = signingtypes.SignatureV2{
-			PubKey:   signer.priv.PubKey(),
+			PubKey:   signer.pub,
 			Data:     &signingtypes.SingleSignatureData{SignMode: signMode},
 			Sequence: seqs[i],
 		}
@@ -117,6 +119,18 @@ type laneE2EFixture struct {
 	oracle, perp, other    string
 	zeroGasActors          sudo.ZeroGasActors
 	saiOracle              string // resolved oracle address, empty on fallback
+}
+
+// laneE2EFixtures holds the fixture of each oracle mode for the tests, which
+// only prepare and process proposals: neither changes committed state.
+var laneE2EFixtures = map[bool]*laneE2EFixture{}
+
+func sharedLaneE2EFixture(t testing.TB, resolved bool) *laneE2EFixture {
+	t.Helper()
+	if laneE2EFixtures[resolved] == nil {
+		laneE2EFixtures[resolved] = newLaneE2EFixture(t, resolved)
+	}
+	return laneE2EFixtures[resolved]
 }
 
 func newLaneE2EFixture(t testing.TB, resolved bool) *laneE2EFixture {
@@ -233,7 +247,7 @@ func proposalTxsSize(txs ...[]byte) int64 {
 func TestPrepareProposalLanesPassRealProcess(t *testing.T) {
 	for _, resolved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("resolved=%t", resolved), func(t *testing.T) {
-			f := newLaneE2EFixture(t, resolved)
+			f := sharedLaneE2EFixture(t, resolved)
 			x := f.tx(t, f.feederA, 0, 1_000, false, f.other, `{"claim":{}}`)
 			pa := f.tx(t, f.feederA, 1, 0, false, f.oracle, setPricesMsg)
 			paBadSig := f.tx(t, f.feederA, 1, 0, true, f.oracle, setPricesMsg)
@@ -442,8 +456,11 @@ func TestPrepareProposalLanesRealPropertyPassesProcess(t *testing.T) {
 	}
 	seed := lanePropertySeed(t)
 	for _, resolved := range []bool{true, false} {
+		// Build the app before the subtests run in parallel: creating one
+		// writes Wasm files and globals that all apps share.
+		f := sharedLaneE2EFixture(t, resolved)
 		t.Run(fmt.Sprintf("resolved=%t", resolved), func(t *testing.T) {
-			f := newLaneE2EFixture(t, resolved)
+			t.Parallel()
 			rng := rand.New(rand.NewPCG(seed, seed^0x5851f42d4c957f2d))
 			var stats laneCheckStats
 			for iteration := range iterations {

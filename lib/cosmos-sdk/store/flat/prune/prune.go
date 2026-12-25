@@ -7,11 +7,13 @@
 // with its list entry. It never touches live records or summaries, so nodes
 // with different settings compute the same app hash.
 //
-// Pruning never slows block commits. If blocks commit faster than history can
-// be deleted at full speed, the database holds more history than the settings
-// ask for, without a fixed limit, until commits slow down. The pruner logs an
-// error with the number of heights it has fallen behind. Reads and app hashes
-// are not affected.
+// Committed never waits for a pass, but both write to the same disk. Background
+// passes therefore rest between batches. As the backlog grows they rest less,
+// and a pass without rests can make commits much slower. If blocks still commit
+// faster than history is deleted, the database holds more history than the
+// settings ask for, without a fixed limit, until commits slow down. The pruner
+// logs an error with the number of heights it has fallen behind. Reads and app
+// hashes are not affected.
 package prune
 
 import (

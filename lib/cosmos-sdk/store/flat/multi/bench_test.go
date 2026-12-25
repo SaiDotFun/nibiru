@@ -16,8 +16,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
-// BenchmarkBlock overwrites 1,000 random records of 200,000 and commits, on
-// Pebble with synced commits. Both stores keep all history.
+// BenchmarkBlock reads and overwrites 1,000 random records of 200,000 and
+// commits, on Pebble with synced commits. Both stores keep all history.
 func BenchmarkBlock(b *testing.B) {
 	const records, writes = 200_000, 1_000
 	stores := map[string]func(*dbm.PebbleDB) types.CommitMultiStore{
@@ -43,7 +43,9 @@ func BenchmarkBlock(b *testing.B) {
 				rng.Read(value)
 				record := make([]byte, 32)
 				binary.BigEndian.PutUint64(record, uint64(id)*0x9E3779B97F4A7C15) // spread the keys
-				s.GetCommitKVStore(key).Set(record, value)
+				store := s.GetCommitKVStore(key)
+				store.Get(record)
+				store.Set(record, value)
 			}
 			for id := range records {
 				write(id)

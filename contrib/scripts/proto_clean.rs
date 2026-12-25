@@ -162,21 +162,19 @@ mod proto_submodules {
         matches!(s, "eth")
     }
 
-    /// List of all proto package names beginning with "cosmos". This list only
+    /// List of supported proto packages beginning with "cosmos". This list only
     /// contains immediate children.
-    pub static COSMOS: [&str; 25] = [
+    pub static COSMOS: [&str; 23] = [
         "base",
         "bank",
         "distribution",
         "app",
         "auth",
-        "authz",
         "autocli",
         "capability",
         "consensus",
         "crypto",
         "evidence",
-        "feegrant",
         "genutil",
         "gov",
         "group",

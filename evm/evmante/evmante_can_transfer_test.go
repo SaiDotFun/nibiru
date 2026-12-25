@@ -162,7 +162,7 @@ func (s *Suite) TestVerifyEthAcc() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			sdb := deps.NewStateDB()
 
 			tc.beforeTxSetup(&deps, sdb)
@@ -206,7 +206,7 @@ func happyGasLimit() *big.Int {
 // not skip) for zero-gas txs and passes. The zero value check no-ops.
 func TestCanTransfer_ZeroGas_RunsAndPasses(t *testing.T) {
 	targetAddr := gethcommon.HexToAddress("0x2222222222222222222222222222222222222222")
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
 		AlwaysZeroGasContracts: []string{targetAddr.Hex()},
@@ -238,7 +238,7 @@ func TestCanTransfer_ZeroGas_RunsAndPasses(t *testing.T) {
 
 func TestCanTransfer_ZeroGas_NonZeroValueExactBalancePasses(t *testing.T) {
 	targetAddr := gethcommon.HexToAddress("0x2222222222222222222222222222222222222222")
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
 		AlwaysZeroGasContracts: []string{targetAddr.Hex()},
@@ -270,7 +270,7 @@ func TestCanTransfer_ZeroGas_NonZeroValueExactBalancePasses(t *testing.T) {
 
 func TestCanTransfer_ZeroGas_NonZeroValueInsufficientBalanceFails(t *testing.T) {
 	targetAddr := gethcommon.HexToAddress("0x2222222222222222222222222222222222222222")
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
 		AlwaysZeroGasContracts: []string{targetAddr.Hex()},
