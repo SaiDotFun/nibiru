@@ -98,7 +98,6 @@ type topicStart struct {
 // client.
 type EventSubscriber struct {
 	Logger     log.Logger
-	Ctx        context.Context
 	TmWSClient *rpcclient.WSClient
 
 	// light client mode
@@ -143,7 +142,6 @@ func NewEventSubscriber(
 
 	es := &EventSubscriber{
 		Logger:     logger,
-		Ctx:        context.Background(),
 		TmWSClient: tmWSClient,
 		LightMode:  false,
 		Index:      index,
@@ -162,12 +160,6 @@ func NewEventSubscriber(
 	go es.consumeEvents()
 	go es.renewLoop()
 	return es
-}
-
-// WithContext sets a new context to the EventSystem. This is required to set a timeout context when
-// a new filter is intantiated.
-func (es *EventSubscriber) WithContext(ctx context.Context) {
-	es.Ctx = ctx
 }
 
 // subscribe adds sub to the events of its query. It starts again if the topic is
