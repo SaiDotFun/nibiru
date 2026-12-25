@@ -330,7 +330,7 @@ replace (
 	// github.com/cosmos/cosmos-sdk => github.com/NibiruChain/nibiru-cosmos v0.47.11-nibiru.6
 
 	// The fork starts at upstream v1.1.5 and preserves read errors during compaction.
-	github.com/cockroachdb/pebble v1.1.5 => github.com/SaiDotFun/pebble v1.1.2-0.20261225114556-2bd5409786f1
+	github.com/cockroachdb/pebble v1.1.5 => github.com/SaiDotFun/pebble v1.1.2-0.20261225115447-2e62379068cb
 
 	github.com/cosmos/iavl => github.com/cosmos/iavl v0.20.0
 
