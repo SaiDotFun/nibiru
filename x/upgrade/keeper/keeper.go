@@ -92,7 +92,7 @@ func (k *Keeper) reportTargetSpace(ctx sdk.Context, target TimeTarget) {
 	k.warnedTarget = target.ID
 	const second = uint64(time.Second)
 	due := time.Unix(int64(target.TargetTimeUnixNanos/second), int64(target.TargetTimeUnixNanos%second))
-	k.logUpgradeSpace(ctx, target.Name, "target_time", due.UTC().Format(time.RFC3339))
+	k.logUpgradeSpace(ctx, target.Name, "target_time", due.UTC().Format(time.RFC3339Nano))
 }
 
 func (k Keeper) logUpgradeSpace(ctx sdk.Context, name, dueKey string, due any) {

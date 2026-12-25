@@ -33,7 +33,7 @@ func TestUpgradeSpaceNoticeForTimeTarget(t *testing.T) {
 	}
 	const notice = "check free disk space before upgrade"
 
-	target := start.Add(48 * time.Hour)
+	target := start.Add(48*time.Hour + 123*time.Millisecond)
 	plan := upgradetypes.Plan{Name: "timed", Time: target}
 	require.NoError(t, k.ScheduleUpgrade(ctx, plan))
 	first := begin(101, start)
@@ -41,7 +41,7 @@ func TestUpgradeSpaceNoticeForTimeTarget(t *testing.T) {
 	require.False(t, found, "a pending time target has no height")
 	require.Contains(t, first, notice, "a stored time target must be reported before its height is known")
 	require.Contains(t, first, plan.Name)
-	require.Contains(t, first, target.Format(time.RFC3339))
+	require.Contains(t, first, target.Format(time.RFC3339Nano))
 	require.Contains(t, first, "available_mib")
 	require.NotContains(t, begin(102, start), notice)
 	require.Contains(t, begin(1000, start), notice)
@@ -53,7 +53,7 @@ func TestUpgradeSpaceNoticeForTimeTarget(t *testing.T) {
 	target = target.Add(time.Hour)
 	plan.Time = target
 	require.NoError(t, k.ScheduleUpgrade(ctx, plan))
-	require.Contains(t, begin(1003, start), target.Format(time.RFC3339))
+	require.Contains(t, begin(1003, start), target.Format(time.RFC3339Nano))
 
 	// Reaching the target selects a height, which is news worth one more line.
 	selected := begin(1004, target)
