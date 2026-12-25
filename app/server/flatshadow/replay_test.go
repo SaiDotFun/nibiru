@@ -162,10 +162,12 @@ func TestScheduledReplay(t *testing.T) {
 			scan += time.Since(end)
 		}
 		if mode != "iavl" {
+			// The comparison reads both branches and leaves for 10,000
+			// extra keys at 1,000 reads/s, after the first commit.
 			require.Eventually(t, func() bool {
 				passed, err := prune.ComparisonPassed(r.db.(pebbleBacked).DB(), switchAt-1, last.Hash)
 				return passed && err == nil
-			}, 10*time.Second, 10*time.Millisecond)
+			}, time.Minute, 10*time.Millisecond)
 		}
 		final := r.app.LastCommitID()
 		closeStore()

@@ -79,7 +79,7 @@ func (s *historyStore) newCleanup(last int64, limiter *rate.Limiter) (*cleanup, 
 		store:  s.Store, raw: s.db.raw, source: s.db.worker.source, logger: s.logger,
 		releaser: iavlprune.Releaser{DB: s.db.worker.source, Limiter: limiter},
 		last:     last, hash: info.Hash(), snapshots: &s.db.worker.snapshots,
-		from: s.Store.Newest() + 1, // again, in case a kill interrupted it
+		from: s.Newest() + 1, // again, in case a kill interrupted it
 	}
 	if c.from > last {
 		c.from = last + 2 // the predecessor may also have executed last+1

@@ -8,12 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble/vfs"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade/keeper"
-	"github.com/cockroachdb/pebble/vfs"
-	"github.com/stretchr/testify/require"
 )
 
 // disk reports a chosen amount of free space.

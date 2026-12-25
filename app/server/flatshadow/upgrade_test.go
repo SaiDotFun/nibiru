@@ -10,25 +10,12 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
-
-// schedule plans an upgrade in the next block, through the keeper and so in the
-// real contract. Call it before the copy starts, which does not see this write.
-func (n *node) schedule(plan upgradetypes.Plan) {
-	n.t.Helper()
-	cache := n.app.CommitMultiStore().CacheMultiStore()
-	ctx := sdk.NewContext(cache, tmproto.Header{Height: n.height + 1, Time: n.time}, false, log.NewNopLogger())
-	require.True(n.t, n.app.UpgradeKeeper.ContractActive(ctx))
-	require.NoError(n.t, n.app.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
-	cache.Write()
-}
 
 // A chain that has not moved its upgrades to the contract yet.
 func TestCommittedPlanWithoutTheContract(t *testing.T) {

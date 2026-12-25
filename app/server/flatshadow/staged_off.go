@@ -20,7 +20,7 @@ func (s *Shadow) open(name string) (dbm.DB, error) {
 }
 
 // Only a flag can ask for a switch without a committed plan.
-func (*Shadow) switchCopy(context.Context, dbm.DB, stoppedApp, int64) (bool, error) {
+func (*staged) switchCopy(context.Context, dbm.DB, stoppedApp, int64) (bool, error) {
 	return false, errors.New("no scheduled flat upgrade")
 }
 

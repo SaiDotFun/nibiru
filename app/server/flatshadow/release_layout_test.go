@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
-	"github.com/NibiruChain/nibiru/v2/bft/rpc/client"
+	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	rpchttp "github.com/NibiruChain/nibiru/v2/bft/rpc/client/http"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
@@ -42,7 +42,7 @@ func TestLiveFlatLayout(t *testing.T) {
 	info := types.CommitInfo{Version: height}
 	var stores, extra, missing []string
 	for _, name := range slices.Compact(names) {
-		r, err := rpc.ABCIQueryWithOptions(t.Context(), "/store/"+name+"/key", []byte{1}, client.ABCIQueryOptions{Height: height, Prove: true})
+		r, err := rpc.ABCIQueryWithOptions(t.Context(), "/store/"+name+"/key", []byte{1}, cmtrpcclient.ABCIQueryOptions{Height: height, Prove: true})
 		require.NoError(t, err, name)
 		res := r.Response
 		expected := slices.Contains(entry.FlatStore.Stores, name)

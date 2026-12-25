@@ -8,23 +8,23 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
 // GuardSigner closes admission to both signing methods before the worker
 // writes its diagnostic or waits for the server to shut down.
-func GuardSigner(db dbm.DB, logger log.Logger) func(types.PrivValidator) types.PrivValidator {
+func GuardSigner(db dbm.DB, logger log.Logger) func(cmttypes.PrivValidator) cmttypes.PrivValidator {
 	worker := workerFor(db)
 	if worker == nil {
 		return nil
 	}
-	return func(pv types.PrivValidator) types.PrivValidator {
+	return func(pv cmttypes.PrivValidator) cmttypes.PrivValidator {
 		return &guardedSigner{PrivValidator: pv, worker: worker, logger: logger}
 	}
 }
 
 type guardedSigner struct {
-	types.PrivValidator
+	cmttypes.PrivValidator
 	worker *historyWorker
 	logger log.Logger
 	first  sync.Once

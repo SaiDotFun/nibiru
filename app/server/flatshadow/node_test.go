@@ -7,8 +7,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"os/exec"
-	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -21,9 +19,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
@@ -35,12 +30,8 @@ const (
 	joinChild   = "join" // value of scheduleEnv for a new node with state sync
 )
 
-// Set only in a staged build. childChoose switches at a height that a flag
-// gives. copyBeside runs count blocks while a copy follows the node.
-var (
-	childChoose func(dir string) (bool, error)
-	copyBeside  func(n *node, count int)
-)
+// childChoose switches at a height set by a staged test.
+var childChoose func(dir string) (bool, error)
 
 // switchDirect moves a stopped node to the flat store at its next height with
 // the import and checks of a scheduled upgrade, without needing a plan.
@@ -83,12 +74,6 @@ func (n *node) openDB() {
 	db, err := dbm.NewDB("application", engine, n.dir)
 	require.NoError(n.t, err)
 	n.db = db
-}
-
-func (n *node) restart() {
-	require.NoError(n.t, n.db.Close())
-	n.openDB()
-	n.app = app.NewNibiruApp(log.NewNopLogger(), n.db, nil, true, sims.EmptyAppOptions{})
 }
 
 func (n *node) blocks(count int) {
@@ -155,65 +140,4 @@ func TestMain(m *testing.M) {
 	}
 	fmt.Println("not killed:", flat, err)
 	os.Exit(3)
-}
-
-func killAt(t *testing.T, dir, step string) {
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), killDirEnv+"="+dir, killAtEnv+"="+step)
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	require.ErrorAs(t, err, &exit, "%s", out)
-	require.Equal(t, syscall.SIGKILL, exit.Sys().(syscall.WaitStatus).Signal(), "%s", out)
-}
-
-// state lists every record of every persistent store.
-func (n *node) state() []string {
-	var out []string
-	cms := n.app.CommitMultiStore()
-	for _, key := range n.app.GetStoreKeys() {
-		if _, ok := key.(*types.KVStoreKey); !ok {
-			continue
-		}
-		it := cms.GetKVStore(key).Iterator(nil, nil)
-		for ; it.Valid(); it.Next() {
-			out = append(out, fmt.Sprintf("%s/%X=%X", key.Name(), it.Key(), it.Value()))
-		}
-		require.NoError(n.t, it.Close())
-	}
-	slices.Sort(out)
-	return out
-}
-
-// in returns the same node on the files in dir.
-func (n *node) in(dir string) *node {
-	other := *n
-	other.dir = dir
-	return &other
-}
-
-// importedAt is the height that the copy was imported at.
-func (n *node) importedAt() int64 {
-	db, err := dbm.NewDB(flatName, dbm.PebbleDBBackend, n.dir)
-	require.NoError(n.t, err)
-	defer db.Close()
-	imported, err := live.Completed(db)
-	require.NoError(n.t, err)
-	require.NotNil(n.t, imported)
-	return imported.Height
-}
-
-// runFlat runs one block on the flat store and closes it.
-func (n *node) runFlat() []string {
-	db, err := OpenStore(n.dir, false, log.NewNopLogger())
-	require.NoError(n.t, err)
-	option, err := StoreOption(db, log.NewNopLogger())
-	require.NoError(n.t, err)
-	n.app = app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{}, option)
-	closeStore, err := CloseStore(n.app)
-	require.NoError(n.t, err)
-	n.blocks(1)
-	state := n.state()
-	require.NoError(n.t, closeStore())
-	require.NoError(n.t, db.Close())
-	return state
 }

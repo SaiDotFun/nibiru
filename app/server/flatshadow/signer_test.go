@@ -12,11 +12,11 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
 type countedSigner struct {
-	types.PrivValidator
+	cmttypes.PrivValidator
 	calls int
 }
 

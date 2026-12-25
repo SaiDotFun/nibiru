@@ -98,7 +98,6 @@ func TestIndependentRepairCopy(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 5, newest)
 	runtime.KeepAlive(held)
-	held = nil
 	require.Eventually(t, func() bool {
 		runtime.GC()
 		drained, err := reads.Retire(3)

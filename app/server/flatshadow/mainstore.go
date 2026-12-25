@@ -168,8 +168,8 @@ func interruptedJoin(dataDir string) (bool, error) {
 		}
 		for _, entry := range entries {
 			name := entry.Name()
-			if !entry.Type().IsRegular() || !(name == "LOCK" || strings.HasPrefix(name, "MANIFEST-") ||
-				(strings.HasPrefix(name, "CURRENT.") || strings.HasPrefix(name, "temporary.")) && strings.HasSuffix(name, ".dbtmp")) {
+			temporary := (strings.HasPrefix(name, "CURRENT.") || strings.HasPrefix(name, "temporary.")) && strings.HasSuffix(name, ".dbtmp")
+			if !entry.Type().IsRegular() || name != "LOCK" && !strings.HasPrefix(name, "MANIFEST-") && !temporary {
 				return false, fmt.Errorf("cannot continue state sync over %s", filepath.Join(s.path(flatName), name))
 			}
 		}

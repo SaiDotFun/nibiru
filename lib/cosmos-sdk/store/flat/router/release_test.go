@@ -74,7 +74,6 @@ func TestRetireWaitsForReaders(t *testing.T) {
 	require.True(t, n.routed.ReadersBelow(4))
 	require.False(t, n.routed.ReadersBelow(3))
 	runtime.KeepAlive(old)
-	old = nil
 	require.Eventually(t, func() bool { runtime.GC(); return !n.routed.ReadersBelow(4) }, time.Minute, time.Millisecond)
 	n.close(t)
 

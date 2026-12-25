@@ -124,6 +124,7 @@ func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
 			}
 
 			db, stop = open("default")
+			require.Equal(t, id, n.app.LastCommitID())
 			require.NotNil(t, db.worker.done)
 			indexed := func() bool {
 				oldest, found, err := backfill.Oldest(db.raw)
@@ -164,7 +165,7 @@ func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
 			} else {
 				db, stop = open("default")
 			}
-			held, err := n.app.CommitMultiStore().(*historyStore).Store.FrozenView(last - 1)
+			held, err := n.app.CommitMultiStore().(*historyStore).FrozenView(last - 1)
 			require.NoError(t, err)
 			passed.Store(true)
 			n.blocks(1)
