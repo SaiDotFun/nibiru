@@ -31,6 +31,8 @@ func TestScheduledReplay(t *testing.T) {
 	successor := app.Upgrades
 	defer func() { app.Upgrades = successor }()
 	app.Upgrades = slices.DeleteFunc(slices.Clone(successor), func(u upgrades.Upgrade) bool { return u.UpgradeName == scheduledName })
+	originalStep := atStep
+	defer func() { atStep = originalStep }()
 	n := newNode(t)
 	app.Upgrades = successor
 	n.blocks(2)
@@ -61,13 +63,17 @@ func TestScheduledReplay(t *testing.T) {
 	var results [2]*abci.ResponseFinalizeBlock
 	var roots [2][]byte
 	var flatRoots [2][]byte
-	for _, mode := range []string{"iavl", "direct", "staged", "resumed"} {
+	for _, mode := range []string{"iavl", "direct", "staged", "resumed", "missing-journal"} {
 		r := n.in(t.TempDir())
 		if mode == "iavl" || mode == "direct" {
 			require.NoError(t, os.CopyFS(filepath.Join(r.dir, "application.db"), os.DirFS(filepath.Join(n.dir, "application.db"))))
 			require.NoError(t, os.WriteFile(filepath.Join(r.dir, upgradetypes.UpgradeInfoFilename), raw, 0600))
 		} else {
 			require.NoError(t, os.CopyFS(r.dir, os.DirFS(n.dir)))
+		}
+		if mode == "missing-journal" {
+			// Keep the journal as evidence, out of the successor's search path.
+			require.NoError(t, os.Rename(filepath.Join(r.dir, journalDir), filepath.Join(r.dir, "held-journal")))
 		}
 		if mode == "resumed" {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -78,19 +84,22 @@ func TestScheduledReplay(t *testing.T) {
 				}
 			}
 			flat, err := r.chooseReplay(ctx)
-			atStep = func(string) {}
+			atStep = originalStep
 			require.ErrorIs(t, err, context.Canceled)
 			require.False(t, flat)
 		}
-		var compared bool
+		var imported, compared bool
 		atStep = func(step string) {
 			if step == "comparing" {
 				compared = true
+			} else if step == "imported" {
+				imported = true
 			}
 		}
 		start := time.Now()
 		closeStore := r.openReplay(mode != "iavl")
-		atStep = func(string) {}
+		atStep = originalStep
+		require.Equal(t, mode == "direct" || mode == "missing-journal", imported)
 		require.Equal(t, mode != "iavl", compared)
 		require.Equal(t, last, r.app.LastCommitID())
 		var scan time.Duration
@@ -98,7 +107,13 @@ func TestScheduledReplay(t *testing.T) {
 			h := int64(switchAt + i)
 			stamp := n.time.Add(time.Duration(i+1) * time.Hour)
 			hash := binary.BigEndian.AppendUint64(make([]byte, 24), uint64(h))
-			req := &abci.RequestFinalizeBlock{Height: h, Time: stamp, Hash: hash, Header: &tmproto.Header{Height: h, Time: stamp, AppHash: r.app.LastCommitID().Hash, LastBlockId: tmproto.BlockID{Hash: r.parent}}}
+			req := &abci.RequestFinalizeBlock{
+				Height: h, Time: stamp, Hash: hash,
+				Header: &tmproto.Header{
+					Height: h, Time: stamp, AppHash: r.app.LastCommitID().Hash,
+					LastBlockId: tmproto.BlockID{Hash: r.parent},
+				},
+			}
 			server := r.app.ABCIServer()
 			res, err := server.FinalizeBlock(t.Context(), req)
 			require.NoError(t, err)
@@ -145,7 +160,7 @@ func TestScheduledReplay(t *testing.T) {
 		}
 		final := r.app.LastCommitID()
 		closeStore()
-		if mode == "direct" {
+		if mode == "direct" || mode == "missing-journal" {
 			require.EqualValues(t, switchAt-1, r.importedAt())
 		} else if mode != "iavl" {
 			require.EqualValues(t, 5, r.importedAt())
