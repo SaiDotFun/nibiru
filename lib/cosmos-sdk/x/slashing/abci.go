@@ -16,6 +16,11 @@ import (
 func BeginBlocker(ctx sdk.Context, req sdk.RequestBeginBlock, k keeper.Keeper) {
 	defer telemetry.ModuleMeasureSince(types.ModuleName, time.Now(), telemetry.MetricKeyBeginBlocker)
 
+	if route, active := k.Routed(ctx); active {
+		route.BeginBlock(ctx, req)
+		return
+	}
+
 	// Iterate over all the validators which *should* have signed this block
 	// store whether or not they have actually signed it and slash/unbond any
 	// which have missed too many blocks in a row (downtime slashing)

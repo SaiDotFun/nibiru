@@ -1,0 +1,39 @@
+{
+  "sudo": [
+    {"begin_block": {
+      "votes": [
+        {"address": "AQEBAQEBAQEBAQEBAQEBAQEBAQE=", "power": "10", "signed": true},
+        {"address": "AgICAgICAgICAgICAgICAgICAgI=", "power": "20", "signed": true},
+        {"address": "AwMDAwMDAwMDAwMDAwMDAwMDAwM=", "power": "30", "signed": false}
+      ],
+      "evidence": [
+        {"consensus_address": "AQEBAQEBAQEBAQEBAQEBAQEBAQE=", "height": "99", "time_ns": "1790000000000000005", "power": "10"}
+      ],
+      "evidence_max_age": {"blocks": "15", "duration_ns": "30000000000"}
+    }},
+    {"hook": {"after_validator_bonded": {
+      "validator": "nibivaloper1qyqszqgpqyqszqgpqyqszqgpqyqszqgpvdtusj",
+      "cons_addr": "nibivalcons1qyqszqgpqyqszqgpqyqszqgpqyqszqgpc7cqun"
+    }}},
+    {"settle": {}}
+  ],
+  "execute": [
+    {"unjail": {}},
+    {"update_params": {"params": {
+      "signed_blocks_window": "35000",
+      "min_signed_per_window": "0.5",
+      "downtime_jail_duration_ns": "600000000000",
+      "slash_fraction_double_sign": "0.05",
+      "slash_fraction_downtime": "0.0001"
+    }}}
+  ],
+  "signing_infos": [
+    {"address": "nibivalcons1qyqszqgpqyqszqgpqyqszqgpqyqszqgpc7cqun", "info": {
+      "start_height": "7", "index_offset": "12", "jailed_until_ns": "253402300799000000000",
+      "tombstoned": true, "missed_blocks_counter": "3"
+    }}
+  ],
+  "all_evidence": [
+    {"hash": "00ff", "evidence": {"consensus_address": "AQEBAQEBAQEBAQEBAQEBAQEBAQE=", "height": "99", "time_ns": "1790000000000000005", "power": "10"}}
+  ]
+}

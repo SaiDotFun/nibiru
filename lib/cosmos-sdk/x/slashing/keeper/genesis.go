@@ -47,6 +47,13 @@ func (keeper Keeper) InitGenesis(ctx sdk.Context, stakingKeeper types.StakingKee
 // to a genesis file, which can be imported again
 // with InitGenesis
 func (keeper Keeper) ExportGenesis(ctx sdk.Context) (data *types.GenesisState) {
+	if route, active := keeper.Routed(ctx); active {
+		genesis, err := route.ExportGenesis(ctx)
+		if err != nil {
+			panic(err)
+		}
+		return genesis
+	}
 	params := keeper.GetParams(ctx)
 	signingInfos := make([]types.SigningInfo, 0)
 	missedBlocks := make([]types.ValidatorMissedBlocks, 0)

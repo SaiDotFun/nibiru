@@ -37,6 +37,10 @@ func (k Keeper) Evidence(c context.Context, req *types.QueryEvidenceRequest) (*t
 		return nil, fmt.Errorf("invalid evidence hash: %w", err)
 	}
 
+	if route, active := k.Routed(ctx); active {
+		return route.Evidence(c, req)
+	}
+
 	evidence, _ := k.GetEvidence(ctx, decodedHash)
 	if evidence == nil {
 		return nil, status.Errorf(codes.NotFound, "evidence %s not found", req.Hash)
@@ -61,6 +65,9 @@ func (k Keeper) AllEvidence(c context.Context, req *types.QueryAllEvidenceReques
 		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
 	ctx := sdk.UnwrapSDKContext(c)
+	if route, active := k.Routed(ctx); active {
+		return route.AllEvidence(c, req)
+	}
 
 	k.GetAllEvidence(ctx)
 

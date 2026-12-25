@@ -24,6 +24,10 @@ type Keeper struct {
 	// the address capable of executing a MsgUpdateParams message. Typically, this
 	// should be the x/gov module account.
 	authority string
+
+	// route is shared by every copy of the keeper, because the Wasm keeper is
+	// built after the copies are handed out.
+	route *ContractRoute
 }
 
 // NewKeeper creates a slashing keeper
@@ -34,6 +38,7 @@ func NewKeeper(cdc codec.BinaryCodec, legacyAmino *codec.LegacyAmino, key storet
 		legacyAmino: legacyAmino,
 		sk:          sk,
 		authority:   authority,
+		route:       new(ContractRoute),
 	}
 }
 

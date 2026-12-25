@@ -21,6 +21,9 @@ func (k Keeper) Params(c context.Context, req *types.QueryParamsRequest) (*types
 	}
 
 	ctx := sdk.UnwrapSDKContext(c)
+	if route, active := k.Routed(ctx); active {
+		return route.Params(c, req)
+	}
 	params := k.GetParams(ctx)
 
 	return &types.QueryParamsResponse{Params: params}, nil
@@ -42,6 +45,9 @@ func (k Keeper) SigningInfo(c context.Context, req *types.QuerySigningInfoReques
 	}
 
 	ctx := sdk.UnwrapSDKContext(c)
+	if route, active := k.Routed(ctx); active {
+		return route.SigningInfo(c, req)
+	}
 	signingInfo, found := k.GetValidatorSigningInfo(ctx, consAddr)
 	if !found {
 		return nil, status.Errorf(codes.NotFound, "SigningInfo not found for validator %s", req.ConsAddress)
@@ -57,6 +63,9 @@ func (k Keeper) SigningInfos(c context.Context, req *types.QuerySigningInfosRequ
 	}
 
 	ctx := sdk.UnwrapSDKContext(c)
+	if route, active := k.Routed(ctx); active {
+		return route.SigningInfos(c, req)
+	}
 	store := ctx.KVStore(k.storeKey)
 	var signInfos []types.ValidatorSigningInfo
 
