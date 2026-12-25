@@ -68,7 +68,7 @@ func (f *flatCopy) Get(store string, key []byte) (flat.Value, error) {
 }
 
 // apply reduces an entry to its net change and applies it.
-func (f *flatCopy) apply(t *testing.T, e journal.Entry) flat.Delta {
+func (f *flatCopy) apply(t testing.TB, e journal.Entry) flat.Delta {
 	t.Helper()
 	block := delta.NewBlock(f)
 	for _, s := range e.Stores {
@@ -102,7 +102,7 @@ func (f *flatCopy) apply(t *testing.T, e journal.Entry) flat.Delta {
 // and checks a flat copy built from that journal after every block.
 type chain struct {
 	*app.NibiruApp
-	t       *testing.T
+	t       testing.TB
 	db      dbm.DB
 	opts    sims.AppOptionsMap
 	journal *journal.Journal
@@ -131,7 +131,13 @@ func newChain(t *testing.T) *chain {
 		writes: map[string]int{}, changes: map[string]int{},
 	}
 	c.open()
+	c.init(c.genesis())
+	return c
+}
 
+// Generate one validator set so two apps can start from the same genesis.
+func (c *chain) genesis() []byte {
+	t := c.t
 	gen := c.DefaultGenesis()
 	cdc := c.AppCodec()
 	gen[epochs.ModuleName] = cdc.MustMarshalJSON(epochs.DefaultGenesisFromTime(c.now))
@@ -140,7 +146,7 @@ func newChain(t *testing.T) *chain {
 		Root:  owner,
 		Roles: []sudo.RoleMembers{{Role: sudo.RoleWasmDeployer, Members: []string{owner}}},
 	}})
-	gen, err = testapp.GenesisStateWithSingleValidator(cdc, gen)
+	gen, err := testapp.GenesisStateWithSingleValidator(cdc, gen)
 	require.NoError(t, err)
 	// The validator signs blocks, which needs a slashing record.
 	var staking stakingtypes.GenesisState
@@ -160,13 +166,17 @@ func newChain(t *testing.T) *chain {
 	gen[slashingtypes.ModuleName] = cdc.MustMarshalJSON(slashing)
 	state, err := json.Marshal(gen)
 	require.NoError(t, err)
+	return state
+}
+
+func (c *chain) init(state []byte) {
+	t := c.t
 	c.InitChain(abci.RequestInitChain{
 		Time: c.now, ChainId: chainID, ConsensusParams: sims.DefaultConsensusParams, AppStateBytes: state,
 	})
 	ctx := c.NewContext(false, tmproto.Header{ChainID: chainID, Time: c.now})
 	require.NoError(t, testapp.FundAccount(c.BankKeeper, ctx, c.acc.NibiruAddr,
 		sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 1e15))))
-	return c
 }
 
 // open starts the app on the chain's database and attaches a new capture.

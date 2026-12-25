@@ -123,3 +123,39 @@ func TestFlatStatusOfARunningNode(t *testing.T) {
 		return err == nil && info == "ready to switch at height 100\n"
 	}, time.Minute, 50*time.Millisecond)
 }
+
+func TestFlatStatusExpectedHeight(t *testing.T) {
+	ctx := sdkserver.NewDefaultContext()
+	ctx.Config.SetRoot(t.TempDir())
+	data := filepath.Join(ctx.Config.RootDir, "data")
+	require.NoError(t, os.MkdirAll(data, 0o755))
+	status := flatshadow.Status{Time: time.Now().UTC(), Ready: true, SwitchHeight: 77, NodeHeight: 70, CopyHeight: 70}
+	raw, err := json.Marshal(status)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(data, "flat-copy.status"), raw, 0o600))
+	for _, tc := range []struct{ height, wantErr string }{
+		{"76", "reports switch height 77, expected 76"},
+		{"0", "must be positive"},
+		{"-1", "must be positive"},
+		{"77", ""},
+	} {
+		t.Run(tc.height, func(t *testing.T) {
+			cmd := nodeCommand(t, "flat-status", nil, nil)
+			cmd.SetContext(context.WithValue(t.Context(), sdkserver.ServerContextKey, ctx))
+			var stdout, stderr bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			require.NoError(t, cmd.ParseFlags([]string{"--expect-height", tc.height}))
+			err := cmd.RunE(cmd, nil)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Empty(t, stdout.String())
+				require.Empty(t, stderr.String())
+				return
+			}
+			require.NoError(t, err)
+			require.JSONEq(t, string(raw), stdout.String())
+			require.Contains(t, stderr.String(), "ready to switch at height 77")
+		})
+	}
+}

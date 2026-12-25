@@ -111,7 +111,8 @@ class SwitchQueries:
             raise Refused(str(reply["error"]))
         return reply["result"]
 
-    def abci(self, net, path, data, height):
+    @staticmethod
+    def abci(net, path, data, height):
         path = urllib.parse.quote(f'"{path}"')
         reply = net.rpc(f"abci_query?path={path}&data={data}&height={height}")["response"]
         if reply.get("code"):
