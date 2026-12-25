@@ -252,7 +252,11 @@ func TestManager_Restore(t *testing.T) {
 // A process that dies during a restore leaves chunks that no snapshot lists. The
 // next restore removes them, and keeps the snapshots that are listed.
 func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
-	store := setupStore(t)
+	root := t.TempDir()
+	store := setupStoreAt(t, filepath.Join(root, "node[1]"))
+	sibling := filepath.Join(root, "node1", "100", "1", "0")
+	require.NoError(t, os.MkdirAll(filepath.Dir(sibling), 0o750))
+	require.NoError(t, os.WriteFile(sibling, []byte{1}, 0o600))
 	listed, err := store.List()
 	require.NoError(t, err)
 	require.NotEmpty(t, listed)
@@ -277,6 +281,7 @@ func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, i == len(chunks)-1, complete)
 	}
+	require.FileExists(t, sibling)
 	require.NoDirExists(t, filepath.Dir(filepath.Dir(left)))
 	for _, snapshot := range listed {
 		for i := uint32(0); i < snapshot.Chunks; i++ {
