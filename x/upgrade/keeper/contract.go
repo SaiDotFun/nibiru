@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -298,6 +299,40 @@ func (k Keeper) ensureDeployerRole(ctx sdk.Context, addr sdk.AccAddress) error {
 	}
 	_, err = k.permissions.UpdateRoleMembers(ctx, &sudo.MsgUpdateRoleMembers{Sender: root.String(), Role: sudo.RoleWasmDeployer, Add: []string{addr.String()}})
 	return err
+}
+
+func (k Keeper) deleteContractModuleVersions(ctx sdk.Context, names []string) error {
+	query := map[string]any{"module_versions": map[string]any{"name": nil}}
+	var before []contracttypes.ModuleVersion
+	if err := k.queryContract(ctx, query, &before); err != nil {
+		return err
+	}
+	if before == nil {
+		return fmt.Errorf("x-upgrade returned null module versions")
+	}
+	expected := slices.DeleteFunc(before, func(v contracttypes.ModuleVersion) bool {
+		return slices.Contains(names, v.Name)
+	})
+	if len(expected) == len(before) {
+		// The bootstrap contract predates this sudo message.
+		return nil
+	}
+
+	// A successful sudo alone does not prove that this contract revision
+	// removed the intended entries and preserved every other version.
+	cache, write := ctx.CacheContext()
+	if err := k.sudoContract(cache, map[string]any{"delete_module_versions": map[string]any{"names": names}}); err != nil {
+		return fmt.Errorf("delete x-upgrade module versions: %w", err)
+	}
+	var actual []contracttypes.ModuleVersion
+	if err := k.queryContract(cache, query, &actual); err != nil {
+		return err
+	}
+	if actual == nil || !slices.Equal(expected, actual) {
+		return fmt.Errorf("x-upgrade module versions differ after deletion")
+	}
+	write()
+	return nil
 }
 
 func moduleRecords(vm module.VersionMap) []contracttypes.ModuleVersion {
