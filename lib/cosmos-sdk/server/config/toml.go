@@ -73,6 +73,10 @@ index-events = [{{ range .BaseConfig.IndexEvents }}{{ printf "%q, " . }}{{end}}]
 # IavlCacheSize set the size of the iavl tree cache (in number of nodes).
 iavl-cache-size = {{ .BaseConfig.IAVLCacheSize }}
 
+# Shared operations per second for backward indexing and IAVL cleanup.
+# A nonpositive value uses 500. This does not change activation height.
+flat-history-rate = {{ .BaseConfig.FlatHistoryRate }}
+
 # IAVLDisableFastNode enables or disables the fast node feature of IAVL. 
 # Default is false.
 iavl-disable-fastnode = {{ .BaseConfig.IAVLDisableFastNode }}

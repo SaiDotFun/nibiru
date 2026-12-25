@@ -25,6 +25,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/node"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/tmservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -322,14 +323,6 @@ func NewNibiruApp(
 			// By default the auth module uses authtypes.ProtoBaseAccount().
 			//
 			func() authtypes.AccountI { return eth.ProtoBaseAccount() },
-
-			//
-			// MINT
-			//
-
-			// For providing a custom inflation function for x/mint add here your
-			// custom function that implements the minttypes.InflationCalculationFn
-			// interface.
 		),
 		AppConfig,
 	)
@@ -388,7 +381,7 @@ func NewNibiruApp(
 		// Nibiru modules
 		epochsmod.NewAppModule(app.appCodec, app.EpochsKeeper),
 		oraclemod.NewAppModule(app.appCodec, app.OracleKeeper),
-		mintmod.NewAppModule(app.InflationKeeper, app.AccountKeeper, *app.StakingKeeper),
+		mintmod.NewAppModule(app.InflationKeeper, app.AccountKeeper, app.EpochsKeeper),
 		sudomodule.NewAppModule(app.appCodec, app.SudoKeeper),
 		evmmodule.NewAppModule(app.EvmKeeper, app.AccountKeeper),
 		genmsg.NewAppModule(app.MsgServiceRouter()),
@@ -435,7 +428,7 @@ func NewNibiruApp(
 
 	app.ModuleManager.RegisterInvariants(app.crisisKeeper)
 
-	app.setupUpgrades()
+	app.setupUpgrades(cast.ToString(appOpts.Get(flags.FlagChainID)))
 
 	// add test gRPC service for testing gRPC queries in isolation
 	testdata.RegisterQueryServer(app.GRPCQueryRouter(), testdata.QueryImpl{})
@@ -538,6 +531,11 @@ func (app *NibiruApp) InitChainer(ctx sdk.Context, req abci.RequestInitChain) ab
 		app.UpgradeKeeper.SetModuleVersionMap(ctx, app.ModuleManager.GetVersionMap())
 	} else if err := app.UpgradeKeeper.InitContract(ctx, app.ModuleManager.GetVersionMap()); err != nil {
 		panic(fmt.Errorf("initialize x-upgrade contract: %w", err))
+	}
+
+	// Restore registered mint contracts. Only the x-mint-wasm upgrade creates one.
+	if err := app.InflationKeeper.InitContract(ctx, false); err != nil {
+		panic(fmt.Errorf("initialize x-mint contract: %w", err))
 	}
 
 	// Create x-consensus after module genesis: it is seeded from the params

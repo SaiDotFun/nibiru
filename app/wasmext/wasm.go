@@ -26,6 +26,7 @@ func NibiruWasmOptions(
 	msgHandlerArgs MsgHandlerArgs,
 ) []wasmkeeper.Option {
 	wasmQueryOption := wasmkeeper.WithQueryPlugins(&wasmkeeper.QueryPlugins{
+		Custom: msgHandlerArgs.CustomQuery,
 		Stargate: wasmkeeper.AcceptListStargateQuerier(
 			WasmAcceptedStargateQueries(),
 			grpcQueryRouter,
@@ -78,6 +79,7 @@ func (h SDKMessageHandler) handleSdkMessage(ctx sdk.Context, contractAddr sdk.Ad
 }
 
 type MsgHandlerArgs struct {
+	CustomQuery      wasmkeeper.CustomQuerier
 	Router           MessageRouter
 	Ics4Wrapper      wasm.ICS4Wrapper
 	ChannelKeeper    wasm.ChannelKeeper
@@ -125,6 +127,9 @@ func NewSDKMessageHandler(router MessageRouter, encoders msgEncoder) SDKMessageH
 }
 
 func (h SDKMessageHandler) DispatchMsg(ctx sdk.Context, contractAddr sdk.AccAddress, contractIBCPortID string, msg wvm.CosmosMsg) (events []sdk.Event, data [][]byte, err error) {
+	if msg.Custom != nil {
+		return nil, nil, wasmkeeper.DispatchXMessage(ctx, contractAddr, msg.Custom)
+	}
 	sdkMsgs, err := h.encoders.Encode(ctx, contractAddr, contractIBCPortID, msg)
 	if err != nil {
 		return nil, nil, err

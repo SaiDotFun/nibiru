@@ -5,6 +5,8 @@ extern crate alloc;
 extern crate self as nibiru_std;
 
 pub mod cw;
+#[cfg(feature = "ext-raw")]
+pub mod ext_raw;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crypto;
 

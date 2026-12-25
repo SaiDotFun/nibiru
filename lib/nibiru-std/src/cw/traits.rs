@@ -193,6 +193,12 @@ pub trait Querier {
     /// types. People using the querier probably want one of the simpler auto-generated
     /// helper methods
     fn raw_query(&self, bin_request: &[u8]) -> QuerierResult;
+
+    /// Binary module reads are optional on native queriers.
+    #[cfg(feature = "ext-raw")]
+    fn module_kv_read(&self, _request: &[u8]) -> StdResult<Vec<u8>> {
+        Err(StdError::generic_err("module KV reads unavailable"))
+    }
 }
 
 #[derive(Clone)]

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
 
@@ -74,6 +75,12 @@ func (QueryClient) GetProofContext(
 
 	abciRes, err := clientCtx.QueryABCIContext(ctx, abciReq)
 	if err != nil {
+		// ABCI carries only this text and a generic code, which IAVL also uses
+		// for a block that is not committed yet.
+		if msg := err.Error(); strings.Contains(msg, "the flat store has no proofs") ||
+			strings.Contains(msg, "flat: height is outside retained history") {
+			return nil, nil, fmt.Errorf("state proofs are no longer available for block %d", height)
+		}
 		reqJsonMap := make(map[string]string)
 		reqJsonMap["path"] = abciReq.Path
 		reqJsonMap["storeKey"] = storeKey
