@@ -59,3 +59,9 @@ func (g Grant) ValidateBasic() error {
 	}
 	return a.ValidateBasic()
 }
+
+// UnpackInterfaces implements UnpackInterfacesMessage.UnpackInterfaces
+func (msg GrantAuthorization) UnpackInterfaces(unpacker cdctypes.AnyUnpacker) error {
+	var a Authorization
+	return unpacker.UnpackAny(msg.Authorization, &a)
+}
