@@ -22,6 +22,7 @@ import (
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/cachemulti"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -798,6 +799,88 @@ func TestDefaultProposalHandler_NoOpMempoolTxSelection(t *testing.T) {
 				resp := handler(tc.ctx, tc.req)
 				require.Len(t, resp.Txs, tc.expectedTxs)
 			}
+		})
+	}
+}
+
+type failingReadStore struct {
+	storetypes.KVStore
+	err error
+}
+
+func (s failingReadStore) Get([]byte) []byte                           { panic(s.err) }
+func (s failingReadStore) Iterator([]byte, []byte) storetypes.Iterator { panic(s.err) }
+
+type failedScan struct {
+	storetypes.Iterator
+	err error
+}
+
+func (i failedScan) Valid() bool  { return false }
+func (i failedScan) Error() error { return i.err }
+func (s failingReadStore) ReverseIterator([]byte, []byte) storetypes.Iterator {
+	return failedScan{err: s.err}
+}
+
+type failingReadCMS struct {
+	sdk.CommitMultiStore
+	err error
+}
+
+func (s failingReadCMS) CacheMultiStore() storetypes.CacheMultiStore {
+	kv := failingReadStore{s.GetKVStore(capKey1), s.err}
+	return cachemulti.NewFromKVStore(kv, map[storetypes.StoreKey]storetypes.CacheWrapper{capKey1: kv}, nil, nil, nil)
+}
+
+func TestBlockReadFailure(t *testing.T) {
+	failure := fmt.Errorf("persistent read failed")
+	for _, mode := range []string{"get", "iterator", "reverse", "caught", "transaction", "bounds", "check"} {
+		t.Run(mode, func(t *testing.T) {
+			suite := NewBaseAppSuite(t, func(app *baseapp.BaseApp) {
+				app.SetCMS(failingReadCMS{app.CommitMultiStore(), failure})
+				app.SetAnteHandler(func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) {
+					store := ctx.KVStore(capKey1)
+					switch mode {
+					case "transaction":
+						panic(failure)
+					case "bounds":
+						store.Iterator([]byte{}, nil)
+					case "check":
+						if ctx.IsCheckTx() {
+							store.Get([]byte("key"))
+						}
+					case "reverse":
+						store.ReverseIterator(nil, nil)
+					case "iterator":
+						store.Iterator(nil, nil)
+					case "caught":
+						// A contract callback may recover before runTx sees the panic.
+						require.PanicsWithValue(t, failure, func() { store.Get([]byte("key")) })
+					default:
+						store.Get([]byte("key"))
+					}
+					return ctx, sdkerrors.ErrUnauthorized
+				})
+			})
+			app := suite.baseApp
+			app.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
+			app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+			tx, err := suite.txConfig.TxEncoder()(newTxCounter(t, suite.txConfig, 0, 0))
+			require.NoError(t, err)
+			deliver := func() {
+				res := app.DeliverTx(sdk.RequestDeliverTx{Tx: tx})
+				require.NotZero(t, res.Code)
+			}
+			if mode == "check" {
+				res := app.CheckTx(abci.RequestCheckTx{Tx: tx})
+				require.NotZero(t, res.Code)
+			}
+			if mode == "transaction" || mode == "bounds" || mode == "check" {
+				deliver()
+			} else {
+				require.PanicsWithValue(t, failure, deliver)
+			}
+			require.Zero(t, app.LastBlockHeight())
 		})
 	}
 }

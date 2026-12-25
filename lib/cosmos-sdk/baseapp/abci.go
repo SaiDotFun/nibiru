@@ -157,6 +157,7 @@ func (app *BaseApp) FilterPeerByID(info string) abci.ResponseQuery {
 // BeginBlock implements the ABCI application interface.
 func (app *BaseApp) BeginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
 	res = app.beginBlock(req)
+	app.deliverState.readErr.Check()
 
 	// call the hooks with the BeginBlock messages
 	for _, streamingListener := range app.abciListeners {
@@ -232,6 +233,7 @@ func (app *BaseApp) beginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBegin
 // EndBlock implements the ABCI interface.
 func (app *BaseApp) EndBlock(req sdk.RequestEndBlock) (res sdk.ResponseEndBlock) {
 	res = app.endBlock(req)
+	app.deliverState.readErr.Check()
 
 	// call the streaming service hooks with the EndBlock messages
 	for _, streamingListener := range app.abciListeners {
@@ -420,6 +422,7 @@ func (app *BaseApp) CheckTx(req abci.RequestCheckTx) abci.ResponseCheckTx {
 // gas execution context.
 func (app *BaseApp) DeliverTx(req sdk.RequestDeliverTx) (res abci.ExecTxResult) {
 	res = app.deliverTx(req)
+	app.deliverState.readErr.Check()
 
 	for _, streamingListener := range app.abciListeners {
 		if err := streamingListener.ListenDeliverTx(app.deliverState.ctx, req, res); err != nil {

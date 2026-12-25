@@ -20,6 +20,7 @@ import (
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/cachemulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -448,6 +449,9 @@ func (app *BaseApp) setState(mode runTxMode, header tmproto.Header) {
 		app.checkCtxMu.Unlock()
 	case runTxModeDeliver:
 		// It is set on InitChain and BeginBlock and set to nil on Commit.
+		if block, ok := ms.(cachemulti.Store); ok {
+			block.WatchReads(&baseState.readErr)
+		}
 		app.deliverState = baseState
 	case runTxPrepareProposal:
 		// It is set on InitChain and Commit.
