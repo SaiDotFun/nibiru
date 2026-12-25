@@ -17,7 +17,6 @@ import (
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/eth/filters"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/NibiruChain/nibiru/v2/evm"
@@ -42,10 +41,10 @@ func deadlineForInactivity() time.Duration { return 5 * time.Minute }
 // filter is a helper struct that holds meta information over the filter type and
 // associated subscription in the event system.
 type filter struct {
-	typ      filters.Type
+	typ      FilterType
 	deadline *time.Timer // filter is inactive when deadline triggers
 	hashes   []gethcommon.Hash
-	crit     filters.FilterCriteria
+	crit     FilterCriteria
 	logs     []*gethcore.Log
 	s        *Subscription // associated subscription in event system
 }
@@ -116,7 +115,7 @@ func (api *FiltersAPI) NewPendingTransactionFilter() gethrpc.ID {
 	}
 
 	api.filters[pendingTxSub.ID()] = &filter{
-		typ:      filters.PendingTransactionsSubscription,
+		typ:      PendingTransactionsSubscription,
 		deadline: time.NewTimer(deadlineForInactivity()),
 		hashes:   make([]gethcommon.Hash, 0),
 		s:        pendingTxSub,
@@ -250,7 +249,7 @@ func (api *FiltersAPI) NewBlockFilter() gethrpc.ID {
 		return gethrpc.ID(fmt.Sprintf("error creating block filter: %s", err.Error()))
 	}
 
-	api.filters[headerSub.ID()] = &filter{typ: filters.BlocksSubscription, deadline: time.NewTimer(deadlineForInactivity()), hashes: []gethcommon.Hash{}, s: headerSub}
+	api.filters[headerSub.ID()] = &filter{typ: BlocksSubscription, deadline: time.NewTimer(deadlineForInactivity()), hashes: []gethcommon.Hash{}, s: headerSub}
 
 	go func(headersCh <-chan coretypes.ResultEvent, errCh <-chan error) {
 		defer cancelSubs()
@@ -352,7 +351,7 @@ func (api *FiltersAPI) NewHeads(ctx context.Context) (*gethrpc.Subscription, err
 // filter criteria.
 // Implements "eth_logs".
 func (api *FiltersAPI) Logs(
-	ctx context.Context, crit filters.FilterCriteria,
+	ctx context.Context, crit FilterCriteria,
 ) (*gethrpc.Subscription, error) {
 	api.logger.Debug("eth_logs")
 	notifier, supported := gethrpc.NotifierFromContext(ctx)
@@ -428,7 +427,7 @@ func (api *FiltersAPI) Logs(
 // In case "fromBlock" > "toBlock" an error is returned.
 //
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_newfilter
-func (api *FiltersAPI) NewFilter(criteria filters.FilterCriteria) (gethrpc.ID, error) {
+func (api *FiltersAPI) NewFilter(criteria FilterCriteria) (gethrpc.ID, error) {
 	api.logger.Debug("eth_newFilter")
 	api.filtersMu.Lock()
 	defer api.filtersMu.Unlock()
@@ -450,7 +449,7 @@ func (api *FiltersAPI) NewFilter(criteria filters.FilterCriteria) (gethrpc.ID, e
 	filterID = logsSub.ID()
 
 	api.filters[filterID] = &filter{
-		typ:      filters.LogsSubscription,
+		typ:      LogsSubscription,
 		crit:     criteria,
 		deadline: time.NewTimer(deadlineForInactivity()),
 		hashes:   []gethcommon.Hash{},
@@ -504,7 +503,7 @@ func (api *FiltersAPI) NewFilter(criteria filters.FilterCriteria) (gethrpc.ID, e
 // This function implements the "eth_getLogs" JSON-RPC service method.
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_getlogs
 func (api *FiltersAPI) GetLogs(
-	ctx context.Context, crit filters.FilterCriteria,
+	ctx context.Context, crit FilterCriteria,
 ) ([]*gethcore.Log, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -578,7 +577,7 @@ func (api *FiltersAPI) GetFilterLogs(ctx context.Context, id gethrpc.ID) ([]*get
 		return returnLogs(nil), fmt.Errorf("filter %s not found", id)
 	}
 
-	if f.typ != filters.LogsSubscription {
+	if f.typ != LogsSubscription {
 		return returnLogs(nil), fmt.Errorf("filter %s doesn't have a LogsSubscription type: got %d", id, f.typ)
 	}
 
@@ -633,11 +632,11 @@ func (api *FiltersAPI) GetFilterChanges(id gethrpc.ID) (any, error) {
 	f.deadline.Reset(deadlineForInactivity())
 
 	switch f.typ {
-	case filters.PendingTransactionsSubscription, filters.BlocksSubscription:
+	case PendingTransactionsSubscription, BlocksSubscription:
 		hashes := f.hashes
 		f.hashes = nil
 		return returnHashes(hashes), nil
-	case filters.LogsSubscription:
+	case LogsSubscription:
 		logs := make([]*gethcore.Log, len(f.logs))
 		copy(logs, f.logs)
 		f.logs = []*gethcore.Log{}

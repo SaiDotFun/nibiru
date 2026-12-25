@@ -3,12 +3,13 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
 	pkgerrors "github.com/pkg/errors"
 	"github.com/spf13/cobra"
-	"golang.org/x/exp/maps"
 
 	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 
@@ -40,7 +41,7 @@ func GetMigrationCallback(version string) types.MigrationCallback {
 
 // GetMigrationVersions get all migration version in a sorted slice.
 func GetMigrationVersions() []string {
-	versions := maps.Keys(migrationMap)
+	versions := slices.Collect(maps.Keys(migrationMap))
 	sort.Strings(versions)
 
 	return versions

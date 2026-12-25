@@ -16,7 +16,7 @@ dist
 coverage.txt
 coverage.html
 temp
-temp*
+/temp*
 !bft/libs/tempfile/
 !bft/libs/tempfile/*
 !bft/test/e2e/pkg/templates/

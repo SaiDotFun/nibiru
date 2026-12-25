@@ -7,7 +7,7 @@
 #     -t cometbft/e2e-node:local-version .
 #
 # Dockerfile.dockerignore next to this file replaces the root .dockerignore
-# for this build and sends only go.mod, go.sum, and bft/.
+# for this build and sends only go.mod, go.sum, bft/, and lib/third_party/.
 #
 # The image holds two binaries:
 #   /usr/bin/app         bft/test/e2e/node, Nibiru BFT and the e2e key/value
@@ -57,6 +57,7 @@ WORKDIR /src/nibiru
 
 # Fetch dependencies separately (for layer caching).
 COPY go.mod go.sum ./
+COPY lib/third_party ./lib/third_party
 RUN go mod download
 
 COPY bft ./bft
