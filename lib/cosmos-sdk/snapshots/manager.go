@@ -322,6 +322,7 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 
 	dir := m.store.pathSnapshot(snapshot.Height, snapshot.Format)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
+		m.endLocked()
 		return sdkerrors.Wrapf(err, "failed to create snapshot directory %q", dir)
 	}
 
