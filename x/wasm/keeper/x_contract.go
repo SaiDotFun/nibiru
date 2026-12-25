@@ -88,3 +88,6 @@ func (k *Keeper) ExecuteXCallback(ctx sdk.Context, role string, sender sdk.AccAd
 	}
 	return gas, err
 }
+
+// AccountKeeper returns the account keeper the Wasm keeper uses.
+func (k Keeper) AccountKeeper() types.AccountKeeper { return k.accountKeeper }

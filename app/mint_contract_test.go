@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -90,6 +91,9 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	cutoverCtx = cutoverCtx.WithBlockHeight(77).WithBlockTime(blockTime)
 	seedMintBoundary(t, legacy, legacyCtx)
 	seedMintBoundary(t, cutover, cutoverCtx)
+	hash := sha256.Sum256(mint.ContractWasm())
+	predicted := wasmkeeper.BuildContractAddressPredictable(hash[:], mintkeeper.ContractSender(), []byte("x-mint"), nil)
+	require.Nil(t, cutover.AccountKeeper.GetAccount(cutoverCtx, predicted))
 
 	plan := upgradetypes.Plan{Name: upgrades.UpgradeMintWasm.UpgradeName, Height: cutoverCtx.BlockHeight()}
 	require.NoError(t, cutover.UpgradeKeeper.ScheduleUpgrade(cutoverCtx, plan))
@@ -101,6 +105,7 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	cutoverEvents := cutover.BeginBlocker(cutoverCtx, sdk.RequestBeginBlock{Header: cutoverCtx.BlockHeader()})
 
 	addr, active := cutover.InflationKeeper.ContractAddr(cutoverCtx)
+	require.Equal(t, predicted, addr)
 	require.True(t, active)
 	snapshot, err := cutover.InflationKeeper.ContractState(cutoverCtx)
 	require.NoError(t, err)
@@ -289,4 +294,23 @@ func TestMintHistoricalQueries(t *testing.T) {
 	_, active := chain.InflationKeeper.ContractAddr(historical)
 	require.False(t, active)
 	require.Equal(t, want, mintQueries(t, chain, historical))
+}
+
+func TestMintUpgradeAccount(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	ctx = ctx.WithBlockHeight(77)
+	hash := sha256.Sum256(mint.ContractWasm())
+	addr := wasmkeeper.BuildContractAddressPredictable(hash[:], mintkeeper.ContractSender(), []byte("x-mint"), nil)
+	coins := sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 1_234_567))
+	require.NoError(t, testapp.FundAccount(chain.BankKeeper, ctx, addr, coins))
+	before := chain.AccountKeeper.GetAccount(ctx, addr)
+	require.NotNil(t, before)
+	plan := upgradetypes.Plan{Name: upgrades.UpgradeMintWasm.UpgradeName, Height: ctx.BlockHeight()}
+	require.NoError(t, chain.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
+	chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
+	got, active := chain.InflationKeeper.ContractAddr(ctx)
+	require.True(t, active)
+	require.Equal(t, addr, got)
+	require.Equal(t, before, chain.AccountKeeper.GetAccount(ctx, addr))
+	require.Equal(t, coins, chain.BankKeeper.GetAllBalances(ctx, addr))
 }
