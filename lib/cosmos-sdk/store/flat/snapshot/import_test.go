@@ -111,6 +111,9 @@ func TestImportedAppRestoresInAnEmptyNode(t *testing.T) {
 	to := flatFor(t, target, targetDB.DB())
 	joining := manager(to, target)
 	require.NoError(t, joining.RestoreWithAppHash(*snap, want.Hash))
+	// Supply the same trusted header as the embedded state sync reactor.
+	stamp := time.Unix(want.Version, 0).UTC()
+	to.SetSnapshotHeader(want.Version, want.Hash, stamp)
 	for i := range snap.Chunks {
 		chunk, err := serving.LoadChunk(snap.Height, snap.Format, i)
 		require.NoError(t, err)
@@ -138,6 +141,9 @@ func TestImportedAppRestoresInAnEmptyNode(t *testing.T) {
 	// After a restart it commits the next block with the same hash.
 	require.NoError(t, to.Close())
 	to = flatFor(t, target, targetDB.DB())
+	restored, err := to.GetCommitInfo(want.Version)
+	require.NoError(t, err)
+	require.Equal(t, stamp, restored.Timestamp)
 	require.Equal(t, want, to.LastCommitID())
 	require.Equal(t, commitBlock(from, source), commitBlock(to, target))
 }

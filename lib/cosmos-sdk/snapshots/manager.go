@@ -415,6 +415,17 @@ func (m *Manager) doRestoreSnapshot(
 		return payload.Payload, nil
 	}
 
+	// IAVL imports one store at a time and loads it before the extensions.
+	// A restart must not expose that state until every extension succeeds.
+	guard, guarded := m.multistore.(interface {
+		BeginRestore() error
+		FinishRestore() error
+	})
+	if guarded {
+		if err := guard.BeginRestore(); err != nil {
+			return err
+		}
+	}
 	verified, isVerified := m.multistore.(types.VerifiedSnapshotter)
 	if isVerified {
 		staging := filepath.Join(m.store.dir, "restore")
@@ -436,6 +447,9 @@ func (m *Manager) doRestoreSnapshot(
 		if !ok {
 			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "unknown extension snapshotter %s", metadata.Name)
 		}
+		if restored[metadata.Name] {
+			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "duplicate extension %s", metadata.Name)
+		}
 		if !IsFormatSupported(extension, metadata.Format) {
 			return sdkerrors.Wrapf(types.ErrUnknownFormat, "format %v for extension %s", metadata.Format, metadata.Name)
 		}
@@ -445,19 +459,25 @@ func (m *Manager) doRestoreSnapshot(
 		}
 
 		if nextItem.GetExtensionPayload() != nil {
-			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "extension %s don't exhausted payload stream", metadata.Name)
+			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "extension %s left unread payloads", metadata.Name)
 		}
 		restored[metadata.Name] = true
 	}
-	if !isVerified {
-		return nil
-	}
 	for _, name := range m.sortedExtensionNames() {
 		if !restored[name] {
+			if !isVerified {
+				return sdkerrors.Wrapf(sdkerrors.ErrLogic, "missing extension %s", name)
+			}
 			return sdkerrors.Wrapf(types.ErrInvalidSnapshot, "no extension %s", name)
 		}
 	}
-	return verified.FinishRestore()
+	if isVerified {
+		return verified.FinishRestore()
+	}
+	if guarded {
+		return guard.FinishRestore()
+	}
+	return nil
 }
 
 // RestoreChunk adds a chunk to an active snapshot restoration, mirroring ABCI ApplySnapshotChunk.
