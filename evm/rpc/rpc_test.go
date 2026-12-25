@@ -94,8 +94,8 @@ func (b blockResponse) GetBlockByHash(gethcommon.Hash, bool) map[string]any { re
 func TestBlockWithoutEthereumTransactions(t *testing.T) {
 	// A nonempty BFT block can have no transactions visible to ethclient.
 	block := cmttypes.MakeBlock(1, []cmttypes.Tx{[]byte("tx")}, nil, nil)
-	block.Header.AppHash = make([]byte, 32)
-	block.Header.ValidatorsHash = make([]byte, 32)
+	block.AppHash = make([]byte, 32)
+	block.ValidatorsHash = make([]byte, 32)
 	body := rpc.FormatBlock(block.Header, 0, 1, big.NewInt(0), []any{}, gethcore.Bloom{}, gethcommon.Address{}, nil)
 
 	server := gethrpc.NewServer()
