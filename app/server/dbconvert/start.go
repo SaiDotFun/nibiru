@@ -136,7 +136,7 @@ func checkEngines(ctx *sdkserver.Context, dbs []database, withBFT bool) error {
 }
 
 func mismatch(configured string, engine dbdetect.Engine) bool {
-	return configured != string(engine) && !(configured == "cleveldb" && engine == dbdetect.GoLevelDB)
+	return configured != string(engine) && (configured != "cleveldb" || engine != dbdetect.GoLevelDB)
 }
 
 func warnBackend(ctx *sdkserver.Context, id, file, key, configured string, engine dbdetect.Engine) {
