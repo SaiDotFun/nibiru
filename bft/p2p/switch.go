@@ -837,6 +837,8 @@ func (sw *Switch) addPeer(p Peer) error {
 	select {
 	case <-sw.reactorsUp:
 	case <-sw.Quit():
+	}
+	if !sw.IsRunning() {
 		return errors.New("switch stopped before adding the peer")
 	}
 
