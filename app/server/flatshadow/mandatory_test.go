@@ -16,13 +16,16 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash/verify"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
+	"github.com/cockroachdb/pebble"
 	"github.com/stretchr/testify/require"
 )
 
@@ -50,7 +53,7 @@ func TestMandatoryReplay(t *testing.T) {
 		State []string
 	}
 	var want []outcome
-	for _, test := range []string{"direct", "missing", "empty", "wrong-name", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "rejected-left", "rejected-again", "broken-copy", "damaged-active", "past", "history-missing", "history-mismatch"} {
+	for _, test := range []string{"direct", "missing", "empty", "wrong-name", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "rejected-left", "rejected-again", "changed-after-mark", "broken-copy", "damaged-active", "past", "history-missing", "history-mismatch"} {
 		t.Run(test, func(t *testing.T) {
 			home := t.TempDir()
 			r := n.in(filepath.Join(home, "data"))
@@ -101,18 +104,27 @@ func TestMandatoryReplay(t *testing.T) {
 					require.NoError(t, os.Mkdir(filepath.Join(saved, "flat.db"), 0700))
 				}
 				write(differsFile, []byte("mismatch"))
+			case "changed-after-mark":
+				s := &Shadow{dataDir: r.dir, logger: log.NewNopLogger()}
+				db, raw, err := s.openFlat()
+				require.NoError(t, err)
+				mark, err := verify.Check(t.Context(), raw, 1)
+				require.NoError(t, err)
+				require.NoError(t, mark.Save(raw))
+				it, err := raw.NewIter(&pebble.IterOptions{LowerBound: []byte{flat.NSLive}, UpperBound: []byte{flat.NSLive + 1}})
+				require.NoError(t, err)
+				require.True(t, it.First())
+				key := slices.Clone(it.Key())
+				value := append(slices.Clone(it.Value()), 1)
+				require.NoError(t, it.Close())
+				require.NoError(t, raw.Set(key, value, pebble.Sync))
+				require.NoError(t, db.Close())
 			case "broken-copy":
 				damage()
 			case "past":
 				old := r.in(r.dir)
 				old.openDB()
-				// Reproduce a predecessor that registered the ordinary IAVL handler.
-				app.Upgrades = slices.Clone(successor)
-				for i := range app.Upgrades {
-					app.Upgrades[i].FlatStore = nil
-				}
-				old.app = app.NewNibiruApp(log.NewNopLogger(), old.db, nil, true, sims.EmptyAppOptions{})
-				app.Upgrades = successor
+				old.app = ordinarySuccessor(old.db)
 				old.blocks(2)
 				require.NoError(t, old.db.Close())
 				move(file)
@@ -153,12 +165,15 @@ func TestMandatoryReplay(t *testing.T) {
 				}
 			}
 			run()
+			if test == "changed-after-mark" {
+				require.DirExists(t, filepath.Join(r.dir, "flat-rejected", "flat.db"))
+			}
 			write(file, []byte("{"))
 			switch test {
 			case "damaged-active":
 				damage()
 				gap := errors.New("missing replay block")
-				_, err := ChooseActivation(t.Context(), r.dir, "nibiru-localnet-0", false, nil, log.NewNopLogger(), func(h int64) error {
+				_, err := ChooseActivation(t.Context(), r.dir, "nibiru-localnet-0", false, nil, log.NewNopLogger(), func(h int64, _, _ []byte) error {
 					require.EqualValues(t, switchAt, h)
 					return gap
 				})
@@ -174,13 +189,7 @@ func TestMandatoryReplay(t *testing.T) {
 			case "history-mismatch":
 				old := r.in(r.dir)
 				old.openDB()
-				// Reproduce a predecessor that registered the ordinary IAVL handler.
-				app.Upgrades = slices.Clone(successor)
-				for i := range app.Upgrades {
-					app.Upgrades[i].FlatStore = nil
-				}
-				old.app = app.NewNibiruApp(log.NewNopLogger(), old.db, nil, true, sims.EmptyAppOptions{})
-				app.Upgrades = successor
+				old.app = ordinarySuccessor(old.db)
 				old.height = n.height
 				old.blocks(1)
 				require.NoError(t, old.db.Close())
@@ -226,7 +235,9 @@ func TestMandatorySkipOnIAVL(t *testing.T) {
 	n.blocks(switchAt - 3)
 	require.NoError(t, n.db.Close())
 	n.openDB()
-	opts := sims.AppOptionsMap{flags.FlagHome: t.TempDir(), flags.FlagChainID: "nibiru-localnet-0", sdkserver.FlagUnsafeSkipUpgrades: []int{switchAt}}
+	home := t.TempDir()
+	require.NoError(t, os.CopyFS(filepath.Join(home, "data", "wasm"), os.DirFS("data/wasm")))
+	opts := sims.AppOptionsMap{flags.FlagHome: home, flags.FlagChainID: "nibiru-localnet-0", sdkserver.FlagUnsafeSkipUpgrades: []int{switchAt}}
 	n.app = app.NewNibiruApp(log.NewNopLogger(), n.db, nil, true, opts)
 	k := n.app.UpgradeKeeper
 	require.True(t, k.IsMandatoryUpgrade(scheduledName))
@@ -239,4 +250,29 @@ func TestMandatorySkipOnIAVL(t *testing.T) {
 	require.PanicsWithValue(t, upgrade.BuildUpgradeNeededMsg(plan), func() { upgrade.BeginBlocker(k, ctx, sdk.RequestBeginBlock{}) })
 	_, found = k.GetUpgradePlan(ctx)
 	require.True(t, found)
+}
+
+func TestRepeatedRejectedCopies(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		s := &Shadow{dataDir: t.TempDir(), logger: log.NewNopLogger()}
+		require.NoError(t, os.Mkdir(filepath.Join(s.dataDir, "flat-rejected"), 0700))
+		if active {
+			require.NoError(t, os.WriteFile(filepath.Join(s.dataDir, usedFile), nil, 0600))
+			require.NoError(t, os.Mkdir(s.path(damagedName), 0700))
+		}
+		for range 3 {
+			require.NoError(t, s.claim())
+			db, _, err := s.openFlat()
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+			require.NoError(t, s.preserveCopy(false))
+			require.NoDirExists(t, s.path(flatName))
+			kept, err := filepath.Glob(filepath.Join(s.dataDir, "flat-rejected*", "flat.db"))
+			require.NoError(t, err)
+			require.Len(t, kept, 1)
+			if active {
+				require.DirExists(t, s.path(damagedName))
+			}
+		}
+	}
 }

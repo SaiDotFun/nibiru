@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -155,7 +156,7 @@ func rollbackTarget(cfg *cmtcfg.Config) (height int64, err error) {
 
 // checkFlatReplay verifies the local block range before isolating a damaged
 // active store. Consensus still verifies app hashes during the handshake.
-func checkFlatReplay(cfg *cmtcfg.Config, first int64) (err error) {
+func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, stale []byte) (err error) {
 	for _, name := range []string{"blockstore", "state"} {
 		if !cmtos.FileExists(filepath.Join(cfg.DBDir(), name+".db")) {
 			return fmt.Errorf("missing %s for recovery at %d", name, first)
@@ -172,7 +173,8 @@ func checkFlatReplay(cfg *cmtcfg.Config, first int64) (err error) {
 	}
 	defer func() { err = errors.Join(err, stateDB.Close()) }()
 	blocks := store.NewBlockStore(blockDB)
-	state, err := sm.NewStore(stateDB, sm.StoreOptions{}).Load()
+	states := sm.NewStore(stateDB, sm.StoreOptions{})
+	state, err := states.Load()
 	if err != nil {
 		return err
 	}
@@ -184,6 +186,43 @@ func checkFlatReplay(cfg *cmtcfg.Config, first int64) (err error) {
 		if blocks.LoadBlock(h) == nil {
 			return fmt.Errorf("missing replay block %d", h)
 		}
+	}
+	if state.ChainID != chainID {
+		return fmt.Errorf("unexpected replay chain %q", state.ChainID)
+	}
+	if before == nil {
+		return nil
+	}
+	return restorePendingUpgrade(blocks, states, state, first, before, stale)
+}
+
+// U carries the agreed U-1 root. If the predecessor saved the IAVL result
+// for U locally, restore the pending-block state without touching the block,
+// its commit or the signer. Never roll back across an agreed successor.
+func restorePendingUpgrade(blocks *store.BlockStore, states sm.Store, state sm.State, height int64, before, stale []byte) error {
+	if blocks.Height() != height || len(before) == 0 || len(stale) == 0 {
+		return fmt.Errorf("cannot restore pending upgrade %d with block tip %d", height, blocks.Height())
+	}
+	meta := blocks.LoadBlockMeta(height)
+	if meta == nil || meta.Header.ChainID != state.ChainID || !bytes.Equal(meta.Header.AppHash, before) {
+		return fmt.Errorf("upgrade block %d does not bind the retained IAVL root", height)
+	}
+	if state.LastBlockHeight == height-1 && state.LastBlockID.Equals(meta.Header.LastBlockID) && bytes.Equal(state.AppHash, before) {
+		return nil
+	}
+	if state.LastBlockHeight != height || !state.LastBlockID.Equals(meta.BlockID) || !bytes.Equal(state.AppHash, stale) {
+		return fmt.Errorf("consensus state does not match the IAVL result at %d", height)
+	}
+	parent := blocks.LoadBlockMeta(height - 1)
+	if parent == nil || !parent.BlockID.Equals(meta.Header.LastBlockID) {
+		return fmt.Errorf("missing matching parent for upgrade %d", height)
+	}
+	h, hash, err := sm.Rollback(blocks, states, false)
+	if err != nil {
+		return err
+	}
+	if h != height-1 || !bytes.Equal(hash, before) {
+		return fmt.Errorf("unexpected replay base for upgrade %d", height)
 	}
 	return nil
 }

@@ -177,12 +177,26 @@ func (n *node) chooseReplay(ctx context.Context) (bool, error) {
 	return ChooseScheduled(ctx, n.dir, false, nil, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger())
 }
 
+// ordinarySuccessor models the IAVL control binary built with only the
+// ordinary e2e upgrade tag. A real flat successor never runs this handler on IAVL.
+func ordinarySuccessor(db dbm.DB) *app.NibiruApp {
+	saved := app.Upgrades
+	defer func() { app.Upgrades = saved }()
+	app.Upgrades = slices.Clone(saved)
+	for i := range app.Upgrades {
+		if app.Upgrades[i].UpgradeName == scheduledName {
+			app.Upgrades[i].FlatStore = nil
+		}
+	}
+	return app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{})
+}
+
 func (n *node) openReplay(useFlat bool) func() {
 	t := n.t
 	logger := log.NewNopLogger()
 	if !useFlat {
 		n.openDB()
-		n.app = app.NewNibiruApp(logger, n.db, nil, true, sims.EmptyAppOptions{})
+		n.app = ordinarySuccessor(n.db)
 		return func() { require.NoError(t, n.db.Close()) }
 	}
 	flat, err := n.chooseReplay(t.Context())

@@ -299,3 +299,35 @@ func TestRollbackAfterBootstrapState(t *testing.T) {
 		})
 	}
 }
+
+func TestRestorePendingUpgrade(t *testing.T) {
+	for _, extra := range []int64{0, 1} {
+		ctx := flatNode(t, 4, 4, extra)
+		consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+			state, err := states.Load()
+			require.NoError(t, err)
+			before := blocks.LoadBlockMeta(4).Header.AppHash
+			stale := state.AppHash
+			id := blocks.LoadBlockMeta(4).BlockID
+			require.Error(t, restorePendingUpgrade(blocks, states, state, 4, []byte("wrong"), stale))
+			require.Error(t, restorePendingUpgrade(blocks, states, state, 4, before, []byte("wrong")))
+			err = restorePendingUpgrade(blocks, states, state, 4, before, stale)
+			if extra > 0 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			got, err := states.Load()
+			require.NoError(t, err)
+			require.Equal(t, int64(4)+extra, blocks.Height())
+			require.True(t, blocks.LoadBlockMeta(4).BlockID.Equals(id))
+			if extra > 0 {
+				require.Equal(t, int64(4), got.LastBlockHeight)
+				return
+			}
+			require.Equal(t, int64(3), got.LastBlockHeight)
+			require.Equal(t, []byte(before), got.AppHash)
+			require.NoError(t, restorePendingUpgrade(blocks, states, got, 4, before, stale))
+		})
+	}
+}
