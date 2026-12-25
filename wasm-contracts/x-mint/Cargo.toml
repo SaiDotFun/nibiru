@@ -15,4 +15,4 @@ library = []
 [dependencies]
 bech32 = "0.9.1"
 bnum = "0.10"
-nibiru-std.workspace = true
+nibiru-std = { workspace = true, features = ["schema", "ext-raw"] }

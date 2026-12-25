@@ -36,7 +36,7 @@ configured period length, respectively.
 The gRPC adapters read parameters and counters from the contract's `state`
 item. The contract computes the provision and annualized inflation rate.
 The smart queries `{"circulating_supply":{}}` and `{"inflation_rate":{}}`
-read the bank supply through a host query. An explicit `supply` field
+read the stored bank supply through the typed `BankSupply` helper. An explicit `supply` field
 overrides that input for calculation, so callers looking for the actual
 supply should omit it. The fixed gRPC queries pass the bank snapshot in
 this field because they run without callbacks.
@@ -51,9 +51,24 @@ the provision to whole unibi before calculating payouts.
 The contract returns ordered messages to mint into the inflation account,
 pay the fee collector, fund the community pool, and send the remainder to
 the live sudo root. The remainder includes rounding dust and the account's
-prior balance. All amounts are known before dispatch. The last message
+prior balance. The chain supplies the inflation account address at
+instantiation and verifies it during genesis import. The contract uses the
+`BankBalances` helper to read that account. Missing amounts count as zero.
+A decoding error stops the calculation before dispatch. All amounts are known before dispatch. The last message
 provides the values for the legacy SDK events.
 
 The host commits the counter changes, payouts, and events together. A failed
 message discards the entire callback. A positive provision below one unibi
 counts toward the period and emits the inflation event without moving coins.
+
+
+## Activation
+
+Deploy the matching module reader VM and Go host before activating this
+bytecode. The node pins the mint code at activation and restores its pin
+on startup. The custom permission query remains in Go.
+
+The embedded checksum and predicted address change with this build.
+The upgrade targets native inflation state. It cannot replace a running
+instance of the earlier adminless draft. A chain that activated that
+draft needs a separate migration before adopting this build.
