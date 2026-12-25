@@ -5,6 +5,7 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	dbm "github.com/cometbft/cometbft-db"
 
@@ -31,6 +32,7 @@ type Store struct {
 	unsortedCache map[string]struct{}
 	sortedCache   internal.BTree // always ascending sorted
 	parent        types.KVStore
+	readErr       *ReadError
 }
 
 var _ types.CacheKVStore = (*Store)(nil)
@@ -50,6 +52,27 @@ func (store *Store) GetStoreType() types.StoreType {
 	return store.parent.GetStoreType()
 }
 
+// ReadError retains the first failed persistent read across transaction and
+// contract recovery. Only the block cache directly above the store sets it.
+type ReadError struct{ first atomic.Pointer[error] }
+
+func (r *ReadError) Check() {
+	if err := r.first.Load(); err != nil {
+		panic(*err)
+	}
+}
+
+func (r *ReadError) capture() {
+	if v := recover(); v != nil {
+		if err, ok := v.(error); ok {
+			r.first.CompareAndSwap(nil, &err)
+		}
+		panic(v)
+	}
+}
+
+func (store *Store) WatchReads(r *ReadError) { store.readErr = r }
+
 // Get implements types.KVStore.
 func (store *Store) Get(key []byte) (value []byte) {
 	store.mtx.Lock()
@@ -59,6 +82,9 @@ func (store *Store) Get(key []byte) (value []byte) {
 
 	cacheValue, ok := store.cache[conv.UnsafeBytesToStr(key)]
 	if !ok {
+		if store.readErr != nil {
+			defer store.readErr.capture()
+		}
 		value = store.parent.Get(key)
 		store.setCacheValue(key, value, false)
 	} else {
@@ -206,24 +232,58 @@ func (store *Store) iterator(start, end []byte, ascending bool) types.Iterator {
 	store.dirtyItems(start, end)
 	isoSortedCache := store.sortedCache.Copy()
 
-	var (
-		err           error
-		parent, cache types.Iterator
-	)
-
+	// Validate bounds before opening the persistent iterator. An empty
+	// bound is a caller error and must not mark the block as unreadable.
+	var cache types.Iterator
+	var err error
 	if ascending {
-		parent = store.parent.Iterator(start, end)
 		cache, err = isoSortedCache.Iterator(start, end)
 	} else {
-		parent = store.parent.ReverseIterator(start, end)
 		cache, err = isoSortedCache.ReverseIterator(start, end)
 	}
 	if err != nil {
 		panic(err)
 	}
 
+	parent := store.parentIterator(start, end, ascending)
 	return internal.NewCacheMergeIterator(parent, cache, ascending)
 }
+
+func (store *Store) parentIterator(start, end []byte, ascending bool) types.Iterator {
+	if store.readErr != nil {
+		defer store.readErr.capture()
+	}
+	var parent types.Iterator
+	if ascending {
+		parent = store.parent.Iterator(start, end)
+	} else {
+		parent = store.parent.ReverseIterator(start, end)
+	}
+	if store.readErr != nil {
+		return blockIterator{parent, store.readErr}
+	}
+	return parent
+}
+
+type blockIterator struct {
+	types.Iterator
+	readErr *ReadError
+}
+
+func (it blockIterator) Valid() bool {
+	defer it.readErr.capture()
+	if it.Iterator.Valid() {
+		return true
+	}
+	if err := it.Iterator.Error(); err != nil {
+		panic(err)
+	}
+	return false
+}
+
+func (it blockIterator) Next()         { defer it.readErr.capture(); it.Iterator.Next() }
+func (it blockIterator) Key() []byte   { defer it.readErr.capture(); return it.Iterator.Key() }
+func (it blockIterator) Value() []byte { defer it.readErr.capture(); return it.Iterator.Value() }
 
 func findStartIndex(strL []string, startQ string) int {
 	// Modified binary search to find the very first element in >=startQ.

@@ -81,6 +81,17 @@ func newCacheMultiStoreFromCMS(cms Store) Store {
 	return NewFromKVStore(cms.db, stores, nil, cms.traceWriter, cms.traceContext)
 }
 
+// WatchReads attaches the block's error to the persistent stores shared by
+// all nested transaction caches. Queries have their own independent caches.
+func (cms Store) WatchReads(r *cachekv.ReadError) {
+	for _, store := range cms.stores {
+		kv := store.(*cachekv.Store)
+		if kv.GetStoreType() == types.StoreTypeIAVL {
+			kv.WatchReads(r)
+		}
+	}
+}
+
 // SetTracer sets the tracer for the MultiStore that the underlying
 // stores will utilize to trace operations. A MultiStore is returned.
 func (cms Store) SetTracer(w io.Writer) types.MultiStore {
