@@ -76,6 +76,7 @@ type Store struct {
 	latest         flat.Reader       // immutable reader shared with the working block at the tip
 	lastCommitInfo *types.CommitInfo // nil until loaded
 	source         types.CommitID    // IAVL's last commit, or zero
+	replayBase     int64             // oldest block needed for automatic recovery
 
 	interBlockCache types.MultiStorePersistentCache
 	listeners       map[types.StoreKey][]types.WriteListener
@@ -724,4 +725,18 @@ func newMemoryStore(typ types.StoreType) types.CommitKVStore {
 		return transient.NewStore()
 	}
 	return mem.NewStore()
+}
+
+// RetainReplayBlocks holds all blocks while comparison is pending.
+func (s *Store) RetainReplayBlocks() bool {
+	pending, err := prune.PendingComparison(s.db)
+	return err != nil || pending != 0
+}
+
+// ReplayBaseHeight keeps the validator set needed by the first replayed
+// block, even after the evidence window expires.
+func (s *Store) ReplayBaseHeight() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.replayBase
 }

@@ -57,11 +57,13 @@ func TestSnapshotRestore(t *testing.T) {
 	require.Equal(t, want, target.LastCommitID())
 	target = load(t, db, "acc", "bank", "empty")
 	require.Zero(t, target.LatestVersion(), "unfinished state must not load")
+	require.Zero(t, target.ReplayBaseHeight())
 	requireState(t, state{"acc": {}, "bank": {}, "empty": {}}, target.kv)
 
 	target.SetSnapshotHeader(1, want.Hash, stamp)
 	require.NoError(t, restore(target, want.Hash))
 	require.NoError(t, target.FinishRestore())
+	require.EqualValues(t, 2, target.ReplayBaseHeight())
 	target = load(t, db, "acc", "bank", "empty")
 	info, err := target.GetCommitInfo(1)
 	require.NoError(t, err)
@@ -72,6 +74,8 @@ func TestSnapshotRestore(t *testing.T) {
 	// The restored node continues with the same hashes as the source.
 	set(target, "bank", "a", "later")
 	require.Equal(t, source.LastCommitID(), commit(t, target))
+	require.EqualValues(t, 2, target.ReplayBaseHeight())
+	require.Zero(t, source.ReplayBaseHeight())
 	require.Error(t, target.Snapshot(0, protoio.NewDelimitedWriter(&bytes.Buffer{})))
 }
 
