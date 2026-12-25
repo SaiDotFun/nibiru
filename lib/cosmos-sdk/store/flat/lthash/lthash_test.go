@@ -230,6 +230,40 @@ func TestVectors(t *testing.T) {
 	}
 }
 
+// TestReferenceVectors checks digests that this package did not compute, so the
+// file has no -update flag.
+func TestReferenceVectors(t *testing.T) {
+	file, err := os.ReadFile("testdata/reference.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got vectors
+	if err := errors.Join(json.Unmarshal(file, &want), json.Unmarshal(file, &got)); err != nil {
+		t.Fatal(err)
+	}
+	if want.RecordPrefix != RecordPrefix || len(want.Records) == 0 || len(want.Cases) == 0 {
+		t.Fatal("reference.json is incomplete")
+	}
+	fillVectors(&got)
+	if !bytes.Equal(got.EmptyChecksum, want.EmptyChecksum) {
+		t.Error("the empty checksum differs")
+	}
+	for i, r := range want.Records {
+		if g := got.Records[i]; !bytes.Equal(g.First32, r.First32) || !bytes.Equal(g.Checksum, r.Checksum) {
+			t.Errorf("record %q differs", r.Name)
+		}
+	}
+	for i, c := range want.Cases {
+		for n, b := range c.Blocks {
+			for k, st := range b.Stores {
+				if !bytes.Equal(got.Cases[i].Blocks[n].Stores[k].Checksum, st.Checksum) {
+					t.Fatalf("%s: block %d store %s differs", c.Name, n, st.Store)
+				}
+			}
+		}
+	}
+}
+
 func TestVectorChecksumsDiffer(t *testing.T) {
 	v := vectorInputs()
 	fillVectors(&v)
