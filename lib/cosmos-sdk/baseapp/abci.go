@@ -207,9 +207,12 @@ func (app *BaseApp) beginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBegin
 		WithConsensusParams(app.GetConsensusParams(app.deliverState.ctx))
 
 	if app.checkState != nil {
-		app.checkState.ctx = app.checkState.ctx.
+		checkCtx := app.checkState.ctx.
 			WithBlockGasMeter(gasMeter).
 			WithHeaderHash(req.Hash)
+		app.checkCtxMu.Lock()
+		app.checkState.ctx = checkCtx
+		app.checkCtxMu.Unlock()
 	}
 
 	if app.beginBlocker != nil {
@@ -873,8 +876,12 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 			)
 	}
 
+	app.checkCtxMu.RLock()
+	checkCtx := app.checkState.ctx
+	app.checkCtxMu.RUnlock()
+
 	// branch the commit-multistore for safety
-	ctx := sdk.NewContext(cacheMS, app.checkState.ctx.BlockHeader(), true, app.logger).
+	ctx := sdk.NewContext(cacheMS, checkCtx.BlockHeader(), true, app.logger).
 		WithMinGasPrices(app.minGasPrices).
 		WithBlockHeight(height)
 
