@@ -433,9 +433,9 @@ func TestImportRepairsFromTheTree(t *testing.T) {
 			})
 			require.NoError(t, err)
 			requireImported(t, c, dst, 10)
-			want := int64(1)
-			if name == "nothing" {
-				want = 0
+			want := int64(0) // a bad index entry costs one leaf read, not a new copy
+			if tc.flat != nil {
+				want = 1
 			}
 			require.Equal(t, want, recopied(res))
 		})
@@ -453,9 +453,9 @@ func TestImportStopsAtDamagedTree(t *testing.T) {
 	rootNode := append([]byte("s/k:wasm/n"), root...)
 	tr, err := openTree(c.db, "wasm", 10, root)
 	require.NoError(t, err)
-	shards, err := tr.shards(testShard)
+	shards, _, err := tr.shards(testShard)
 	require.NoError(t, err)
-	// Reached only in the verify phase, because the copy uses the fast index.
+	// Below a subtree's root, so only the walk reaches it.
 	inner, err := tr.node(shards[1].hash)
 	require.NoError(t, err)
 	deep := append([]byte("s/k:wasm/n"), inner.Left...)
@@ -571,45 +571,6 @@ func TestImportSkipsListedMemoryStores(t *testing.T) {
 	requireImported(t, c, dst, 3)
 }
 
-// countingSource counts tree nodes read.
-type countingSource struct {
-	Source
-	nodes atomic.Int64
-}
-
-func (s *countingSource) Get(key []byte) ([]byte, error) {
-	if bytes.HasPrefix(key, []byte("s/k:wasm/n")) {
-		s.nodes.Add(1)
-	}
-	return s.Source.Get(key)
-}
-
-// With a current fast index, most leaves are proven without being read.
-func TestVerifyReadsFewLeaves(t *testing.T) {
-	reads := map[bool]int64{}
-	var records int64
-	for _, fast := range []bool{true, false} {
-		c := newChain(t, dbm.NewMemDB(), fast)
-		c.commitTo(10)
-		records = int64(len(c.states[10]["wasm"]))
-		src := &countingSource{Source: c.db}
-		dst := dbm.NewMemDB()
-		_, err := Import(context.Background(), src, dst, Options{
-			Workers: 1, shardRecords: testShard,
-			Progress: func(p Progress) {
-				if p.Phase == "copy" && p.Done == p.Total {
-					src.nodes.Store(0)
-				}
-			},
-		})
-		require.NoError(t, err)
-		requireImported(t, c, dst, 10)
-		reads[fast] = src.nodes.Load()
-	}
-	require.GreaterOrEqual(t, reads[false], 2*records-20)
-	require.Less(t, reads[true], records*3/2)
-}
-
 func TestShardsCoverTheTreeInOrder(t *testing.T) {
 	c := newChain(t, dbm.NewMemDB(), true)
 	c.commitTo(10)
@@ -618,7 +579,7 @@ func TestShardsCoverTheTreeInOrder(t *testing.T) {
 	i := slices.IndexFunc(info.StoreInfos, func(s storetypes.StoreInfo) bool { return s.Name == "wasm" })
 	tr, err := openTree(c.db, "wasm", 10, info.StoreInfos[i].CommitId.Hash)
 	require.NoError(t, err)
-	shards, err := tr.shards(testShard)
+	shards, _, err := tr.shards(testShard)
 	require.NoError(t, err)
 	require.Greater(t, len(shards), 3)
 	require.Nil(t, shards[0].start)
@@ -632,7 +593,7 @@ func TestShardsCoverTheTreeInOrder(t *testing.T) {
 		}
 		var walked, scanned [][]byte
 		require.NoError(t, s.walk(context.Background(), func(k, _ []byte) error { walked = append(walked, k); return nil }))
-		require.NoError(t, s.scan(context.Background(), func(k, _ []byte) error { scanned = append(scanned, k); return nil }))
+		require.NoError(t, s.walkProven(context.Background(), func(k, _ []byte) error { scanned = append(scanned, k); return nil }))
 		require.Equal(t, walked, scanned)
 		require.EqualValues(t, s.size, len(walked))
 		for _, k := range walked {
