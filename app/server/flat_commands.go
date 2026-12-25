@@ -157,35 +157,38 @@ func rollbackTarget(cfg *cmtcfg.Config) (height int64, err error) {
 // checkFlatReplay verifies the local block range before isolating a damaged
 // active store. Consensus still verifies app hashes during the handshake.
 func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, stale []byte) (err error) {
-	for _, name := range []string{"blockstore", "state"} {
-		if !cmtos.FileExists(filepath.Join(cfg.DBDir(), name+".db")) {
-			return fmt.Errorf("missing %s for recovery at %d", name, first)
-		}
+	if !cmtos.FileExists(filepath.Join(cfg.DBDir(), "state.db")) {
+		return fmt.Errorf("missing state for recovery at %d", first)
+	}
+	stateDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "state", Config: cfg})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, stateDB.Close()) }()
+	states := sm.NewStore(stateDB, sm.StoreOptions{})
+	state, err := states.Load()
+	if err != nil {
+		return err
+	}
+	if state.ChainID != chainID {
+		return fmt.Errorf("unexpected replay chain %q", state.ChainID)
+	}
+	// Only a saved result for U can require repair. Leave an interrupted
+	// U-1 commit and a snapshot with no blocks to the normal handshake.
+	// A damaged active store (before == nil) still needs the entire range.
+	if before != nil && state.LastBlockHeight != first {
+		return nil
+	}
+	if !cmtos.FileExists(filepath.Join(cfg.DBDir(), "blockstore.db")) {
+		return fmt.Errorf("missing blockstore for recovery at %d", first)
 	}
 	blockDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, blockDB.Close()) }()
-	stateDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "state", Config: cfg})
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, stateDB.Close()) }()
 	blocks := store.NewBlockStore(blockDB)
-	states := sm.NewStore(stateDB, sm.StoreOptions{})
-	state, err := states.Load()
-	if err != nil {
-		return err
-	}
 	last := blocks.Height()
-	if state.ChainID != chainID {
-		return fmt.Errorf("unexpected replay chain %q", state.ChainID)
-	}
-	// The ordinary planned halt can precede block U entirely.
-	if before != nil && stale == nil && last == first-1 && state.LastBlockHeight == last && bytes.Equal(state.AppHash, before) {
-		return nil
-	}
 	if state.IsEmpty() || first < blocks.Base() || last < first || last < state.LastBlockHeight || last > state.LastBlockHeight+1 {
 		return fmt.Errorf("replay from %d unavailable with blocks %d..%d and state %d", first, blocks.Base(), last, state.LastBlockHeight)
 	}
@@ -196,13 +199,10 @@ func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, st
 	}
 	// A replacement replays the retained range against existing consensus.
 	// Never undo U if it already has a successor.
-	if before == nil || state.LastBlockHeight > first || last > first {
+	if before == nil || last > first {
 		return nil
 	}
 	if stale == nil {
-		if state.LastBlockHeight == first-1 {
-			return nil
-		}
 		// Only the U-1 IAVL backup remains. Require the locally persisted
 		// response to corroborate the state before making U pending.
 		response, err := states.LoadLastFinalizeBlockResponse(first)
@@ -210,7 +210,7 @@ func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, st
 			return err
 		}
 		stale = response.AppHash
-	} else if state.LastBlockHeight == first && !bytes.Equal(state.AppHash, stale) {
+	} else if !bytes.Equal(state.AppHash, stale) {
 		// A rejoined node can already have the flat result at U. BFT
 		// checks it against the real replay after rebuilding the store.
 		return nil

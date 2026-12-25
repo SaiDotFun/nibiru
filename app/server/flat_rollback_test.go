@@ -377,3 +377,33 @@ func TestReplayRestoredSource(t *testing.T) {
 		})
 	}
 }
+
+func TestReplayBeforeUpgrade(t *testing.T) {
+	for _, snapshot := range []bool{false, true} {
+		tip := int64(2)
+		if snapshot {
+			tip = 3
+		}
+		ctx := flatNode(t, 3, tip, 3-tip)
+		var before []byte
+		consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+			state, err := states.Load()
+			require.NoError(t, err)
+			before = state.AppHash
+			if !snapshot {
+				before = []byte("app committed U-1")
+			}
+		})
+		path := filepath.Join(ctx.Config.DBDir(), "blockstore.db")
+		if snapshot {
+			require.NoError(t, os.Rename(path, path+".saved"))
+		}
+		require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, nil))
+		if snapshot {
+			require.NoDirExists(t, path)
+			require.NoError(t, os.Rename(path+".saved", path))
+		}
+		require.Equal(t, [3]int64{3, tip, 3}, heights(t, ctx))
+		require.Error(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, nil, nil), "an active store still needs replay blocks")
+	}
+}

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -59,10 +60,13 @@ func TestActivationReplayCallback(t *testing.T) {
 			return checkFlatReplay(ctx.Config, chain, first, before, stale)
 		})
 	}
+	writeConsensus(t, ctx, hashes, 4, 0)
+	blocksPath := filepath.Join(dir, "blockstore.db")
+	require.NoError(t, os.Rename(blocksPath, blocksPath+".saved"))
 	flat, err := choose()
 	require.ErrorContains(t, err, "missing blockstore")
 	require.False(t, flat)
-	writeConsensus(t, ctx, hashes, 4, 0)
+	require.NoError(t, os.Rename(blocksPath+".saved", blocksPath))
 	flat, err = choose()
 	require.NoError(t, err)
 	require.True(t, flat)
