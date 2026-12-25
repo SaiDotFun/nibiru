@@ -1,0 +1,69 @@
+name: "Clean Clone"
+# Builds the node from a new clone with only the committed libraries, then
+# commits 10 empty blocks. Other workflows compile libwasmvm first, so they pass even
+# when the committed copy does not match the Go code. Publishes nothing.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+  pull_request:
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "lib/wasmvm/**"
+      # Rust code that libwasmvm links. A change needs new committed libraries.
+      - "lib/wasmer/**"
+      - "lib/cosmwasm-vm/**"
+      - "lib/nibiru-std/**"
+      - "lib/nibiru-std-derive/**"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "contrib/scripts/clean-clone-check*.py"
+      - "contrib/scripts/wasmvm-bundle*.py"
+      - "contrib/scripts/wasmvm-checksums.txt"
+      - ".github/actions/setup-go/action.yml"
+      - ".github/workflows/clean-clone.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clean-clone:
+    name: clean-clone (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported images, so a library that needs a newer C library
+        # than validators have fails here.
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+      - name: Test the check scripts
+        run: |
+          python3 contrib/scripts/clean-clone-check_test.py
+          python3 contrib/scripts/wasmvm-bundle_test.py
+      - name: Check the committed libraries
+        run: python3 contrib/scripts/wasmvm-bundle.py check
+      - name: Build from a new clone and commit 10 empty blocks
+        # Runs even if the library check fails, because it shows the effect.
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 -u contrib/scripts/clean-clone-check.py
+          --commit "$GITHUB_SHA" --goarch "${{ matrix.arch }}"
+          --blocks 10 --work "$RUNNER_TEMP/clean-clone"
+      - name: Show the node log
+        if: failure()
+        run: tail -n 100 "$RUNNER_TEMP/clean-clone/node.log" || true
