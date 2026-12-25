@@ -14,12 +14,6 @@ pub mod cosmos {
         }
     }
 
-    pub mod authz {
-        pub mod v1beta1 {
-            include!("buf/cosmos.authz.v1beta1.rs");
-        }
-    }
-
     pub mod bank {
         pub mod v1beta1 {
             include!("buf/cosmos.bank.v1beta1.rs");
@@ -215,13 +209,9 @@ pub mod cosmos {
     // TODO: protobuf mod for cosmos crypto
     // TODO: protobuf mod for cosmos distribution
     // TODO: protobuf mod for cosmos evidence
-    // TODO: protobuf mod for cosmos feegrant
 }
 
 pub mod nibiru {
-    pub mod devgas {
-        include!("buf/nibiru.devgas.v1.rs");
-    }
     pub mod epochs {
         include!("buf/nibiru.epochs.v1.rs");
     }

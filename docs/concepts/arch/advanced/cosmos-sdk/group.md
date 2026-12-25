@@ -72,11 +72,7 @@ A group policy is an account associated with a group and a decision policy.
 Group policies are abstracted from groups because a single group may have
 multiple decision policies for different types of actions. Managing group
 membership separately from decision policies results in the least overhead
-and keeps membership consistent across different policies. The pattern that
-is recommended is to have a single master group policy for a given group,
-and then to create separate group policies with different decision policies
-and delegate the desired permissions from the master account to
-those "sub-accounts" using the `x/authz` module.
+and keeps membership consistent across different policies. Nibiru has disabled delegation through the [authz module](./authz.md).
 
 ### Decision Policy
 
