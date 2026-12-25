@@ -3,6 +3,7 @@
 package dbconvert
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/cockroachdb/pebble"
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 	"github.com/syndtr/goleveldb/leveldb"
 
@@ -361,34 +363,75 @@ func TestBeforeStart(t *testing.T) {
 	requireFile(t, home, "config/app.toml", strings.Replace(testApp, `app-db-backend = ""`, `app-db-backend = "pebbledb"`, 1))
 }
 
-func TestBeforeStartRefusesTheWrongEngine(t *testing.T) {
+func TestBeforeStartUsesExistingEngine(t *testing.T) {
 	home, _ := newHome(t)
-	require.NoError(t, BeforeStart(serverContext(home, false), true))
-
+	var logs bytes.Buffer
 	ctx := serverContext(home, false)
+	ctx.Logger = log.NewTMJSONLoggerNoTS(&logs)
 	ctx.Viper.Set(appBackendKey, "pebbledb")
-	err := BeforeStart(ctx, true)
-	require.ErrorContains(t, err, `data/application.db holds goleveldb data but the setting is "pebbledb": set app-db-backend in config/app.toml to "goleveldb"`)
-	require.NotContains(t, err.Error(), "blockstore")
-	require.NotContains(t, err.Error(), "evmindexer") // the indexer is off
+	require.NoError(t, BeforeStart(ctx, true))
+	require.EqualValues(t, "goleveldb", sdkserver.GetAppDBBackend(ctx.Viper))
+	require.Contains(t, logs.String(), "WARNING")
+	require.Contains(t, logs.String(), appBackendKey)
+	require.NotContains(t, logs.String(), "evmindexer")
+	require.NoFileExists(t, statePath(home))
 
 	require.NoError(t, Run(options(home)))
 	require.NoError(t, MarkCleanStop(home))
 	require.NoError(t, Run(options(home)))
-	err = BeforeStart(serverContext(home, false), true)
-	require.ErrorContains(t, err, `data/blockstore.db holds pebbledb data but the setting is "goleveldb": set db_backend in config/config.toml to "pebbledb"`)
-	requireFile(t, home, "config/config.toml", testConfig)
-
-	// A stale index that the settings leave closed does not count.
 	ctx = serverContext(home, false)
-	ctx.Viper.Set(appBackendKey, "pebbledb")
-	ctx.Config.DBBackend = "pebbledb"
+	require.NoError(t, BeforeStart(ctx, true))
+	require.Equal(t, "pebbledb", ctx.Config.DBBackend)
+	require.Equal(t, "pebbledb", ctx.Viper.GetString(bftBackendKey))
+	require.EqualValues(t, "pebbledb", sdkserver.GetAppDBBackend(ctx.Viper))
+	requireFile(t, home, "config/config.toml", testConfig)
+	requireFile(t, home, "config/app.toml", testApp)
+
+	// An active index must agree with the rest of the consensus databases.
 	index := filepath.Join(home, "data", "tx_index.db")
 	require.NoError(t, os.RemoveAll(index))
 	writeLevel(t, index, records{"a": "b"})
+	ctx = serverContext(home, false)
 	require.ErrorContains(t, BeforeStart(ctx, true), "tx_index.db")
+	require.Equal(t, "goleveldb", ctx.Config.DBBackend)
 	ctx.Config.TxIndex.Indexer = "null"
 	require.NoError(t, BeforeStart(ctx, true))
+	require.Equal(t, "pebbledb", ctx.Config.DBBackend)
+}
+
+func TestBeforeStartIndependentEngines(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, "data")
+	writeLevel(t, filepath.Join(data, "application.db"), records{"k": "app"})
+	blocks, err := dbm.NewDB("blockstore", dbm.PebbleDBBackend, data)
+	require.NoError(t, err)
+	require.NoError(t, blocks.SetSync([]byte("k"), []byte("block")))
+	require.NoError(t, blocks.Close())
+
+	// The app inherited goleveldb. It must not follow the corrected BFT setting.
+	for range 2 {
+		ctx := serverContext(home, false)
+		require.NoError(t, BeforeStart(ctx, true))
+		require.Equal(t, "pebbledb", ctx.Config.DBBackend)
+		require.EqualValues(t, "goleveldb", sdkserver.GetAppDBBackend(ctx.Viper))
+		for name, backend := range map[string]dbm.BackendType{
+			"application": sdkserver.GetAppDBBackend(ctx.Viper),
+			"blockstore":  dbm.BackendType(ctx.Config.DBBackend),
+		} {
+			db, err := dbm.NewDB(name, backend, data)
+			require.NoError(t, err)
+			value, err := db.Get([]byte("k"))
+			require.NoError(t, err)
+			require.Equal(t, map[string]string{"application": "app", "blockstore": "block"}[name], string(value))
+			require.NoError(t, db.Close())
+		}
+	}
+
+	// Conflicting engine markers in one directory are ambiguous.
+	require.NoError(t, os.WriteFile(filepath.Join(data, "blockstore.db", "000099.ldb"), nil, 0o600))
+	ctx := serverContext(home, false)
+	require.ErrorIs(t, BeforeStart(ctx, true), dbdetect.ErrUnrecognized)
+	require.NoError(t, BeforeStart(ctx, false))
 }
 
 // Without an embedded consensus engine, its databases belong to another process.

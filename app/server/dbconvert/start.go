@@ -3,7 +3,6 @@ package dbconvert
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/spf13/cobra"
@@ -23,8 +22,8 @@ const (
 
 // BeforeStart runs before the node opens any database. With --db-convert it
 // converts GoLevelDB databases and points this run and the configuration files
-// at Pebble. Without it, it changes nothing and refuses settings that disagree
-// with the files, unless an earlier conversion already exchanged a database.
+// at Pebble. Otherwise, it uses the engines on disk for this run only,
+// unless an earlier conversion already exchanged a database.
 func BeforeStart(ctx *sdkserver.Context, withBFT bool) error {
 	o := Options{Home: ctx.Viper.GetString(flags.FlagHome), Logger: ctx.Logger.With("module", "dbconvert")}
 	if withBFT {
@@ -72,16 +71,19 @@ func usePebble(ctx *sdkserver.Context, o Options) {
 	}
 }
 
-// checkEngines refuses a database that this run would open with another engine
-// than the one that wrote it. Databases that the settings leave closed do not
-// count.
+// checkEngines selects one engine per setting. Inspect all active directories
+// before changing either setting, since the app can inherit the BFT backend.
 func checkEngines(ctx *sdkserver.Context, dbs []database) error {
 	closed := map[string]bool{
 		"evmindexer.db":      !ctx.Viper.GetBool("json-rpc.enable-indexer"),
 		"tx_index.db":        ctx.Config.TxIndex.Indexer != "kv",
 		"event_search_v1.db": ctx.Config.Storage.DiscardABCIResponses,
 	}
-	var wrong []string
+	type choice struct {
+		name   string
+		engine dbdetect.Engine
+	}
+	found := make(map[string]choice)
 	for _, db := range dbs {
 		if closed[filepath.Base(db.name)] {
 			continue
@@ -90,24 +92,41 @@ func checkEngines(ctx *sdkserver.Context, dbs []database) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", db.name, err)
 		}
-		configured, setting := sdkserver.GetAppDBBackend(ctx.Viper), appBackendKey+" in config/app.toml"
+		if engine == dbdetect.None {
+			continue
+		}
+		key := appBackendKey
 		if db.bft {
-			configured, setting = dbm.BackendType(ctx.Config.DBBackend), bftBackendKey+" in config/config.toml"
+			key = bftBackendKey
 		}
-		if configured == "cleveldb" { // cometbft-db may no longer name it
-			configured = dbm.GoLevelDBBackend
+		if prev, ok := found[key]; ok && prev.engine != engine {
+			return fmt.Errorf("%s cannot open both %s (%s) and %s (%s) with one engine",
+				key, prev.name, prev.engine, db.name, engine)
 		}
-		if engine != dbdetect.None && string(engine) != string(configured) {
-			wrong = append(wrong, fmt.Sprintf("%s holds %s data but the setting is %q: set %s to %q",
-				db.name, engine, configured, setting, engine))
+		found[key] = choice{db.name, engine}
+	}
+
+	// Resolve the default first, then check the effective application setting.
+	for _, key := range []string{bftBackendKey, appBackendKey} {
+		db, ok := found[key]
+		if !ok {
+			continue
+		}
+		configured := ctx.Config.DBBackend
+		if key == appBackendKey {
+			configured = string(sdkserver.GetAppDBBackend(ctx.Viper))
+		}
+		if configured == string(db.engine) || (configured == "cleveldb" && db.engine == dbdetect.GoLevelDB) {
+			continue
+		}
+		ctx.Logger.Error("WARNING: using database engine from disk for this run only",
+			"database", db.name, "setting", key, "configured", configured, "using", string(db.engine))
+		ctx.Viper.Set(key, string(db.engine))
+		if key == bftBackendKey {
+			ctx.Config.DBBackend = string(db.engine)
 		}
 	}
-	if len(wrong) == 0 {
-		return nil
-	}
-	return fmt.Errorf("the database settings do not match the files, and opening them could lose data:\n  %s\n"+
-		"Flags and environment variables override these files. To move every GoLevelDB database to Pebble instead, start with --%s",
-		strings.Join(wrong, "\n  "), FlagConvert)
+	return nil
 }
 
 // Command converts a stopped node's databases without starting it, so that a
