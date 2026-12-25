@@ -711,6 +711,8 @@ func (app *BaseApp) OfferSnapshot(req abci.RequestOfferSnapshot) abci.ResponseOf
 		return abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_REJECT}
 	}
 
+	app.rawQueryMu.Lock()
+	defer app.rawQueryMu.Unlock()
 	// Drain in-flight checks before any chunks can reach the restore worker.
 	app.checkStateMu.Lock()
 	defer app.checkStateMu.Unlock()
@@ -1055,15 +1057,22 @@ func handleQueryApp(app *BaseApp, path []string, req abci.RequestQuery) abci.Res
 }
 
 func handleQueryStore(app *BaseApp, path []string, req abci.RequestQuery) abci.ResponseQuery {
-	// Raw queries bypass CreateQueryContext. Resolve and read the height
-	// under one lock without holding it across gRPC or simulation handlers.
+	app.rawQueryMu.RLock()
+	defer app.rawQueryMu.RUnlock()
 	app.commitInfoMu.RLock()
-	defer app.commitInfoMu.RUnlock()
 	if app.restoring {
+		app.commitInfoMu.RUnlock()
 		return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrInvalidHeight, "snapshot restore is incomplete"), app.trace)
 	}
 	if req.Height == 0 {
 		req.Height = app.LastBlockHeight()
+	}
+	// Prefix scans use an immutable version. Key proofs still consult the
+	// current commit metadata in rootmulti, so keep those synchronized.
+	if req.Height > 0 && len(path) == 3 && path[2] == "subspace" {
+		app.commitInfoMu.RUnlock()
+	} else {
+		defer app.commitInfoMu.RUnlock()
 	}
 	// "/store" prefix for store queries
 	queryable, ok := app.cms.(sdk.Queryable)
