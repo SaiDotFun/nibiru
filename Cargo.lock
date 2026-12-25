@@ -4334,6 +4334,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-distribution"
+version = "0.1.0"
+dependencies = [
+ "nibiru-std",
+ "serde",
+ "serde_json",
+ "x-staking",
+]
+
+[[package]]
 name = "x-epochs"
 version = "0.1.0"
 dependencies = [
