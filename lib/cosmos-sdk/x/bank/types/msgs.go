@@ -168,13 +168,13 @@ func NewOutput(addr sdk.AccAddress, coins sdk.Coins) Output {
 // ValidateInputsOutputs validates that each respective input and output is
 // valid and that the sum of inputs is equal to the sum of outputs.
 func ValidateInputsOutputs(inputs []Input, outputs []Output) error {
-	var totalIn, totalOut sdk.Coins
+	totalIn, totalOut := coinTotals{}, coinTotals{}
 
 	for _, in := range inputs {
 		if err := in.ValidateBasic(); err != nil {
 			return err
 		}
-		totalIn = totalIn.Add(in.Coins...)
+		totalIn.add(in.Coins)
 	}
 
 	for _, out := range outputs {
@@ -182,11 +182,11 @@ func ValidateInputsOutputs(inputs []Input, outputs []Output) error {
 			return err
 		}
 
-		totalOut = totalOut.Add(out.Coins...)
+		totalOut.add(out.Coins)
 	}
 
 	// make sure inputs and outputs match
-	if !totalIn.IsEqual(totalOut) {
+	if !totalIn.coins().IsEqual(totalOut.coins()) {
 		return ErrInputOutputMismatch
 	}
 
