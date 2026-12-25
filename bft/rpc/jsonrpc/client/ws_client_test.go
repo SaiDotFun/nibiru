@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -195,7 +196,21 @@ func TestWSClientReconnectFailure(t *testing.T) {
 	h := &myHandler{}
 	s := httptest.NewServer(h)
 
-	c := startClient(t, "//"+s.Listener.Addr().String())
+	c, err := NewWS("//"+s.Listener.Addr().String(), "/websocket")
+	require.NoError(t, err)
+	dial := c.Dialer
+	redialFailed := make(chan struct{}, 1)
+	c.Dialer = func(network, addr string) (net.Conn, error) {
+		conn, err := dial(network, addr)
+		if err != nil {
+			select {
+			case redialFailed <- struct{}{}:
+			default:
+			}
+		}
+		return conn, err
+	}
+	require.NoError(t, c.Start())
 	defer c.Stop() //nolint:errcheck // ignore for tests
 
 	go func() {
@@ -222,8 +237,7 @@ func TestWSClientReconnectFailure(t *testing.T) {
 		t.Error(err)
 	}
 
-	// expect to reconnect almost immediately
-	time.Sleep(10 * time.Millisecond)
+	require.Eventually(t, c.IsReconnecting, wsCallTimeout, time.Millisecond)
 
 	done := make(chan struct{})
 	go func() {
@@ -232,12 +246,18 @@ func TestWSClientReconnectFailure(t *testing.T) {
 		close(done)
 	}()
 
-	// test that client blocks on the second send
+	// test that client blocks on the second send, also after a failed redial
 	select {
 	case <-done:
 		t.Fatal("client should block on calling 'b' during reconnect")
-	case <-time.After(5 * time.Second):
-		t.Log("All good")
+	case <-redialFailed:
+	case <-time.After(wsCallTimeout):
+		t.Fatal("client should redial")
+	}
+	select {
+	case <-done:
+		t.Fatal("client should block on calling 'b' after a failed redial")
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 
