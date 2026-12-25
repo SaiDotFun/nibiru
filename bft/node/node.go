@@ -102,6 +102,16 @@ func WithSnapshotHeader(observe func(int64, []byte, time.Time)) Option {
 	return func(n *Node) { n.stateSyncReactor.SetSnapshotHeaderObserver(observe) }
 }
 
+// WithConsensusSigner wraps the selected local or remote signer before
+// consensus starts. Node retains ownership of the underlying service.
+func WithConsensusSigner(wrap func(types.PrivValidator) types.PrivValidator) Option {
+	return func(n *Node) {
+		if wrap != nil && n.privValidator != nil {
+			n.consensusState.SetPrivValidator(wrap(n.privValidator))
+		}
+	}
+}
+
 // WithCommitObserver reports blocks applied by live consensus.
 func WithCommitObserver(observe func(sm.CommittedBlock)) Option {
 	return func(n *Node) { n.consensusState.SetCommitObserver(observe) }

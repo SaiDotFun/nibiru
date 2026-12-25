@@ -253,14 +253,36 @@ func storeHashes(raw []byte, height int64) (map[string][]byte, error) {
 
 var errEnough = errors.New("enough keys")
 
+// FlatReadError identifies where to reopen an interrupted comparison iterator.
+// Damage still goes through the separate confirmation path.
+type FlatReadError struct {
+	Place []byte
+	err   error
+}
+
+func (e *FlatReadError) Error() string { return e.err.Error() }
+func (e *FlatReadError) Unwrap() error { return e.err }
+
+func flatRead(store string, start []byte, err error) error {
+	err = copyRead(store, err)
+	if err == nil {
+		return err
+	}
+	return &FlatReadError{Place: flat.LiveKey(store, start), err: err}
+}
+
 // differentKeys reads both sides of a store in key order and returns the first
 // keys whose records differ. t is nil if the source does not have the store.
 func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store string, limit int, fallback bool, matched func([]byte, []byte)) (out []KeyDifference, err error) {
 	it, err := pinned.Iterator(store, nil, nil, false)
 	if err != nil {
-		return nil, copyRead(store, err)
+		return nil, flatRead(store, nil, err)
 	}
-	defer func() { err = errors.Join(err, copyRead(store, it.Close())) }()
+	defer func() { err = errors.Join(err, flatRead(store, nil, it.Close())) }()
+	// The initial seek can fail before either side supplies its first key.
+	if err := it.Error(); err != nil {
+		return nil, flatRead(store, nil, err)
+	}
 	add := func(key []byte, source, copied flat.Value) error {
 		out = append(out, KeyDifference{Key: bytes.Clone(key), Source: source, Copy: copied})
 		if len(out) == limit {
@@ -276,7 +298,7 @@ func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store s
 				return err
 			}
 		}
-		return copyRead(store, it.Error())
+		return flatRead(store, end, it.Error())
 	}
 	if t != nil && t.root != nil {
 		root, nodeErr := t.node(t.root)
@@ -304,6 +326,9 @@ func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store s
 				matched(it.Key(), copied)
 			}
 			it.Next()
+			if err := it.Error(); err != nil {
+				return flatRead(store, append(bytes.Clone(key), 0), err)
+			}
 			return nil
 		})
 	}
