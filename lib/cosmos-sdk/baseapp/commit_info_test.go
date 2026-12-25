@@ -45,3 +45,36 @@ func TestHistoricalBlockTimeWithOtherStore(t *testing.T) {
 		require.Equal(t, timeAt(height), ctx.BlockTime().UTC())
 	}
 }
+
+// A restarted node must know the time of its last block before it gets a new one.
+// Wasm queries panic without a block time.
+func TestLastBlockTimeAfterRestart(t *testing.T) {
+	db := dbm.NewMemDB()
+	key := sdk.NewKVStoreKey("main")
+	start := func() *baseapp.BaseApp {
+		app := baseapp.NewBaseApp(t.Name(), defaultLogger(), db, nil)
+		app.MountStores(key)
+		require.NoError(t, app.LoadLatestVersion())
+		return app
+	}
+
+	app := start()
+	blockTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1, Time: blockTime}})
+	app.Commit()
+
+	app = start()
+	for _, height := range []int64{0, 1} { // 0 is the last height.
+		ctx, err := app.CreateQueryContext(height, false)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), ctx.BlockHeight())
+		require.Equal(t, blockTime, ctx.BlockTime().UTC())
+	}
+
+	next := blockTime.Add(time.Minute)
+	app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 2, Time: next}})
+	app.Commit()
+	ctx, err := app.CreateQueryContext(0, false)
+	require.NoError(t, err)
+	require.Equal(t, next, ctx.BlockTime().UTC())
+}

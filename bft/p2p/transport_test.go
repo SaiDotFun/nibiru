@@ -165,7 +165,12 @@ func TestTransportMultiplexMaxIncomingConnections(t *testing.T) {
 	// Connect more peers than max
 	for i := 0; i <= maxIncomingConns; i++ {
 		errc := make(chan error)
-		go testDialer(*laddr, errc)
+		var opts []MultiplexTransportOption
+		if i == maxIncomingConns {
+			// This peer is never accepted, so its handshake must time out.
+			opts = append(opts, func(mt *MultiplexTransport) { mt.handshakeTimeout = 500 * time.Millisecond })
+		}
+		go testDialer(*laddr, errc, opts...)
 
 		err = <-errc
 		if i < maxIncomingConns {
@@ -239,7 +244,7 @@ func TestTransportMultiplexAcceptMultiple(t *testing.T) {
 	}
 }
 
-func testDialer(dialAddr NetAddress, errc chan error) {
+func testDialer(dialAddr NetAddress, errc chan error, opts ...MultiplexTransportOption) {
 	var (
 		pv     = ed25519.GenPrivKey()
 		dialer = newMultiplexTransport(
@@ -249,6 +254,9 @@ func testDialer(dialAddr NetAddress, errc chan error) {
 			},
 		)
 	)
+	for _, opt := range opts {
+		opt(dialer)
+	}
 
 	_, err := dialer.Dial(dialAddr, peerConfig{})
 	if err != nil {

@@ -8,13 +8,12 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/mint/keeper"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 )
 
 func TestMsgToggleInflation(t *testing.T) {
-	app, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	app, ctx := setup()
 	msgServer := keeper.NewMsgServerImpl(app.InflationKeeper)
 
 	params := app.InflationKeeper.GetParams(ctx)
@@ -43,7 +42,7 @@ func TestMsgToggleInflation(t *testing.T) {
 }
 
 func TestMsgEditInflationParams(t *testing.T) {
-	app, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	app, ctx := setup()
 	msgServer := keeper.NewMsgServerImpl(app.InflationKeeper)
 
 	params := app.InflationKeeper.GetParams(ctx)
