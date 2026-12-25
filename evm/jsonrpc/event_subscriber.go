@@ -170,9 +170,24 @@ func (es *EventSubscriber) WithContext(ctx context.Context) {
 	es.Ctx = ctx
 }
 
-// subscribe adds sub to the events of its query. For the first subscription of
-// a query, it returns once the node has confirmed that it sends them.
-func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.UnsubscribeFunc, error) {
+// subscribe adds sub to the events of its query. It starts again if the topic is
+// closed meanwhile, because the last other filter was uninstalled.
+func (es *EventSubscriber) subscribe(sub *Subscription) (_ *Subscription, unsubFn pubsub.UnsubscribeFunc, err error) {
+	for range 3 {
+		unsubFn, err = es.trySubscribe(sub)
+		if err == nil {
+			return sub, unsubFn, nil
+		}
+		if !errors.Is(err, errTopicClosed) {
+			break
+		}
+	}
+	return nil, nil, err
+}
+
+// trySubscribe starts the topic of sub or joins it. For the first subscription
+// of a query, it returns once the node has confirmed that it sends the events.
+func (es *EventSubscriber) trySubscribe(sub *Subscription) (pubsub.UnsubscribeFunc, error) {
 	es.startsMux.Lock()
 	start, starting := es.starts[sub.Event]
 	if !starting && !slices.Contains(es.EventBus.Topics(), sub.Event) {
@@ -191,16 +206,16 @@ func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.U
 		start.err = err
 		close(start.done)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		return sub, es.leaveTopic(sub, unsubFn), nil
+		return es.leaveTopic(sub, unsubFn), nil
 	}
 	es.startsMux.Unlock()
 
 	if starting {
 		<-start.done
 		if start.err != nil {
-			return nil, nil, start.err
+			return nil, start.err
 		}
 	}
 	// Locked, so that the last other subscription does not close the topic before
@@ -209,11 +224,11 @@ func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.U
 	defer es.IndexMux.Unlock()
 	eventCh, unsubFn, err := es.EventBus.Subscribe(sub.Event)
 	if err != nil {
-		return nil, nil, pkgerrors.Wrapf(err, "failed to subscribe to topic: %s", sub.Event)
+		return nil, fmt.Errorf("%w: %w", errTopicClosed, err)
 	}
 	es.Index[sub.Typ][sub.Id] = sub
 	sub.EventCh = eventCh
-	return sub, es.leaveTopic(sub, unsubFn), nil
+	return es.leaveTopic(sub, unsubFn), nil
 }
 
 // leaveTopic extends unsubFn to remove sub from the index. The topic stays open

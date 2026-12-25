@@ -345,6 +345,30 @@ func TestFiltersReceiveEventsAfterReconnect(t *testing.T) {
 	requireLogs(t, api, added, 1)
 }
 
+// The new filter finds the topic of the uninstalled one, which closes while the
+// new one waits for the index.
+func TestNewFilterWhileTopicCloses(t *testing.T) {
+	api, node := newFiltersAPIOnNode(t, func() error { return nil })
+	first, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+
+	node.dropConnection(t)
+	require.Eventually(t, api.events.TmWSClient.IsReconnecting, 5*time.Second, time.Millisecond)
+	require.True(t, api.UninstallFilter(first))
+	require.Eventually(t, func() bool {
+		if api.events.IndexMux.TryRLock() {
+			api.events.IndexMux.RUnlock()
+			return false
+		}
+		return true
+	}, 5*time.Second, time.Millisecond, "the topic does not close")
+
+	second, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+	node.publishTx(t, 0)
+	requireLogs(t, api, second, 1)
+}
+
 // failingConn fails writes while fail is set.
 type failingConn struct {
 	net.Conn
