@@ -220,10 +220,11 @@ func (s *Store) Prune(retain uint32) (uint64, error) {
 	return pruned, iter.Error()
 }
 
-// Save saves a snapshot to disk, returning it.
+// Save saves a snapshot to disk, returning it. If it fails, it removes the chunks
+// it has written.
 func (s *Store) Save(
 	height uint64, format uint32, chunks <-chan io.ReadCloser,
-) (*types.Snapshot, error) {
+) (_ *types.Snapshot, err error) {
 	defer DrainChunks(chunks)
 	if height == 0 {
 		return nil, sdkerrors.Wrap(sdkerrors.ErrLogic, "snapshot height cannot be 0")
@@ -251,6 +252,12 @@ func (s *Store) Save(
 		return nil, sdkerrors.Wrapf(sdkerrors.ErrConflict,
 			"snapshot already exists for height %v format %v", height, format)
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(s.pathSnapshot(height, format))
+			_ = os.Remove(s.pathHeight(height)) // fails if it holds another format
+		}
+	}()
 
 	snapshot := &types.Snapshot{
 		Height: height,

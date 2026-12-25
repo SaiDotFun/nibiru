@@ -416,10 +416,12 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
 		closeStore, err := flatshadow.CloseStore(app)
 		if err != nil {
+			_ = app.Close()
 			return err
 		}
 		defer func() { _ = closeStore() }()
 	}
+	defer app.Close() // after the node or server stops, before the database closes
 
 	conf, err := config.GetConfig(ctx.Viper)
 	if err != nil {
@@ -514,10 +516,12 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
 		closeStore, err := flatshadow.CloseStore(app)
 		if err != nil {
+			_ = app.Close()
 			return err
 		}
 		defer func() { _ = closeStore() }()
 	}
+	defer app.Close() // after the node or server stops, before the database closes
 	if err := warmWasmCache(app, home); err != nil {
 		return err
 	}
