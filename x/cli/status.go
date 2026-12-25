@@ -23,15 +23,11 @@ func statusCommand() *cobra.Command {
 		}
 		// Cosmovisor checks after exit, when BFT has saved U and the app is still at U-1.
 		cfg := server.GetServerContextFromCmd(cmd).Config
-		lock := config.BlockStoreOpenLock(cfg.DBDir())
-		ok, err := lock.TryLock()
+		lock, err := config.LockBlockStoreDir(cfg.DBDir(), false)
 		if err != nil {
 			return fmt.Errorf("open offline block store lock: %w", err)
 		}
-		if !ok {
-			return errors.New("offline block store busy")
-		}
-		defer lock.Unlock()
+		defer lock.Close()
 		db, err := config.OpenDBReadOnly("blockstore", cfg)
 		if err != nil {
 			return fmt.Errorf("open offline block store: %w", err)

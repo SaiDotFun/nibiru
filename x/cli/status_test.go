@@ -138,9 +138,9 @@ func TestStatusDuringRestart(t *testing.T) {
 			cmd.Stdout, cmd.Stderr = &log, &log
 			// Pause a status reader at the point where it owns both locks.
 			func() {
-				lock := config.BlockStoreOpenLock(cfg.DBDir())
-				require.NoError(t, lock.Lock())
-				defer lock.Unlock()
+				lock, err := config.LockBlockStoreDir(cfg.DBDir(), false)
+				require.NoError(t, err)
+				defer lock.Close()
 				reader, err := config.OpenDBReadOnly("blockstore", cfg)
 				require.NoError(t, err)
 				defer reader.Close()
@@ -154,7 +154,7 @@ func TestStatusDuringRestart(t *testing.T) {
 				for range 4 {
 					out, err := cliCommand("status", "--home", home, "--node", "tcp://localhost:0").CombinedOutput()
 					require.Error(t, err)
-					require.Contains(t, string(out), "offline block store busy")
+					require.Contains(t, string(out), "open offline block store lock")
 				}
 			}()
 			require.Error(t, cmd.Wait())
