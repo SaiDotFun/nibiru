@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"time"
 
@@ -93,11 +94,23 @@ func (srv *Server) ListenAndServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	go func() {
-		<-ctx.Done()
-		listener.Close()
-	}()
+	defer closeOnDone(ctx, listener)()
 	return server.Serve(listener, srv.Handler, srv.Logger, serverRPCConfig(srv.Config))
+}
+
+// closeOnDone closes listener when ctx is done. The returned function waits for
+// a close that has started, so that the address is free when the server returns.
+func closeOnDone(ctx context.Context, listener net.Listener) (wait func()) {
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(closed)
+		listener.Close()
+	})
+	return func() {
+		if !stop() {
+			<-closed
+		}
+	}
 }
 
 // ListenAndServeTLS listens on the address specified in srv.Addr. ListenAndServeTLS handles
@@ -107,10 +120,7 @@ func (srv *Server) ListenAndServeTLS(ctx context.Context, certFile, keyFile stri
 	if err != nil {
 		return err
 	}
-	go func() {
-		<-ctx.Done()
-		listener.Close()
-	}()
+	defer closeOnDone(ctx, listener)()
 	return server.ServeTLS(listener, srv.Handler, certFile, keyFile, srv.Logger, serverRPCConfig(srv.Config))
 }
 
