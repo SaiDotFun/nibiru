@@ -66,6 +66,7 @@ Use this sitemap to find your way around the Nibiru website.
     - [EVM Precompiles](./dev/evm/precompiles.md)
     - [Chainlink-like Feeds (EVM)](./dev/evm/oracle.md)
     - [EVM Token Contracts](./dev/evm/token-contracts.md)
+    - [Predictable Contract Addresses](./dev/evm/create2.md)
     - [Frequently Asked Questions](./dev/evm/faq.md)
     - [@nibiruchain/evm-core](./dev/evm/npm-evm-core.md)
     - [@nibiruchain/solidity](./dev/evm/npm-solidity.md)
