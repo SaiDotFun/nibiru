@@ -241,6 +241,44 @@ func (s *syncer) SyncAny(discoveryTime time.Duration, retryHook func()) (sm.Stat
 	}
 }
 
+// resume returns the state and commit for a snapshot that the app restored before
+// the node stopped, if the node had not saved its own state by then. The app takes
+// no other snapshot in that case. The app's hash must match the light client's, as
+// after a restore. It returns false if the app has no state.
+func (s *syncer) resume() (sm.State, *types.Commit, bool, error) {
+	fail := func(err error) (sm.State, *types.Commit, bool, error) { return sm.State{}, nil, false, err }
+	ctx, cancel := context.WithTimeout(context.TODO(), 30*time.Second)
+	defer cancel()
+
+	info, err := s.connQuery.Info(ctx, proxy.RequestInfo)
+	if err != nil {
+		return fail(fmt.Errorf("query ABCI app: %w", err))
+	}
+	if info.LastBlockHeight <= 0 {
+		return fail(nil)
+	}
+	restored := &snapshot{Height: uint64(info.LastBlockHeight)}
+	if restored.trustedAppHash, err = s.stateProvider.AppHash(ctx, restored.Height); err != nil {
+		return fail(fmt.Errorf("fetch app hash: %w", err))
+	}
+	state, err := s.stateProvider.State(ctx, restored.Height)
+	if err != nil {
+		return fail(fmt.Errorf("fetch state: %w", err))
+	}
+	commit, err := s.stateProvider.Commit(ctx, restored.Height)
+	if err != nil {
+		return fail(fmt.Errorf("fetch commit: %w", err))
+	}
+	if info, err = s.verifyApp(restored, state.Version.Consensus.App); err != nil {
+		return fail(err)
+	}
+	if _, err := state.RestoreCommitWait(info); err != nil {
+		return fail(fmt.Errorf("restore commit wait: %w", err))
+	}
+	s.logger.Info("Resumed from the snapshot that the app restored earlier", "height", restored.Height)
+	return state, commit, true, nil
+}
+
 // Sync executes a sync for a specific snapshot, returning the latest state and block commit which
 // the caller must use to bootstrap the node.
 func (s *syncer) Sync(snapshot *snapshot, chunks *chunkQueue) (sm.State, *types.Commit, error) {

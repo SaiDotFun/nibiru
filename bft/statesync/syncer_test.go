@@ -703,3 +703,42 @@ func toABCI(s *snapshot) *abci.Snapshot {
 		Metadata: s.Metadata,
 	}
 }
+
+// The node stopped after the app restored a snapshot and before it saved its own state.
+func TestSyncer_resume(t *testing.T) {
+	commit := &types.Commit{Height: 7}
+	for name, tc := range map[string]struct {
+		height  int64
+		appHash string
+		resumed bool
+		err     error
+	}{
+		"empty app":       {},
+		"restored app":    {height: 7, appHash: "app_hash", resumed: true},
+		"untrusted state": {height: 7, appHash: "other", err: errVerifyFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			trusted := sm.State{LastBlockHeight: 7}
+			trusted.Version.Consensus.App = testAppVersion
+			provider := &mocks.StateProvider{}
+			provider.On("AppHash", mock.Anything, uint64(7)).Return([]byte("app_hash"), nil)
+			provider.On("State", mock.Anything, uint64(7)).Return(trusted, nil)
+			provider.On("Commit", mock.Anything, uint64(7)).Return(commit, nil)
+			query := &proxymocks.AppConnQuery{}
+			query.On("Info", mock.Anything, proxy.RequestInfo).Return(&abci.ResponseInfo{
+				AppVersion: testAppVersion, LastBlockHeight: tc.height, LastBlockAppHash: []byte(tc.appHash),
+				NextBlockCommitWait: &abci.CommitWait{},
+			}, nil)
+			s := newSyncer(*config.DefaultStateSyncConfig(), log.NewNopLogger(),
+				&proxymocks.AppConnSnapshot{}, query, provider)
+
+			state, got, resumed, err := s.resume()
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, tc.resumed, resumed)
+			if tc.resumed {
+				require.EqualValues(t, 7, state.LastBlockHeight)
+				require.Equal(t, commit, got)
+			}
+		})
+	}
+}

@@ -283,9 +283,14 @@ func (r *Reactor) Sync(stateProvider StateProvider, discoveryTime time.Duration)
 		})
 	}
 
-	hook()
-
-	state, commit, err := r.syncer.SyncAny(discoveryTime, hook)
+	state, commit, resumed, err := r.syncer.resume()
+	if err != nil {
+		r.Logger.Error("Cannot resume from the app's state, trying snapshots", "err", err)
+	}
+	if !resumed {
+		hook()
+		state, commit, err = r.syncer.SyncAny(discoveryTime, hook)
+	}
 
 	r.mtx.Lock()
 	r.syncer = nil
