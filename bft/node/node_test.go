@@ -320,8 +320,17 @@ func TestPprofServer(t *testing.T) {
 	}()
 	assert.NotNil(t, n.pprofSrv)
 
+	// Start does not wait until the pprof server listens.
+	require.Eventually(t, func() bool {
+		conn, err := net.Dial("tcp", config.RPC.PprofListenAddress)
+		if err != nil {
+			return false
+		}
+		return conn.Close() == nil
+	}, 10*time.Second, 5*time.Millisecond, "the pprof server listens")
+
 	resp, err := http.Get("http://" + config.RPC.PprofListenAddress + "/debug/pprof")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, 200, resp.StatusCode)
 }
