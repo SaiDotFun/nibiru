@@ -250,6 +250,39 @@ func TestWSClientStartedWithOnStartReconnects(t *testing.T) {
 	require.Equal(t, "a", req.Method)
 }
 
+func TestWSClientLimitsShortConnections(t *testing.T) {
+	addr, conns := connServer(t)
+	c, err := NewWS(addr, "/websocket", MaxReconnectAttempts(0))
+	require.NoError(t, err)
+	require.NoError(t, c.Start())
+	defer c.Stop() //nolint:errcheck // ignore for tests
+
+	resetConn(t, nextConn(t, conns))
+	resetConn(t, nextConn(t, conns))
+	select {
+	case <-c.Quit():
+	case <-time.After(wsCallTimeout):
+		t.Fatal("client did not give up")
+	}
+	require.Empty(t, conns)
+}
+
+func TestWSClientLongConnectionResetsAttempts(t *testing.T) {
+	addr, conns := connServer(t)
+	c, err := NewWS(addr, "/websocket", MaxReconnectAttempts(0))
+	require.NoError(t, err)
+	lost := errors.New("connection lost")
+
+	c.reconnectAttempt, c.dialedAt = 1, time.Now()
+	require.ErrorIs(t, c.reconnect(lost), lost)
+
+	c.dialedAt = time.Now().Add(-minConnectionTime)
+	require.NoError(t, c.reconnect(lost))
+	defer c.conn.Close()
+	nextConn(t, conns)
+	require.Equal(t, 1, c.reconnectAttempt)
+}
+
 func TestWSClientStopsDuringReconnect(t *testing.T) {
 	t.Run("backoff", func(t *testing.T) {
 		addr, conns := connServer(t)
