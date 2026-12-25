@@ -9,8 +9,9 @@ package cli_test
 
 import (
 	"fmt"
+	"io"
 	"math"
-	"os"
+	"strings"
 	"testing"
 
 	"github.com/chzyer/readline"
@@ -22,6 +23,15 @@ import (
 
 type st struct {
 	I int
+}
+
+// setPromptInput makes prompts read input instead of the real stdin. In CI the
+// real stdin is at EOF, so a prompt that reads it can end before it sees input.
+func setPromptInput(t *testing.T, input string) {
+	t.Helper()
+	origStdin := readline.Stdin
+	t.Cleanup(func() { readline.Stdin = origStdin })
+	readline.Stdin = io.NopCloser(strings.NewReader(input))
 }
 
 // Tests that we successfully report overflows in parsing ints
@@ -40,14 +50,7 @@ func TestPromptIntegerOverflow(t *testing.T) {
 	for _, intOverflower := range intOverflowers {
 		overflowStr := intOverflower
 		t.Run(overflowStr, func(t *testing.T) {
-			origStdin := readline.Stdin
-			defer func() {
-				readline.Stdin = origStdin
-			}()
-
-			fin, fw := readline.NewFillableStdin(os.Stdin)
-			readline.Stdin = fin
-			fw.Write([]byte(overflowStr + "\n")) //nolint:errcheck
+			setPromptInput(t, overflowStr+"\n")
 
 			v, err := cli.Prompt(st{}, "")
 			assert.Equal(t, st{}, v, "expected a value of zero")
@@ -71,14 +74,7 @@ func TestPromptParseInteger(t *testing.T) {
 	for _, tc := range values {
 		tc := tc
 		t.Run(tc.in, func(t *testing.T) {
-			origStdin := readline.Stdin
-			defer func() {
-				readline.Stdin = origStdin
-			}()
-
-			fin, fw := readline.NewFillableStdin(os.Stdin)
-			readline.Stdin = fin
-			fw.Write([]byte(tc.in + "\n")) //nolint:errcheck
+			setPromptInput(t, tc.in+"\n")
 
 			v, err := cli.Prompt(st{}, "")
 			assert.Nil(t, err, "expected a nil error")
