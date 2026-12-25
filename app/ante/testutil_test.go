@@ -84,7 +84,7 @@ func (s *Suite) SetupTest() {
 		nibiruante.AnteDecEnsureSinglePostPriceMessage{},
 		nibiruante.AnteDecoratorStakingCommission{},
 		ante.NewConsumeGasForTxSizeDecorator(s.app.AccountKeeper),
-		ante.NewDeductFeeDecorator(s.app.AccountKeeper, s.app.BankKeeper, s.app.FeeGrantKeeper, nil), // Replace fee ante from cosmos auth with a custom one.
+		nibiruante.NewDeductFeeDecorator(s.app.AccountKeeper, s.app.BankKeeper, nil),
 
 		// SetPubKeyDecorator must be called before all signature verification decorators
 		ante.NewSetPubKeyDecorator(s.app.AccountKeeper),
