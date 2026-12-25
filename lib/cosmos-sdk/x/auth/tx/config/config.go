@@ -30,9 +30,8 @@ type TxInputs struct {
 	Config              *txconfigv1.Config
 	ProtoCodecMarshaler codec.ProtoCodecMarshaler
 
-	AccountKeeper  ante.AccountKeeper   `optional:"true"`
-	BankKeeper     authtypes.BankKeeper `optional:"true"`
-	FeeGrantKeeper ante.FeegrantKeeper  `optional:"true"`
+	AccountKeeper ante.AccountKeeper   `optional:"true"`
+	BankKeeper    authtypes.BankKeeper `optional:"true"`
 }
 
 type TxOutputs struct {
@@ -97,7 +96,6 @@ func newAnteHandler(txConfig client.TxConfig, in TxInputs) (sdk.AnteHandler, err
 			AccountKeeper:   in.AccountKeeper,
 			BankKeeper:      in.BankKeeper,
 			SignModeHandler: txConfig.SignModeHandler(),
-			FeegrantKeeper:  in.FeeGrantKeeper,
 			SigGasConsumer:  ante.DefaultSigVerificationGasConsumer,
 		},
 	)
