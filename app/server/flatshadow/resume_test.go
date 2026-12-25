@@ -12,7 +12,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	"github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -20,7 +20,7 @@ import (
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/statesync"
 	"github.com/NibiruChain/nibiru/v2/bft/statesync/mocks"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
@@ -95,15 +95,14 @@ func TestResumeAfterRestore(t *testing.T) {
 			require.NoError(t, client.Start())
 			defer func() { require.NoError(t, client.Stop()) }()
 			metrics := proxy.NopMetrics()
-			r := statesync.NewReactor(*config.DefaultStateSyncConfig(),
+			r := statesync.NewReactor(*cmtcfg.DefaultStateSyncConfig(),
 				proxy.NewAppConnSnapshot(client, metrics), proxy.NewAppConnQuery(client, metrics), statesync.NopMetrics())
-			r.SetSwitch(p2p.NewSwitch(config.TestP2PConfig(), nil))
-			resume := func(hash []byte) (sm.State, *types.Commit, error) {
+			r.SetSwitch(p2p.NewSwitch(cmtcfg.TestP2PConfig(), nil))
+			resume := func(hash []byte) (sm.State, *cmttypes.Commit, error) {
 				headers := &mocks.StateProvider{}
 				state := sm.State{LastBlockHeight: 1, LastBlockTime: stamp, AppHash: hash}
-				headers.On("AppHash", mock.Anything, uint64(1)).Return(hash, nil)
 				headers.On("State", mock.Anything, uint64(1)).Return(state, nil)
-				headers.On("Commit", mock.Anything, uint64(1)).Return(&types.Commit{Height: 1}, nil)
+				headers.On("Commit", mock.Anything, uint64(1)).Return(&cmttypes.Commit{Height: 1}, nil)
 				state, commit, err := r.Sync(headers, 0)
 				headers.AssertCalled(t, "State", mock.Anything, uint64(1))
 				return state, commit, err
