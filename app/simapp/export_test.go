@@ -25,6 +25,19 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 )
 
+// lastValidators returns the consensus addresses that a normal export must
+// contain: the set of the last block. GetLastValidators panics if that set is
+// larger than a lowered max_validators, so this function does not use it.
+func lastValidators(t *testing.T, simApp *app.NibiruApp, ctx sdk.Context) (addrs [][]byte) {
+	simApp.StakingKeeper.IterateLastValidators(ctx, func(_ int64, val stakingtypes.ValidatorI) bool {
+		consAddr, err := val.GetConsAddr()
+		require.NoError(t, err)
+		addrs = append(addrs, consAddr)
+		return false
+	})
+	return addrs
+}
+
 // zeroHeightValidators returns the consensus addresses that a zero-height export
 // must contain: the strongest validators that are not jailed, up to
 // max_validators. The set of the last block can differ, because a proposal in
@@ -55,8 +68,8 @@ func exportedAddrs(vals []cmttypes.GenesisValidator) (addrs [][]byte) {
 	return addrs
 }
 
-// A zero-height export applies a max_validators change that no block applied yet.
-func TestZeroHeightValidators(t *testing.T) {
+// Only a zero-height export applies a max_validators change that no block applied yet.
+func TestExportValidators(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		from, to uint32
@@ -91,10 +104,18 @@ func TestZeroHeightValidators(t *testing.T) {
 			require.Len(t, simApp.StakingKeeper.GetLastValidators(ctx), int(tc.from))
 			setMaxValidators(tc.to)
 
-			expected := zeroHeightValidators(t, simApp, ctx)
-			require.Len(t, expected, int(tc.to))
-			exported, err := simApp.ExportAppStateAndValidators(true, nil, nil)
+			expected := lastValidators(t, simApp, ctx)
+			require.Len(t, expected, int(tc.from))
+			exported, err := simApp.ExportAppStateAndValidators(false, nil, nil)
 			require.NoError(t, err)
+			require.NotZero(t, exported.Height)
+			require.ElementsMatch(t, expected, exportedAddrs(exported.Validators))
+
+			expected = zeroHeightValidators(t, simApp, ctx)
+			require.Len(t, expected, int(tc.to))
+			exported, err = simApp.ExportAppStateAndValidators(true, nil, nil)
+			require.NoError(t, err)
+			require.Zero(t, exported.Height)
 			require.ElementsMatch(t, expected, exportedAddrs(exported.Validators))
 		})
 	}

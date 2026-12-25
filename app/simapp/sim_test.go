@@ -339,11 +339,15 @@ func simulateAndExport(t *testing.T, config *simtypes.Config) (*app.NibiruApp, s
 
 		// Read the validators first, because the export changes staking state.
 		ctx := oldApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
-		expected := zeroHeightValidators(t, oldApp, ctx)
+		lastVals, zeroHeightVals := lastValidators(t, oldApp, ctx), zeroHeightValidators(t, oldApp, ctx)
 
 		fmt.Printf("exporting genesis...\n")
 		exported, err := oldApp.ExportAppStateAndValidators(true, []string{}, []string{})
 		require.NoError(t, err)
+		expected := lastVals
+		if exported.Height == 0 {
+			expected = zeroHeightVals
+		}
 		require.ElementsMatchf(t, expected, exportedAddrs(exported.Validators), "seed %d: export changed the bonded validators", config.Seed)
 		if len(expected) > 0 {
 			return oldApp, exported
