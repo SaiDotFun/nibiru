@@ -255,11 +255,3 @@ func (s *Shadow) restoreRepairState(ctx context.Context, replay ReplayCheck) (er
 	s.logger.Info("restored verified flat state before replay", "height", id.Version)
 	return nil
 }
-
-func requireDir(path string) error {
-	info, err := os.Lstat(path)
-	if err == nil && !info.IsDir() {
-		return fmt.Errorf("%s is not a directory itself (%s), so its data is kept", path, info.Mode().Type())
-	}
-	return err
-}

@@ -391,16 +391,21 @@ func outOfSpace(err error) bool {
 // checkFree fails if a disk that the copy writes to has less than need left.
 func (s *Shadow) checkFree(need uint64) error {
 	for _, dir := range []string{s.dataDir, s.path(flatName)} {
-		usage, err := vfs.Default.GetDiskUsage(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
+		if err := checkFreeAt(dir, need); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if usage.AvailBytes < need {
-			return fmt.Errorf("%w: %d MiB is free in %s and it needs %d MiB",
-				errLowDisk, usage.AvailBytes>>20, dir, need>>20)
-		}
+	}
+	return nil
+}
+
+func checkFreeAt(dir string, need uint64) error {
+	usage, err := vfs.Default.GetDiskUsage(dir)
+	if err != nil {
+		return err
+	}
+	if usage.AvailBytes < need {
+		return fmt.Errorf("%w: %d MiB is free in %s and it needs %d MiB",
+			errLowDisk, usage.AvailBytes>>20, dir, need>>20)
 	}
 	return nil
 }

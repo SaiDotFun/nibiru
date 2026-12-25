@@ -41,7 +41,9 @@ func testHistoryRestart(t *testing.T, rejoin bool) {
 				require.NoError(t, old.db.Close())
 			}
 			open := func(mode string) (withFrozen, func()) {
-				t.Setenv("NIBIRU_BACKFILL_MODE", mode)
+				previous := trialHistoryMode
+				trialHistoryMode = func() string { return mode }
+				defer func() { trialHistoryMode = previous }()
 				db, err := OpenStore(n.dir, false, logger)
 				require.NoError(t, err)
 				both, err := WithRetainedHistory(db, n.dir)
@@ -104,4 +106,13 @@ func testHistoryRestart(t *testing.T, rejoin bool) {
 			}
 		})
 	}
+}
+
+func TestDisabledIndexKeepsComparisonSigner(t *testing.T) {
+	previous := trialHistoryMode
+	trialHistoryMode = func() string { return "disabled" }
+	t.Cleanup(func() { trialHistoryMode = previous })
+	s, _ := pendingStore(t)
+	require.Equal(t, "disabled", s.db.worker.mode)
+	require.NotNil(t, GuardSigner(s.db, s.logger))
 }
