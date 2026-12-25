@@ -54,8 +54,12 @@ var subscribeTimeout = 10 * time.Second
 // WSClient gives to other requests, which count up from zero.
 const firstSubscribeID = 1 << 30
 
-// minRenewPause is the pause between rounds of renewals.
-const minRenewPause = time.Second
+// The pause between rounds of renewals grows from minRenewPause to maxRenewPause
+// while the node refuses them.
+const (
+	minRenewPause = time.Second
+	maxRenewPause = 30 * time.Second
+)
 
 var (
 	errAlreadySubscribed = errors.New("the node already sends the events of this query")
@@ -314,6 +318,7 @@ func (es *EventSubscriber) renewTopics(canceled bool, queries ...string) {
 }
 
 // renewLoop subscribes to lost queries again until the node has confirmed them.
+// It doubles the pause after each failed round.
 func (es *EventSubscriber) renewLoop() {
 	pause := minRenewPause
 	var retry <-chan time.Time // nil unless a renewal failed
@@ -337,6 +342,9 @@ func (es *EventSubscriber) renewLoop() {
 				es.markLost(canceled, query)
 				retry = time.After(pause)
 			}
+		}
+		if retry != nil {
+			pause = min(2*pause, maxRenewPause)
 		}
 
 		select {

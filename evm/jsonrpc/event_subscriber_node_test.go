@@ -440,11 +440,12 @@ func TestFilterReceivesEventsAfterNodeCancels(t *testing.T) {
 	}, 10*time.Second, 10*time.Millisecond, "no events after the cancellation")
 }
 
-// A node that refuses to renew a subscription is asked again after a pause.
-func TestRenewalPausesAfterRefusal(t *testing.T) {
+// A node that refuses to renew a subscription is asked again after a pause of
+// one second, and then of two.
+func TestRenewalPauseGrows(t *testing.T) {
 	var calls atomic.Int32
 	api, node := newFiltersAPIOnNode(t, func() error {
-		if calls.Add(1) == 2 {
+		if n := calls.Add(1); n == 2 || n == 3 {
 			return errors.New("too many subscriptions")
 		}
 		return nil
@@ -455,8 +456,8 @@ func TestRenewalPausesAfterRefusal(t *testing.T) {
 	start := time.Now()
 	node.cancelSubscription(t, 0)
 	node.requireSubscribed(t)
-	require.GreaterOrEqual(t, time.Since(start), time.Second)
-	require.EqualValues(t, 3, calls.Load())
+	require.GreaterOrEqual(t, time.Since(start), 3*time.Second)
+	require.EqualValues(t, 4, calls.Load())
 	node.publishTx(t, 0)
 	requireLogs(t, api, id, 1)
 }
