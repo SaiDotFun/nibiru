@@ -59,6 +59,15 @@ func TestStartStateSyncNeedsWritableTempDir(t *testing.T) {
 	require.ErrorContains(t, err, readOnly)
 }
 
+func TestStartStateSyncChecksSystemTempDir(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("TMPDIR", missing)
+	err := startStateSyncIn("")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, "statesync.temp_dir")
+	require.ErrorContains(t, err, missing)
+}
+
 func TestNodeWithoutStateSyncIgnoresTempDir(t *testing.T) {
 	config := test.ResetTestRoot("node_statesync_tempdir_test")
 	defer os.RemoveAll(config.RootDir)
