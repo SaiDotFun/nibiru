@@ -54,6 +54,7 @@ type storeApp struct {
 
 func (a storeApp) ABCIServer() abci.Application                  { return abci.NewBaseApplication() }
 func (a storeApp) CommitMultiStore() storetypes.CommitMultiStore { return a.store }
+func (a storeApp) Close() error                                  { return nil }
 
 // runStandAlone starts the application without consensus, commits blocks, and
 // stops it with SIGTERM.
