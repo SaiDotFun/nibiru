@@ -1,6 +1,7 @@
 package flatshadow
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -342,6 +343,26 @@ func CloseStore(app any) (func() error, error) {
 		}
 	}
 	return nil, errors.New("--" + StoreFlag + ": the application did not select the flat store")
+}
+
+// CheckJoin runs before opening RPC listeners. State sync goes on from a complete
+// restore. Any other state has lost its consensus data, for example that of a
+// node that switched at the upgrade. Never discard it or restore over it.
+func CheckJoin(store types.CommitMultiStore) error {
+	last := store.LastCommitID()
+	if last.Version == 0 {
+		return nil
+	}
+	restored, err := store.(interface {
+		RestoredCommit() (types.CommitID, error)
+	}).RestoredCommit()
+	if err != nil {
+		return fmt.Errorf("read the restore record: %w", err)
+	}
+	if restored.Version != last.Version || !bytes.Equal(restored.Hash, last.Hash) {
+		return fmt.Errorf("consensus needs state sync but flat.db already has height %d; restore matching consensus data or %s", last.Version, joinAgain)
+	}
+	return nil
 }
 
 // SnapshotHeader passes verified block time to the store restoring the snapshot.

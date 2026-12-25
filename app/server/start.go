@@ -595,6 +595,11 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			return orSwitch(switchDue, err)
 		}
 
+		if tmNode.StartsWithStateSync() && ctx.Viper.GetBool(flatshadow.StoreFlag) {
+			if err := flatshadow.CheckJoin(app.CommitMultiStore()); err != nil {
+				return err
+			}
+		}
 		startHeight := tmNode.BlockStore().Height()
 		defer func() { committedBlock = tmNode.BlockStore().Height() > startHeight }()
 

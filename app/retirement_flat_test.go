@@ -173,7 +173,9 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	// If BFT had not bootstrapped before the restart, state sync resumes
 	// from this record instead of restoring over finished state.
 	require.Equal(t, trusted, restored(join))
+	require.NoError(t, flatshadow.CheckJoin(join.CommitMultiStore()))
 	require.Zero(t, restored(flat), "a switched node restored nothing")
+	require.ErrorContains(t, flatshadow.CheckJoin(flat.CommitMultiStore()), "flat.db already has height 8")
 	queryAtSnapshot := func(height int64) {
 		t.Helper()
 		from, err := flat.CreateQueryContext(height, false)
