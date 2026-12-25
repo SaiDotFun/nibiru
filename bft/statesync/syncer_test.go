@@ -1,6 +1,7 @@
 package statesync
 
 import (
+	"encoding/binary"
 	"errors"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtsync "github.com/NibiruChain/nibiru/v2/bft/libs/sync"
+	"github.com/NibiruChain/nibiru/v2/bft/light"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	p2pmocks "github.com/NibiruChain/nibiru/v2/bft/p2p/mocks"
 	cmtstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
@@ -35,7 +37,7 @@ func setupOfferSyncer() (*syncer, *proxymocks.AppConnSnapshot) {
 	stateProvider := &mocks.StateProvider{}
 	stateProvider.On("AppHash", mock.Anything, mock.Anything).Return([]byte("app_hash"), nil)
 	cfg := config.DefaultStateSyncConfig()
-	syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider, "")
+	syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
 
 	return syncer, connSnapshot
 }
@@ -89,7 +91,14 @@ func TestSyncer_SyncAny(t *testing.T) {
 	connQuery := &proxymocks.AppConnQuery{}
 
 	cfg := config.DefaultStateSyncConfig()
-	syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider, "")
+	syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
+	headerReady := false
+	syncer.onHeader = func(height int64, hash []byte, stamp time.Time) {
+		require.Equal(t, state.LastBlockHeight, height)
+		require.Equal(t, state.AppHash, hash)
+		require.Equal(t, state.LastBlockTime, stamp)
+		headerReady = true
+	}
 
 	// Adding a chunk should error when no sync is in progress
 	_, err := syncer.AddChunk(&chunk{Height: 1, Format: 1, Index: 0, Chunk: []byte{1}})
@@ -198,7 +207,10 @@ func TestSyncer_SyncAny(t *testing.T) {
 
 	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
 		Index: 0, Chunk: []byte{1, 1, 0},
-	}).Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
+	}).Times(2).Run(func(mock.Arguments) {
+		require.True(t, headerReady)
+		headerReady = false
+	}).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
 	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
 		Index: 1, Chunk: []byte{1, 1, 1},
 	}).Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
@@ -435,7 +447,7 @@ func TestSyncer_applyChunks_Results(t *testing.T) {
 			stateProvider.On("AppHash", mock.Anything, mock.Anything).Return([]byte("app_hash"), nil)
 
 			cfg := config.DefaultStateSyncConfig()
-			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider, "")
+			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
 
 			body := []byte{1, 2, 3}
 			chunks, err := newChunkQueue(&snapshot{Height: 1, Format: 1, Chunks: 1}, "")
@@ -489,7 +501,7 @@ func TestSyncer_applyChunks_RefetchChunks(t *testing.T) {
 			stateProvider.On("AppHash", mock.Anything, mock.Anything).Return([]byte("app_hash"), nil)
 
 			cfg := config.DefaultStateSyncConfig()
-			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider, "")
+			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
 
 			chunks, err := newChunkQueue(&snapshot{Height: 1, Format: 1, Chunks: 3}, "")
 			require.NoError(t, err)
@@ -554,7 +566,7 @@ func TestSyncer_applyChunks_RejectSenders(t *testing.T) {
 			stateProvider.On("AppHash", mock.Anything, mock.Anything).Return([]byte("app_hash"), nil)
 
 			cfg := config.DefaultStateSyncConfig()
-			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider, "")
+			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
 
 			// Set up three peers across two snapshots, and ask for one of them to be banned.
 			// It should be banned from all snapshots.
@@ -676,7 +688,7 @@ func TestSyncer_verifyApp(t *testing.T) {
 			stateProvider := &mocks.StateProvider{}
 
 			cfg := config.DefaultStateSyncConfig()
-			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider, "")
+			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
 
 			connQuery.On("Info", mock.Anything, proxy.RequestInfo).Return(tc.response, tc.err)
 			resp, err := syncer.verifyApp(s, appVersion)
@@ -701,5 +713,58 @@ func toABCI(s *snapshot) *abci.Snapshot {
 		Chunks:   s.Chunks,
 		Hash:     s.Hash,
 		Metadata: s.Metadata,
+	}
+}
+
+// The node stopped after the app restored a snapshot and before it saved its own state.
+func TestReactor_Sync_Resume(t *testing.T) {
+	id := types.BlockID{Hash: make([]byte, 32), PartSetHeader: types.PartSetHeader{Total: 1, Hash: make([]byte, 32)}}
+	commit := &types.Commit{Height: 7, BlockID: id}
+	record := func(height uint64, hash string) *abci.ResponseQuery {
+		return &abci.ResponseQuery{Value: append(binary.BigEndian.AppendUint64(nil, height), hash...)}
+	}
+	for name, tc := range map[string]struct {
+		height   int64
+		appHash  string
+		restored *abci.ResponseQuery // The app's record of a complete restore.
+		state    int64               // The height of the provider's state.
+		lost     error               // The provider's answer.
+		err      error
+	}{
+		"empty app":          {err: errNoSnapshots}, // it goes on to discovery
+		"restored app":       {height: 7, appHash: "app_hash", restored: record(7, "app_hash"), state: 7},
+		"unfinished restore": {height: 7, appHash: "app_hash", restored: record(0, ""), state: 7, err: errUnfinishedRestore},
+		"another restore":    {height: 7, appHash: "app_hash", restored: record(6, "app_hash"), state: 7, err: errUnfinishedRestore},
+		"another state":      {height: 7, appHash: "app_hash", restored: record(7, "other"), state: 7, err: errUnfinishedRestore},
+		"unreadable record":  {height: 7, appHash: "app_hash", restored: &abci.ResponseQuery{Code: 6}, state: 7, err: errRestoreRecord},
+		"untrusted state":    {height: 7, appHash: "other", restored: record(7, "other"), state: 7, err: errVerifyFailed},
+		"other height":       {height: 7, appHash: "app_hash", restored: record(7, "app_hash"), state: 8, err: errVerifyFailed},
+		"no provider":        {height: 7, appHash: "app_hash", restored: record(7, "app_hash"), state: 7, lost: light.ErrNoWitnesses, err: light.ErrNoWitnesses},
+	} {
+		t.Run(name, func(t *testing.T) {
+			trusted := sm.State{LastBlockHeight: tc.state, LastBlockID: id, AppHash: []byte("app_hash")}
+			trusted.Version.Consensus.App = testAppVersion
+			provider := &mocks.StateProvider{}
+			provider.On("State", mock.Anything, uint64(7)).Return(trusted, tc.lost)
+			provider.On("Commit", mock.Anything, uint64(7)).Return(commit, nil)
+			query := &proxymocks.AppConnQuery{}
+			query.On("Info", mock.Anything, proxy.RequestInfo).Return(&abci.ResponseInfo{
+				// After an upgrade a started app reports another version than the headers.
+				AppVersion: testAppVersion + 1, LastBlockHeight: tc.height, LastBlockAppHash: []byte(tc.appHash),
+				NextBlockCommitWait: &abci.CommitWait{},
+			}, nil)
+			query.On("Query", mock.Anything, &abci.RequestQuery{Path: "/app/restored"}).Return(tc.restored, nil)
+			// A call to the snapshot connection has no answer here and would panic.
+			r := NewReactor(*config.DefaultStateSyncConfig(), &proxymocks.AppConnSnapshot{}, query, NopMetrics())
+			r.SetLogger(log.NewNopLogger())
+			r.SetSwitch(p2p.NewSwitch(config.DefaultP2PConfig(), nil))
+
+			state, got, err := r.Sync(provider, 0)
+			require.ErrorIs(t, err, tc.err)
+			if tc.err == nil {
+				require.EqualValues(t, 7, state.LastBlockHeight)
+				require.Equal(t, commit, got)
+			}
+		})
 	}
 }

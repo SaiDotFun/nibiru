@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/NibiruChain/nibiru/v2/eth"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
@@ -156,10 +158,15 @@ func (c Contract[S]) Init(ctx sdk.Context, create bool) error {
 		if err != nil {
 			return fmt.Errorf("encode %s instantiate message: %w", c.Label, err)
 		}
+		restore, err := c.takeEmptyAccount(cache, addr)
+		if err != nil {
+			return err
+		}
 		created, _, err := bootstrap.Instantiate2(cache, codeID, c.Creator, nil, msg, c.Label, nil, salt, false)
 		if err != nil {
 			return fmt.Errorf("instantiate %s: %w", c.Label, err)
 		}
+		restore()
 		if !created.Equals(addr) {
 			return fmt.Errorf("%s address differs from prediction", c.Label)
 		}
@@ -281,4 +288,18 @@ func (c Contract[S]) Validate(ctx sdk.Context, addr sdk.AccAddress) error {
 		}
 	}
 	return nil
+}
+
+func (c Contract[S]) takeEmptyAccount(ctx sdk.Context, addr sdk.AccAddress) (func(), error) {
+	accounts := c.Wasm.AccountKeeper()
+	acc := accounts.GetAccount(ctx, addr)
+	if acc == nil {
+		return func() {}, nil
+	}
+	ethAcc, isEth := acc.(eth.EthAccountI)
+	if acc.GetSequence() != 0 || acc.GetPubKey() != nil || (isEth && ethAcc.Type() != eth.EthAccType_EOA) {
+		return nil, fmt.Errorf("account in use at %s address %s", c.Label, addr)
+	}
+	accounts.SetAccount(ctx, authtypes.NewBaseAccount(addr, nil, acc.GetAccountNumber(), 0))
+	return func() { accounts.SetAccount(ctx, acc) }, nil
 }

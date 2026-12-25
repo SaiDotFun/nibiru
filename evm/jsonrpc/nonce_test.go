@@ -16,10 +16,6 @@ import (
 // TestNonceIncrementWithMultipleMsgsTx tests that the nonce is incremented
 // correctly when multiple messages are included in the same block.
 func (s *BackendSuite) TestNonceIncrementWithMultipleMsgsTx() {
-	// Test is broadcasting txs. Lock to avoid nonce conflicts.
-	testMutex.Lock()
-	defer testMutex.Unlock()
-
 	nonce := s.getCurrentNonce(s.evmSenderEthAddr)
 	s.T().Logf("Before txs, nonce = %d", nonce)
 

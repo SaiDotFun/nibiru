@@ -18,7 +18,7 @@ import (
 )
 
 func TestZeroGasClassificationUsesAllowlist(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	allowlisted := gethcommon.HexToAddress("0x1111111111111111111111111111111111111111")
 	other := gethcommon.HexToAddress("0x2222222222222222222222222222222222222222")
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
@@ -52,7 +52,7 @@ func TestZeroGasClassificationUsesAllowlist(t *testing.T) {
 }
 
 func TestZeroGasSignedClassificationDoesNotNormalizeRawTx(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	to := gethcommon.HexToAddress("0x3333333333333333333333333333333333333333")
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
 		AlwaysZeroGasContracts: []string{to.Hex()},
@@ -71,7 +71,7 @@ func TestZeroGasSignedClassificationDoesNotNormalizeRawTx(t *testing.T) {
 }
 
 func TestZeroGasClassificationNilInputs(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	isZeroGas, txData, err := evm.IsZeroGasMsgEthereumTx(deps.Ctx(), deps.App.SudoKeeper, nil)
 	require.ErrorContains(t, err, "nil MsgEthereumTx")
 	require.False(t, isZeroGas)
@@ -114,7 +114,7 @@ func TestNormalizeZeroGasMessageZerosOnlyFeePriceFields(t *testing.T) {
 }
 
 func TestValidateZeroGasTxDataSkipsFeeChecksAndKeepsNonFeeChecks(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	to := gethcommon.HexToAddress("0x6666666666666666666666666666666666666666")
 
 	tx := newSignedDynamicFeeTx(t, &deps, &to, big.NewInt(0), big.NewInt(1), big.NewInt(2))
@@ -173,7 +173,7 @@ func TestValidateZeroGasTxDataSkipsFeeChecksAndKeepsNonFeeChecks(t *testing.T) {
 }
 
 func TestWithZeroGasMetaAndDefaultPriority(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	require.False(t, evm.IsZeroGasEthTx(deps.Ctx()))
 
 	ctx := evm.WithZeroGasMeta(deps.Ctx())

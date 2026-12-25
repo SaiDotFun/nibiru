@@ -22,8 +22,6 @@ var (
 // AddNodeFlags exposes some common configuration options on the command-line
 // These are exposed for convenience of commands embedding a CometBFT node
 func AddNodeFlags(cmd *cobra.Command) {
-	cmd.Flags().Bool(nm.SkipMainnetBuildCheckFlag, false, "Skip the mainnet build check for non-validating operation")
-
 	// bind flags
 	cmd.Flags().String("moniker", config.Moniker, "node name")
 
@@ -103,10 +101,7 @@ func NewRunNodeCmd(nodeProvider nm.Provider) *cobra.Command {
 		Aliases: []string{"node", "run"},
 		Short:   "Run the CometBFT node",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			skipCheck, _ := cmd.Flags().GetBool(nm.SkipMainnetBuildCheckFlag)
-			if skipCheck {
-				logger.Error(nm.SkipMainnetBuildCheckWarning)
-			} else if err := nm.CheckMainnetBuild(config.GenesisFile(),
+			if err := nm.CheckMainnetBuild(config.GenesisFile(),
 				nm.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)); err != nil {
 				return err
 			}

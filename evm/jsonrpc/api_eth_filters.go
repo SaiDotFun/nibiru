@@ -3,6 +3,7 @@ package jsonrpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"sync"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/rpc"
+	"github.com/NibiruChain/nibiru/v2/evm/rpc/pubsub"
 )
 
 // FiltersAPI offers support to create and manage filters. This will allow
@@ -71,6 +73,40 @@ func NewImplFiltersAPI(
 	return api
 }
 
+var errFilterLimit = errors.New("max limit reached")
+
+// addFilter subscribes and then adds f. It subscribes without the lock, because
+// the node may take seconds to confirm, and other filters stay usable meanwhile.
+func (api *FiltersAPI) addFilter(
+	f *filter, subscribe func() (*Subscription, pubsub.UnsubscribeFunc, error),
+) (*Subscription, pubsub.UnsubscribeFunc, error) {
+	atLimit := func() bool { return len(api.filters) >= int(api.backend.RPCFilterCap()) }
+
+	api.filtersMu.Lock()
+	full := atLimit()
+	api.filtersMu.Unlock()
+	if full {
+		return nil, nil, errFilterLimit
+	}
+
+	sub, cancelSubs, err := subscribe()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	api.filtersMu.Lock()
+	defer api.filtersMu.Unlock()
+	if atLimit() {
+		// The topic stays, because other filters may already use it.
+		cancelSubs()
+		return nil, nil, errFilterLimit
+	}
+	f.deadline = time.NewTimer(deadlineForInactivity())
+	f.s = sub
+	api.filters[sub.ID()] = f
+	return sub, cancelSubs, nil
+}
+
 // timeoutLoop runs every 5 minutes and deletes filters that have not been recently used.
 // Tt is started when the api is created.
 func (api *FiltersAPI) timeoutLoop() {
@@ -102,24 +138,13 @@ func (api *FiltersAPI) timeoutLoop() {
 //
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_newPendingTransactionFilter
 func (api *FiltersAPI) NewPendingTransactionFilter() gethrpc.ID {
-	api.filtersMu.Lock()
-	defer api.filtersMu.Unlock()
-
-	if len(api.filters) >= int(api.backend.RPCFilterCap()) {
-		return gethrpc.ID("error creating pending tx filter: max limit reached")
-	}
-
-	pendingTxSub, cancelSubs, err := api.events.SubscribePendingTxs()
+	pendingTxSub, cancelSubs, err := api.addFilter(&filter{
+		typ:    filters.PendingTransactionsSubscription,
+		hashes: make([]gethcommon.Hash, 0),
+	}, api.events.SubscribePendingTxs)
 	if err != nil {
 		// wrap error on the ID
 		return gethrpc.ID(fmt.Sprintf("error creating pending tx filter: %s", err.Error()))
-	}
-
-	api.filters[pendingTxSub.ID()] = &filter{
-		typ:      filters.PendingTransactionsSubscription,
-		deadline: time.NewTimer(deadlineForInactivity()),
-		hashes:   make([]gethcommon.Hash, 0),
-		s:        pendingTxSub,
 	}
 
 	go func(txsCh <-chan coretypes.ResultEvent, errCh <-chan error) {
@@ -161,6 +186,7 @@ func (api *FiltersAPI) NewPendingTransactionFilter() gethrpc.ID {
 				api.filtersMu.Lock()
 				delete(api.filters, pendingTxSub.ID())
 				api.filtersMu.Unlock()
+				return
 			}
 		}
 	}(pendingTxSub.EventCh, pendingTxSub.Error())
@@ -179,11 +205,6 @@ func (api *FiltersAPI) NewPendingTransactions(ctx context.Context) (*gethrpc.Sub
 	}
 
 	rpcSub := notifier.CreateSubscription()
-
-	ctx, cancelFn := context.WithTimeout(context.Background(), deadlineForInactivity())
-	defer cancelFn()
-
-	api.events.WithContext(ctx)
 
 	pendingTxSub, cancelSubs, err := api.events.SubscribePendingTxs()
 	if err != nil {
@@ -237,20 +258,14 @@ func (api *FiltersAPI) NewPendingTransactions(ctx context.Context) (*gethrpc.Sub
 //
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_newblockfilter
 func (api *FiltersAPI) NewBlockFilter() gethrpc.ID {
-	api.filtersMu.Lock()
-	defer api.filtersMu.Unlock()
-
-	if len(api.filters) >= int(api.backend.RPCFilterCap()) {
-		return gethrpc.ID("error creating block filter: max limit reached")
-	}
-
-	headerSub, cancelSubs, err := api.events.SubscribeNewHeads()
+	headerSub, cancelSubs, err := api.addFilter(&filter{
+		typ:    filters.BlocksSubscription,
+		hashes: []gethcommon.Hash{},
+	}, api.events.SubscribeNewHeads)
 	if err != nil {
 		// wrap error on the ID
 		return gethrpc.ID(fmt.Sprintf("error creating block filter: %s", err.Error()))
 	}
-
-	api.filters[headerSub.ID()] = &filter{typ: filters.BlocksSubscription, deadline: time.NewTimer(deadlineForInactivity()), hashes: []gethcommon.Hash{}, s: headerSub}
 
 	go func(headersCh <-chan coretypes.ResultEvent, errCh <-chan error) {
 		defer cancelSubs()
@@ -297,7 +312,6 @@ func (api *FiltersAPI) NewHeads(ctx context.Context) (*gethrpc.Subscription, err
 		return &gethrpc.Subscription{}, gethrpc.ErrNotificationsUnsupported
 	}
 
-	api.events.WithContext(ctx)
 	rpcSub := notifier.CreateSubscription()
 
 	headersSub, cancelSubs, err := api.events.SubscribeNewBlocks()
@@ -360,7 +374,6 @@ func (api *FiltersAPI) Logs(
 		return &gethrpc.Subscription{}, gethrpc.ErrNotificationsUnsupported
 	}
 
-	api.events.WithContext(ctx)
 	rpcSub := notifier.CreateSubscription()
 
 	logsSub, cancelSubs, err := api.events.SubscribeLogs(crit)
@@ -430,32 +443,20 @@ func (api *FiltersAPI) Logs(
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_newfilter
 func (api *FiltersAPI) NewFilter(criteria filters.FilterCriteria) (gethrpc.ID, error) {
 	api.logger.Debug("eth_newFilter")
-	api.filtersMu.Lock()
-	defer api.filtersMu.Unlock()
-
-	if len(api.filters) >= int(api.backend.RPCFilterCap()) {
-		return gethrpc.ID(""), fmt.Errorf("error creating filter: max limit reached")
+	logsSub, cancelSubs, err := api.addFilter(&filter{
+		typ:    filters.LogsSubscription,
+		crit:   criteria,
+		hashes: []gethcommon.Hash{},
+	}, func() (*Subscription, pubsub.UnsubscribeFunc, error) {
+		return api.events.SubscribeLogs(criteria)
+	})
+	if errors.Is(err, errFilterLimit) {
+		return gethrpc.ID(""), fmt.Errorf("error creating filter: %w", err)
 	}
-
-	var (
-		filterID = gethrpc.ID("")
-		err      error
-	)
-
-	logsSub, cancelSubs, err := api.events.SubscribeLogs(criteria)
 	if err != nil {
 		return gethrpc.ID(""), err
 	}
-
-	filterID = logsSub.ID()
-
-	api.filters[filterID] = &filter{
-		typ:      filters.LogsSubscription,
-		crit:     criteria,
-		deadline: time.NewTimer(deadlineForInactivity()),
-		hashes:   []gethcommon.Hash{},
-		s:        logsSub,
-	}
+	filterID := logsSub.ID()
 
 	go func(eventCh <-chan coretypes.ResultEvent) {
 		defer cancelSubs()
@@ -478,7 +479,7 @@ func (api *FiltersAPI) NewFilter(criteria filters.FilterCriteria) (gethrpc.ID, e
 				txResponse, err := evm.DecodeTxResponse(dataTx.Result.Data)
 				if err != nil {
 					api.logger.Error("fail to decode tx response", "error", err)
-					return
+					continue
 				}
 
 				logs := FilterLogs(evm.LogsToEthereum(txResponse.Logs), criteria.FromBlock, criteria.ToBlock, criteria.Addresses, criteria.Topics)
@@ -497,7 +498,7 @@ func (api *FiltersAPI) NewFilter(criteria filters.FilterCriteria) (gethrpc.ID, e
 		}
 	}(logsSub.EventCh)
 
-	return filterID, err
+	return filterID, nil
 }
 
 // GetLogs returns logs matching the given argument that are stored within the state.

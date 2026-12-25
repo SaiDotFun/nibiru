@@ -5,6 +5,9 @@
 # `docker buildx build --output type=local` exports the exact binary that
 # passed the in-container checks.
 FROM rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2 AS rust
+# Empty by default, so the build compiles the WasmVM library. CI can replace this
+# stage with a folder that holds a finished one: --build-context wasmvm-library=DIR
+FROM scratch AS wasmvm-library
 FROM golang:1.27.0-alpine3.24@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
 
 ARG VERSION
@@ -27,12 +30,18 @@ RUN apk add --no-cache \
 
 WORKDIR /nibiru
 COPY . .
+# The build script checks the inputs and the checksum of what this copies.
+COPY --from=wasmvm-library / /tmp/nibiru-temp/
 
+# Cargo trusts file times. A cached COPY layer can be older than the target cache
+# of another branch, so without `touch` Cargo could keep that branch's library.
 RUN --mount=type=cache,id=go-modules,target=/go/pkg/mod \
     --mount=type=cache,id=go-build-${TARGETARCH},target=/root/.cache/go-build \
     --mount=type=cache,id=wasmvm-registry,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=nibid-wasmvm-${TARGETARCH},sharing=locked,target=/nibiru/lib/wasmvm/libwasmvm/target \
-    NIBIRU_WASMVM_NATIVE=true \
+    find lib/wasmer lib/cosmwasm-vm lib/nibiru-std lib/nibiru-std-derive lib/wasmvm/libwasmvm \
+      -path lib/wasmvm/libwasmvm/target -prune -o -type f -exec touch {} + \
+    && NIBIRU_WASMVM_NATIVE=true \
     NIBIRU_WASMVM_CRANELIFT="$NIBIRU_WASMVM_CRANELIFT" \
     BUILDDIR=/out \
     TEMPDIR=/tmp/nibiru-temp \

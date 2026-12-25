@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type SampleResult struct {
@@ -80,4 +82,30 @@ func TestRPCError(t *testing.T) {
 			Code:    12,
 			Message: "Badness",
 		}))
+}
+
+// Request IDs must survive a round trip, so numbers that an int64 cannot hold
+// exactly are rejected instead of converted.
+func TestIDFromInterfaceNumbers(t *testing.T) {
+	for _, v := range []float64{0, 1, -1, 1234567890, math.MinInt64} {
+		id, err := idFromInterface(v)
+		require.NoError(t, err, "input %v", v)
+		require.Equal(t, JSONRPCIntID(int(v)), id)
+	}
+
+	for _, tc := range []struct {
+		id  float64
+		err string
+	}{
+		{1.5, "whole number"},
+		{math.NaN(), "whole number"},
+		{math.Inf(1), "out of int64 range"},
+		{math.Inf(-1), "out of int64 range"},
+		{math.MaxInt64, "out of int64 range"}, // rounds up to 2^63
+		{-math.Pow(2, 63) - 2049, "out of int64 range"},
+		{1e20, "out of int64 range"},
+	} {
+		_, err := idFromInterface(tc.id)
+		require.ErrorContains(t, err, tc.err, "input %v", tc.id)
+	}
 }
