@@ -11,17 +11,33 @@ import (
 	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
+	gogotypes "github.com/cosmos/gogoproto/types"
 	"golang.org/x/time/rate"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/router"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
+
+// retainedSource limits rootmulti's latest version to the last IAVL
+// height in the canonical history. The physical DB stays read-only.
+type retainedSource struct {
+	dbm.DB
+	height int64
+}
+
+func (db retainedSource) Get(key []byte) ([]byte, error) {
+	if string(key) == "s/latest" {
+		return gogotypes.StdInt64Marshal(db.height)
+	}
+	return db.DB.Get(key)
+}
 
 // WithRetainedHistory attaches the scheduled localnet's retained source. A
 // restored flat-only node may have no application.db at all.
@@ -33,15 +49,24 @@ func WithRetainedHistory(db dbm.DB, dataDir string) (dbm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	old := both.(withFrozen)
+	first, err := flatswitch.Recorded(old.raw)
+	if err != nil {
+		return nil, errors.Join(err, old.frozen.Close())
+	}
+	// The predecessor may also have executed U. The router still
+	// checks the U-1 commit against the source recorded in flat.
+	if first > 1 && rootmulti.GetLatestVersion(old.frozen) == first {
+		old.frozen = retainedSource{DB: old.frozen, height: first - 1}
+	}
 	mode := os.Getenv("NIBIRU_BACKFILL_MODE")
 	switch mode {
 	case "disabled":
-		return both, nil
+		return old, nil
 	case "", "default", "pause", "interrupt":
 	default:
-		return nil, errors.Join(fmt.Errorf("invalid NIBIRU_BACKFILL_MODE %q", mode), both.(withFrozen).frozen.Close())
+		return nil, errors.Join(fmt.Errorf("invalid NIBIRU_BACKFILL_MODE %q", mode), old.frozen.Close())
 	}
-	old := both.(withFrozen)
 	old.worker = &historyWorker{mode: mode}
 	return old, nil
 }

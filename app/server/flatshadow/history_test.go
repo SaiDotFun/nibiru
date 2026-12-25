@@ -12,10 +12,14 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 )
 
-func TestHistoryRestart(t *testing.T) {
+func TestHistoryRestart(t *testing.T) { testHistoryRestart(t, false) }
+func TestHistoryRejoin(t *testing.T)  { testHistoryRestart(t, true) }
+
+func testHistoryRestart(t *testing.T, rejoin bool) {
 	for _, backend := range []dbm.BackendType{dbm.PebbleDBBackend, dbm.GoLevelDBBackend} {
 		t.Run(string(backend), func(t *testing.T) {
 			engine = backend
@@ -29,6 +33,13 @@ func TestHistoryRestart(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, flat)
 			logger := log.NewNopLogger()
+			if rejoin {
+				old := *n
+				old.openDB()
+				old.app = app.NewNibiruApp(logger, old.db, nil, true, sims.EmptyAppOptions{})
+				old.blocks(1)
+				require.NoError(t, old.db.Close())
+			}
 			open := func(mode string) (withFrozen, func()) {
 				t.Setenv("NIBIRU_BACKFILL_MODE", mode)
 				db, err := OpenStore(n.dir, false, logger)
@@ -47,7 +58,12 @@ func TestHistoryRestart(t *testing.T) {
 			}
 			db, stop := open("interrupt")
 			require.Nil(t, db.worker.done)
+			require.EqualValues(t, last, rootmulti.GetLatestVersion(db.frozen))
+			require.Equal(t, want, n.stateAt(1))
 			n.blocks(1)
+			atU := n.app.LastCommitID()
+			require.EqualValues(t, last+1, atU.Version)
+			wantU := n.stateAt(last + 1)
 			done := db.worker.done
 			require.NotNil(t, done)
 			require.Eventually(t, func() bool {
@@ -78,7 +94,14 @@ func TestHistoryRestart(t *testing.T) {
 			require.EqualValues(t, 1, oldest)
 			require.Equal(t, want, n.stateAt(1))
 			require.Equal(t, id, n.app.LastCommitID())
+			require.Equal(t, wantU, n.stateAt(last+1))
 			stop()
+			if rejoin {
+				original, err := OpenFrozen(n.dir)
+				require.NoError(t, err)
+				require.EqualValues(t, last+1, rootmulti.GetLatestVersion(original))
+				require.NoError(t, original.Close())
+			}
 		})
 	}
 }
