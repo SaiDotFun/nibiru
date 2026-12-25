@@ -4341,6 +4341,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-gov"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "nibiru-std",
+ "prost 0.12.6",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "x-mint"
 version = "0.1.0"
 dependencies = [
