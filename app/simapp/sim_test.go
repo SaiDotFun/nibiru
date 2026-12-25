@@ -19,6 +19,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
+	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -307,92 +308,106 @@ func TestAppImportExport(t *testing.T) {
 	}
 }
 
+// maxExportSeeds bounds how many consecutive seeds simulateAndExport tries.
+const maxExportSeeds = 20
+
+// simulateAndExport runs the simulation from config.Seed and exports its state.
+//
+// Simulated double-sign evidence tombstones validators for good, and params.json
+// disables MsgCreateValidator, so some seeds legitimately end with no bonded
+// validators. InitChain rejects such a genesis. In that case, this function moves
+// config.Seed to the next seed, so that callers always import a real state.
+func simulateAndExport(t *testing.T, config *simtypes.Config) (*app.NibiruApp, servertypes.ExportedApp) {
+	for range maxExportSeeds {
+		oldApp := newSimApp(t, *config, "goleveldb-app-sim", "Simulation")
+		appCodec := oldApp.AppCodec()
+
+		_, simParams, simErr := simulation.SimulateFromSeed(
+			t,
+			os.Stdout,
+			oldApp.BaseApp,
+			AppStateFn(appCodec, oldApp.SimulationManager()),
+			simtypes.RandomAccounts,
+			simtestutil.SimulationOperations(oldApp, appCodec, *config),
+			oldApp.ModuleAccountAddrs(),
+			*config,
+			appCodec,
+		)
+
+		// export state and simParams before the simulation error is checked
+		err := simtestutil.CheckExportSimulation(oldApp, *config, simParams)
+		require.NoError(t, err)
+		require.NoError(t, simErr)
+
+		// Read the bonded validators first, because the export changes staking state.
+		ctx := oldApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
+		bonded := oldApp.StakingKeeper.GetLastValidators(ctx)
+
+		fmt.Printf("exporting genesis...\n")
+		exported, err := oldApp.ExportAppStateAndValidators(true, []string{}, []string{})
+		require.NoError(t, err)
+		require.Lenf(t, exported.Validators, len(bonded), "seed %d: export changed the bonded validators", config.Seed)
+		for i, val := range bonded {
+			consAddr, err := val.GetConsAddr()
+			require.NoError(t, err)
+			require.Equal(t, consAddr.Bytes(), exported.Validators[i].Address.Bytes())
+		}
+		if len(bonded) > 0 {
+			return oldApp, exported
+		}
+
+		fmt.Printf("seed %d ended with no bonded validators, trying the next seed\n", config.Seed)
+		config.Seed++
+	}
+
+	require.FailNowf(t, "no state to import", "%d consecutive seeds ended with no bonded validators", maxExportSeeds)
+	return nil, servertypes.ExportedApp{}
+}
+
+// newSimApp returns an app on a temporary database that lasts until the test ends.
+func newSimApp(t *testing.T, config simtypes.Config, dirPrefix, dbName string) *app.NibiruApp {
+	db, dir, logger, _, err := simtestutil.SetupSimulation(config, dirPrefix, dbName, simcli.FlagVerboseValue, simcli.FlagEnabledValue)
+	require.NoError(t, err, "simulation setup failed")
+	t.Cleanup(func() {
+		require.NoError(t, db.Close())
+		require.NoError(t, os.RemoveAll(dir))
+	})
+
+	appOptions := make(simtestutil.AppOptionsMap, 0)
+	appOptions[flags.FlagHome] = t.TempDir()
+	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
+
+	simApp := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
+	// Registers interfaces and types that are expected by default in the Cosmos-SDK
+	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
+	// module.
+	vesting.RegisterInterfaces(simApp.InterfaceRegistry())
+	require.Equal(t, "Nibiru", simApp.Name())
+	return simApp
+}
+
 func TestAppSimulationAfterImport(t *testing.T) {
+	if !simcli.FlagEnabledValue {
+		t.Skip("skipping application simulation after import")
+	}
 	config := simcli.NewConfigFromFlags()
 	config.ChainID = SimAppChainID
 
-	db, dir, logger, skip, err := simtestutil.SetupSimulation(config, "goleveldb-app-sim", "Simulation", simcli.FlagVerboseValue, simcli.FlagEnabledValue)
-	if skip {
-		t.Skip("skipping application simulation after import")
-	}
-	require.NoError(t, err, "simulation setup failed")
-
-	defer func() {
-		require.NoError(t, db.Close())
-		require.NoError(t, os.RemoveAll(dir))
-	}()
-
-	appOptions := make(simtestutil.AppOptionsMap, 0)
-	appOptions[flags.FlagHome] = app.DefaultNodeHome
-	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
-
-	oldApp := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(oldApp.InterfaceRegistry())
-	require.Equal(t, "Nibiru", oldApp.Name())
-	appCodec := oldApp.AppCodec()
-
-	// Run randomized simulation
-	stopEarly, simParams, simErr := simulation.SimulateFromSeed(
-		t,
-		os.Stdout,
-		oldApp.BaseApp,
-		AppStateFn(appCodec, oldApp.SimulationManager()),
-		simtypes.RandomAccounts, // Replace with own random account function if using keys other than secp256k1
-		simtestutil.SimulationOperations(oldApp, appCodec, config),
-		oldApp.ModuleAccountAddrs(),
-		config,
-		appCodec,
-	)
-
-	// export state and simParams before the simulation error is checked
-	err = simtestutil.CheckExportSimulation(oldApp, config, simParams)
-	require.NoError(t, err)
-	require.NoError(t, simErr)
-
-	if config.Commit {
-		simtestutil.PrintStats(db)
-	}
-
-	if stopEarly {
-		fmt.Println("can't export or import a zero-validator genesis, exiting test...")
-		return
-	}
-
-	fmt.Printf("exporting genesis...\n")
-
-	exported, err := oldApp.ExportAppStateAndValidators(true, []string{}, []string{})
-	require.NoError(t, err)
+	oldApp, exported := simulateAndExport(t, &config)
 
 	fmt.Printf("importing genesis...\n")
-
-	newDB, newDir, _, _, err := simtestutil.SetupSimulation(config, "leveldb-app-sim-2", "Simulation-2", simcli.FlagVerboseValue, simcli.FlagEnabledValue)
-	require.NoError(t, err, "simulation setup failed")
-
-	defer func() {
-		require.NoError(t, newDB.Close())
-		require.NoError(t, os.RemoveAll(newDir))
-	}()
-
-	newApp := app.NewNibiruApp(log.NewNopLogger(), newDB, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(newApp.InterfaceRegistry())
-	require.Equal(t, "Nibiru", newApp.Name())
+	newApp := newSimApp(t, config, "goleveldb-app-sim-2", "Simulation-2")
 
 	newApp.InitChain(abci.RequestInitChain{
 		ChainId:       SimAppChainID,
 		AppStateBytes: exported.AppState,
 	})
 
-	_, _, err = simulation.SimulateFromSeed(
+	_, _, err := simulation.SimulateFromSeed(
 		t,
 		os.Stdout,
 		newApp.BaseApp,
-		AppStateFn(appCodec, newApp.SimulationManager()),
+		AppStateFn(oldApp.AppCodec(), newApp.SimulationManager()),
 		simtypes.RandomAccounts, // Replace with own random account function if using keys other than secp256k1
 		simtestutil.SimulationOperations(newApp, newApp.AppCodec(), config),
 		newApp.ModuleAccountAddrs(),
