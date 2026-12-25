@@ -25,23 +25,6 @@ var (
 	ed             = "ed25519"
 )
 
-// Cmd creates a main CLI command
-func Cmd() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "debug",
-		Short: "Tool for helping with debugging your application",
-		RunE:  client.ValidateCmd,
-	}
-
-	cmd.AddCommand(PubkeyCmd())
-	cmd.AddCommand(PubkeyRawCmd())
-	cmd.AddCommand(AddrCmd())
-	cmd.AddCommand(RawBytesCmd())
-	cmd.AddCommand(PrefixesCmd())
-
-	return cmd
-}
-
 // getPubKeyFromString decodes SDK PubKey using JSON marshaler.
 func getPubKeyFromString(ctx client.Context, pkstr string) (cryptotypes.PubKey, error) {
 	var pk cryptotypes.PubKey

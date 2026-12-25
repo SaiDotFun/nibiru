@@ -1,3 +1,5 @@
+// Package simulation keeps the one hook x/08-wasm still calls. It goes with
+// the 08-wasm module.
 package simulation
 
 import (
@@ -5,49 +7,15 @@ import (
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/simulation"
 )
 
-// OpWeightSubmitTextProposal app params key for text proposal
-const OpWeightSubmitTextProposal = "op_weight_submit_text_proposal"
-
-// ProposalMsgs defines the module weighted proposals' contents
+// ProposalMsgs returns a text proposal, which carries no messages.
 func ProposalMsgs() []simtypes.WeightedProposalMsg {
 	return []simtypes.WeightedProposalMsg{
 		simulation.NewWeightedProposalMsg(
-			OpWeightSubmitTextProposal,
-			DefaultWeightTextProposal,
-			SimulateTextProposal,
+			"op_weight_submit_text_proposal", 5,
+			func(*rand.Rand, sdk.Context, []simtypes.Account) sdk.Msg { return nil },
 		),
 	}
-}
-
-// SimulateTextProposal returns a random text proposal content.
-// A text proposal is a proposal that contains no msgs.
-func SimulateTextProposal(r *rand.Rand, _ sdk.Context, _ []simtypes.Account) sdk.Msg {
-	return nil
-}
-
-// ProposalContents defines the module weighted proposals' contents
-//
-//nolint:staticcheck
-func ProposalContents() []simtypes.WeightedProposalContent {
-	return []simtypes.WeightedProposalContent{
-		simulation.NewWeightedProposalContent(
-			OpWeightMsgDeposit,
-			DefaultWeightTextProposal,
-			SimulateLegacyTextProposalContent,
-		),
-	}
-}
-
-// SimulateTextProposalContent returns a random text proposal content.
-//
-//nolint:staticcheck
-func SimulateLegacyTextProposalContent(r *rand.Rand, _ sdk.Context, _ []simtypes.Account) simtypes.Content {
-	return v1beta1.NewTextProposal(
-		simtypes.RandStringOfLength(r, 140),
-		simtypes.RandStringOfLength(r, 5000),
-	)
 }

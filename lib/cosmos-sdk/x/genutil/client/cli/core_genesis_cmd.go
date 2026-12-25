@@ -11,7 +11,7 @@ import (
 )
 
 // GenesisCoreCommand adds core sdk's sub-commands into genesis command:
-// -> gentx, migrate, collect-gentxs, validate-genesis, add-genesis-account
+// -> gentx, collect-gentxs, validate-genesis, add-genesis-account
 func GenesisCoreCommand(txConfig client.TxConfig, moduleBasics module.BasicManager, defaultNodeHome string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                        "genesis",
@@ -25,7 +25,6 @@ func GenesisCoreCommand(txConfig client.TxConfig, moduleBasics module.BasicManag
 	cmd.AddCommand(
 		GenTxCmd(moduleBasics, txConfig,
 			banktypes.GenesisBalancesIterator{}, defaultNodeHome),
-		MigrateGenesisCmd(),
 		CollectGenTxsCmd(banktypes.GenesisBalancesIterator{}, defaultNodeHome,
 			gentxModule.GenTxValidator),
 		ValidateGenesisCmd(moduleBasics),

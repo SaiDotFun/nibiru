@@ -24,7 +24,7 @@ type AppModule struct {
 	legacySubspace govtypes.ParamSubspace
 }
 
-// NewAppModule wraps the native module. legacySubspace serves its migrations.
+// NewAppModule wraps the native module.
 func NewAppModule(native sdkgov.AppModule, k Keeper, legacySubspace govtypes.ParamSubspace) AppModule {
 	return AppModule{native, k, legacySubspace}
 }
@@ -40,12 +40,7 @@ func (am AppModule) RegisterServices(cfg module.Configurator) {
 	v1.RegisterQueryServer(cfg.QueryServer(), queries)
 	v1beta1.RegisterQueryServer(cfg.QueryServer(), govkeeper.NewLegacyQueryServer(queries))
 
-	m := govkeeper.NewMigrator(am.k.native, am.legacySubspace)
-	for i, migrate := range []module.MigrationHandler{m.Migrate1to2, m.Migrate2to3, m.Migrate3to4} {
-		if err := cfg.RegisterMigration(govtypes.ModuleName, uint64(i+1), migrate); err != nil {
-			panic(fmt.Sprintf("register x/gov migration from version %d: %v", i+1, err))
-		}
-	}
+	// No migrations: mainnet gov is already at consensus version 4.
 }
 
 // RegisterInvariants registers the deposit invariant. After activation the

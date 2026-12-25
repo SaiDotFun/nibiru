@@ -61,7 +61,6 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 
 	app.evidenceKeeper = *evidencekeeper.NewKeeper(cdc,
 		app.keys[evidencetypes.StoreKey], app.StakingKeeper, app.slashingKeeper)
-
 }
 
 // sdkModules returns the modules of the keepers [NibiruApp.initSDKKeepers]
