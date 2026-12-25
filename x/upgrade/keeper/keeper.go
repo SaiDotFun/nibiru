@@ -7,7 +7,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
+	"unicode/utf8"
 
 	contracttypes "github.com/NibiruChain/nibiru/v2/x/upgrade/types"
 
@@ -147,6 +149,32 @@ func (k Keeper) SetModuleVersionMap(ctx sdk.Context, vm module.VersionMap) {
 			versionStore.Set(nameBytes, verBytes)
 		}
 	}
+}
+
+// DeleteModuleVersions removes only the module names selected by the upgrade
+// handler. The handler must also omit them from the map returned to ApplyUpgrade.
+func (k Keeper) DeleteModuleVersions(ctx sdk.Context, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	for _, name := range names {
+		// JSON would replace invalid bytes and could select a different key.
+		if name == "" || !utf8.ValidString(name) {
+			return fmt.Errorf("invalid module version name %q", name)
+		}
+	}
+	names = slices.Clone(names)
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if k.ContractActive(ctx) {
+		return k.deleteContractModuleVersions(ctx, names)
+	}
+
+	versions := prefix.NewStore(ctx.KVStore(k.storeKey), []byte{types.VersionMapByte})
+	for _, name := range names {
+		versions.Delete([]byte(name))
+	}
+	return nil
 }
 
 // GetModuleVersionMap returns a map of key module name and value module consensus version

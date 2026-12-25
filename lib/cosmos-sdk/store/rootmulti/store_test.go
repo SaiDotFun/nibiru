@@ -1082,3 +1082,23 @@ func TestCommitStores(t *testing.T) {
 		})
 	}
 }
+
+func TestRollbackRejectsPrunedTreeBeforeRewindingOtherStores(t *testing.T) {
+	db := dbm.NewMemDB()
+	defer db.Close()
+	ms := newMultiStoreWithMounts(db, pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+	require.NoError(t, ms.LoadLatestVersion())
+	ms.Commit()
+	last := ms.Commit()
+	pruned := ms.GetCommitKVStore(ms.keysByName["store1"]).(*iavl.Store)
+	require.NoError(t, pruned.DeleteVersions(1))
+	require.NoError(t, ms.CheckStoreLayout(1))
+	require.ErrorContains(t, ms.CheckRollback(1), "has no version at height 1")
+	require.ErrorContains(t, ms.RollbackToVersion(1), "has no version at height 1")
+	require.Equal(t, last, ms.LastCommitID())
+	for key, store := range ms.stores {
+		if store.GetStoreType() == types.StoreTypeIAVL {
+			require.True(t, ms.GetCommitKVStore(key).(*iavl.Store).VersionExists(2))
+		}
+	}
+}

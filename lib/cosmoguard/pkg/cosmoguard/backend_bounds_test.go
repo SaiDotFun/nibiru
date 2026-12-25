@@ -139,6 +139,15 @@ func TestHTTPL2TimeoutFallsBackAndPreservesL1(t *testing.T) {
 	unblock()
 }
 
+func TestLimiterSkipsWriteBeforeDeadlineTimerFires(t *testing.T) {
+	dm := &stalledDMap{}
+	limiter := &olricRateLimiter{dm: dm, rate: 1, burst: 1}
+	ctx := lateTimerCtx{Context: t.Context(), deadline: time.Now().Add(-time.Millisecond)}
+	_, _, err := limiter.decide(ctx, "key", 1)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Zero(t, dm.puts.Load())
+}
+
 func TestLimiterWholeAttemptTimeoutUsesLocalFallback(t *testing.T) {
 	for _, stage := range []string{"lock", "get", "put", "unlock"} {
 		t.Run(stage, func(t *testing.T) {
@@ -149,7 +158,14 @@ func TestLimiterWholeAttemptTimeoutUsesLocalFallback(t *testing.T) {
 			require.NoError(t, err)
 			limiter := &boundedRateLimiter{RateLimiter: &olricRateLimiter{dm: dm, locks: dm, rate: cfg.Rate.PerSecond, burst: 1, refillExp: time.Minute}, local: local, operationGate: boundedcall.New(limiterOperationCapacity, limiterOperationBudget, func(outcome string) { recordBackendOperationFailure("limiter", outcome) })}
 			var forwarded atomic.Int32
-			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { forwarded.Add(1); _, _ = w.Write([]byte("ok")) }))
+			// Count only requests from this test. Other suites can reconnect
+			// to a previous server's port after httptest reuses it.
+			mux := http.NewServeMux()
+			mux.HandleFunc("/limiter-fallback", func(w http.ResponseWriter, _ *http.Request) {
+				forwarded.Add(1)
+				_, _ = w.Write([]byte("ok"))
+			})
+			up := httptest.NewServer(mux)
 			t.Cleanup(up.Close)
 			p := newHardeningProxy(t, []NodeConfig{{Name: "up", LcdURL: up.URL}})
 			rule := &HttpRule{Action: RuleActionAllow, RateLimit: &cfg}
@@ -161,7 +177,7 @@ func TestLimiterWholeAttemptTimeoutUsesLocalFallback(t *testing.T) {
 			for range 2 {
 				go func() {
 					rec := httptest.NewRecorder()
-					p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+					p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/limiter-fallback", nil))
 					done <- rec.Code
 				}()
 			}

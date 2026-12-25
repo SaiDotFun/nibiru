@@ -3,6 +3,7 @@ package keeper_test
 import (
 	"bytes"
 	"math/big"
+	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -17,9 +18,16 @@ import (
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
+// genesisApp is one app at genesis for the whole package. Creating an app
+// wires every module and compiles the x-consensus contract.
+var genesisApp = sync.OnceValues(testapp.NewNibiruTestAppAndContext)
+
+// setup returns the shared app and a context on its own branch of the genesis
+// state. The branch is never written back, so tests cannot see each other's
+// changes. A test that commits blocks needs its own app.
 func setup() (*app.NibiruApp, keeper.Keeper, sdk.Context) {
-	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
-	return nibiru, nibiru.SudoKeeper, ctx
+	nibiru, genesis := genesisApp()
+	return nibiru, nibiru.SudoKeeper, testapp.BranchState(genesis)
 }
 
 func (s *Suite) TestGenesis() {
