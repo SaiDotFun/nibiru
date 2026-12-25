@@ -17,7 +17,9 @@ package lthash
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -50,6 +52,19 @@ func Decode(b []byte) (Summary, error) {
 		return Summary{}, fmt.Errorf("%w: summary has %d bytes, want %d", flat.ErrCorrupt, len(b), Size)
 	}
 	return Summary(b), nil
+}
+
+// MarshalText encodes the summary as hex.
+func (s Summary) MarshalText() ([]byte, error) { return hex.AppendEncode(nil, s[:]), nil }
+
+// UnmarshalText is the inverse of MarshalText.
+func (s *Summary) UnmarshalText(text []byte) error {
+	b, err := hex.DecodeString(string(text))
+	if err != nil {
+		return err
+	}
+	*s, err = Decode(b)
+	return err
 }
 
 // Add includes a live record. A nil value is a present empty value.
@@ -114,7 +129,7 @@ func (s *Summary) Checksum() (sum [32]byte) {
 	w := getWorker()
 	defer workers.Put(w)
 	w.hash.Reset()
-	w.hash.Write(s[:])
+	_, _ = w.hash.Write(s[:]) // never fails
 	w.hash.Sum(sum[:0])
 	return sum
 }
@@ -162,9 +177,10 @@ func (w *worker) expand(store string, key, value []byte) {
 	b = binary.BigEndian.AppendUint64(b, uint64(len(value)))
 	w.head = b
 	w.hash.Reset()
-	w.hash.Write(b)
-	w.hash.Write(value)
-	w.hash.XOF().Read(w.lanes[:])
+	// Writes never fail, and a read fails only at the end of the 2^64-byte output.
+	_, _ = w.hash.Write(b)
+	_, _ = w.hash.Write(value)
+	_, _ = w.hash.XOF().Read(w.lanes[:])
 }
 
 // Builder computes a summary from a store's records in ascending key order,
@@ -210,7 +226,12 @@ func Scan(r flat.Reader, store string) (sum Summary, err error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	parts := make([]Summary, runtime.GOMAXPROCS(0))
+	return scan(context.Background(), it, store, runtime.GOMAXPROCS(0))
+}
+
+// scan reads it to the end, hashing on workers goroutines, and closes it.
+func scan(ctx context.Context, it flat.Iterator, store string, workers int) (sum Summary, err error) {
+	parts := make([]Summary, workers)
 	batches := make(chan []flat.Change)
 	var wg sync.WaitGroup
 	for i := range parts {
@@ -220,7 +241,7 @@ func Scan(r flat.Reader, store string) (sum Summary, err error) {
 			}
 		})
 	}
-	err = readBatches(it, store, batches)
+	err = readBatches(ctx, it, store, batches)
 	close(batches)
 	wg.Wait()
 	if err := errors.Join(err, it.Close()); err != nil {
@@ -233,9 +254,12 @@ func Scan(r flat.Reader, store string) (sum Summary, err error) {
 }
 
 // readBatches sends every record as an insertion, copied out of the iterator.
-func readBatches(it flat.Iterator, store string, batches chan<- []flat.Change) error {
+func readBatches(ctx context.Context, it flat.Iterator, store string, batches chan<- []flat.Change) error {
 	var last []byte
 	for first := true; it.Valid(); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		batch := make([]flat.Change, 0, scanBatchRecords)
 		buf := make([]byte, 0, scanBatchBytes)
 		for ; it.Valid() && len(batch) < scanBatchRecords && len(buf) < scanBatchBytes; it.Next() {
@@ -268,9 +292,13 @@ func Verify(r flat.Reader, want map[string]Summary) error {
 			return fmt.Errorf("store %q: %w", store, err)
 		}
 		if stored := want[store]; got != stored {
-			return fmt.Errorf("%w: store %q at height %d: records give checksum %x, the stored summary %x",
-				flat.ErrCorrupt, store, r.Height(), got.Checksum(), stored.Checksum())
+			return fmt.Errorf("height %d: %w", r.Height(), mismatch(store, got, stored))
 		}
 	}
 	return nil
+}
+
+func mismatch(store string, got, stored Summary) error {
+	return fmt.Errorf("%w: store %q: records give checksum %x, the stored summary %x",
+		flat.ErrCorrupt, store, got.Checksum(), stored.Checksum())
 }

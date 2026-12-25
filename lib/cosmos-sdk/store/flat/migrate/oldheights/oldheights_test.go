@@ -1,0 +1,112 @@
+//go:build pebbledb
+
+package oldheights_test
+
+import (
+	"context"
+	"math/rand"
+	"testing"
+	"time"
+
+	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
+	dbm "github.com/cometbft/cometbft-db"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/oldheights"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+)
+
+var keys = []types.StoreKey{types.NewKVStoreKey("bank"), types.NewKVStoreKey("wasm")}
+
+type store interface {
+	types.CommitMultiStore
+	SetCommitHeader(tmproto.Header)
+}
+
+func load(t *testing.T, s store, opts pruningtypes.PruningOptions) {
+	t.Helper()
+	s.SetPruning(opts)
+	for _, key := range keys {
+		s.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
+	}
+	require.NoError(t, s.LoadLatestVersion())
+}
+
+func commit(t *testing.T, s store) {
+	t.Helper()
+	h := s.LastCommitID().Version + 1
+	rng := rand.New(rand.NewSource(h))
+	for _, key := range keys {
+		for range 6 {
+			k, kv := []byte{1, byte(rng.Intn(16))}, s.GetKVStore(key)
+			if rng.Intn(4) == 0 {
+				kv.Delete(k)
+			} else {
+				kv.Set(k, []byte{byte(h), byte(rng.Int())})
+			}
+		}
+	}
+	s.SetCommitHeader(tmproto.Header{Height: h, Time: time.Unix(h, 0).UTC()})
+	require.Equal(t, h, s.Commit().Version)
+}
+
+func TestInteriorGap(t *testing.T) {
+	ctx := context.Background()
+	logger := log.NewNopLogger()
+	opts := pruningtypes.NewPruningOptions(pruningtypes.PruningNothing)
+	old := dbm.NewMemDB()
+	iavl := rootmulti.NewStore(old, logger)
+	load(t, iavl, opts)
+	for range 5 {
+		commit(t, iavl)
+	}
+	dst, err := dbm.NewPebbleDBWithOpts("flat", "", &pebble.Options{FS: vfs.NewMem()})
+	require.NoError(t, err)
+	defer dst.Close()
+	db := dst.DB()
+	_, err = live.Import(ctx, old, dst, live.Options{Height: 5})
+	require.NoError(t, err)
+	_, err = multi.Adopt(db, 5, time.Unix(5, 0).UTC())
+	require.NoError(t, err)
+	node := multi.NewStore(db, logger)
+	load(t, node, opts)
+	commit(t, node)
+	require.NoError(t, node.Close())
+	audit := func() oldheights.Report {
+		r, err := oldheights.Check(ctx, db, old)
+		require.NoError(t, err)
+		require.NotEmpty(t, r.Blockers)
+		return r
+	}
+	require.Equal(t, []int64{1, 4}, audit().NeedsIAVL)
+	require.NoError(t, backfill.Run(ctx, backfill.Config{Source: old, Dest: db, Workers: 1}))
+	r := audit()
+	require.EqualValues(t, 1, r.Verified, "%+v", r)
+	require.Empty(t, r.NeedsIAVL)
+	raw, c, err := db.Get(history.CommitInfoKey(6))
+	require.NoError(t, err)
+	original := append([]byte(nil), raw...)
+	require.NoError(t, c.Close())
+	var info types.CommitInfo
+	require.NoError(t, info.Unmarshal(original))
+	info.StoreInfos = info.StoreInfos[:1]
+	broken, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, db.Set(history.CommitInfoKey(6), broken, pebble.Sync))
+	require.Zero(t, audit().Verified)
+	require.NoError(t, db.Set(history.CommitInfoKey(6), original, pebble.Sync))
+	require.NoError(t, db.Delete(history.CommitInfoKey(3), pebble.Sync))
+	r = audit()
+	require.EqualValues(t, 1, r.Published)
+	require.EqualValues(t, 4, r.Verified)
+	require.Equal(t, []int64{1, 3}, r.NeedsIAVL)
+}

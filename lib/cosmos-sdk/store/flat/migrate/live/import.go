@@ -29,6 +29,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	gogotypes "github.com/cosmos/gogoproto/types"
@@ -37,6 +38,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlnode"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -86,9 +88,10 @@ type StoreResult struct {
 // Height, which the header at Height+1 carries. Compare them before trusting a
 // source that came from elsewhere.
 type Result struct {
-	Height  int64         `json:"height"`
-	AppHash []byte        `json:"app_hash"`
-	Stores  []StoreResult `json:"stores"` // ascending name order, empty stores included
+	Height    int64         `json:"height"`
+	AppHash   []byte        `json:"app_hash"`
+	Timestamp time.Time     `json:"timestamp"` // block time recorded by the source
+	Stores    []StoreResult `json:"stores"`    // ascending name order, empty stores included
 }
 
 // Completed returns the result of a finished import, or nil if dst has none.
@@ -108,7 +111,7 @@ func Completed(dst dbm.DB) (*Result, error) {
 // hold an earlier import of the same commit. It returns at once if that import
 // is complete.
 func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result, error) {
-	info, err := begin(src, dst, opts.Height)
+	info, err := loadSource(src, dst, opts.Height, true)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +160,13 @@ func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result,
 // begin returns the commit info being imported. The first call for a flat
 // database records it there, so a restart continues with the same height even if
 // the source has moved on.
-func begin(src Source, dst dbm.DB, height int64) (*storetypes.CommitInfo, error) {
+// VerifySource checks the recorded IAVL commit without starting a new import.
+func VerifySource(src Source, dst dbm.DB) error {
+	_, err := loadSource(src, dst, 0, false)
+	return err
+}
+
+func loadSource(src Source, dst dbm.DB, height int64, allowNew bool) (*storetypes.CommitInfo, error) {
 	started, err := dst.Get(flat.MetaKey(metaSource))
 	if err != nil {
 		return nil, err
@@ -170,8 +179,14 @@ func begin(src Source, dst dbm.DB, height int64) (*storetypes.CommitInfo, error)
 		if height != 0 && height != info.Version {
 			return nil, fmt.Errorf("flat database holds an import of height %d, not %d", info.Version, height)
 		}
+		if info.Version <= 0 {
+			return nil, fmt.Errorf("%w: invalid import height %d", flat.ErrCorrupt, info.Version)
+		}
 		height = info.Version
 	} else {
+		if !allowNew {
+			return nil, errors.New("flat database has no recorded import source")
+		}
 		it, err := dst.Iterator(nil, nil)
 		if err != nil {
 			return nil, err
@@ -202,7 +217,7 @@ func begin(src Source, dst dbm.DB, height int64) (*storetypes.CommitInfo, error)
 		return nil, err
 	}
 	if raw == nil {
-		return nil, fmt.Errorf("the source has no commit info for height %d", height)
+		return nil, fmt.Errorf("%w: no commit info for height %d", ErrIncomplete, height)
 	}
 	if started != nil && !bytes.Equal(raw, started) {
 		return nil, fmt.Errorf("the source's commit at height %d is not the one this import started from", height)
@@ -320,6 +335,11 @@ func (im *importer) run(ctx context.Context, phase string, want byte, do func(co
 	return group.Wait()
 }
 
+// ErrIncomplete means that the source lacks part of the height, usually because
+// a running node has pruned it. An import of that height cannot finish.
+var ErrIncomplete = errors.New("the source does not have the complete height; " +
+	"import a newer one into an empty database, from a checkpoint or snapshot if the node runs")
+
 // errMismatch means that copied records are not the source tree's.
 var errMismatch = fmt.Errorf("%w: records differ from the source tree", flat.ErrCorrupt)
 
@@ -425,6 +445,11 @@ func (im *importer) verify(ctx context.Context, j *job) error {
 
 // check compares the flat records with the source tree and recomputes the
 // summary from what the flat database returns.
+//
+// Reading each leaf by its hash is most of the work. The fast index gives the
+// one field a leaf's hash needs beyond the flat record, its version. If the hash
+// of the two equals the one in the parent, the record is proven without reading
+// the leaf. A wrong version cannot pass, so the index needs no trust here.
 func (im *importer) check(ctx context.Context, j *job) error {
 	it, err := im.dst.Iterator(j.liveRange())
 	if err != nil {
@@ -435,8 +460,36 @@ func (im *importer) check(ctx context.Context, j *job) error {
 	mismatch := func(key []byte) error {
 		return fmt.Errorf("%w: store %q at key %X", errMismatch, j.store, key)
 	}
+	fast, err := j.fastIndex()
+	if err != nil {
+		return err
+	}
+	if fast != nil {
+		defer fast.Close()
+	}
 	var summary lthash.Summary
-	err = j.walk(ctx, func(key, value []byte) error {
+	proven := func(hash []byte) (bool, error) {
+		if err := ctx.Err(); err != nil || fast == nil || !it.Valid() {
+			return false, err
+		}
+		key, value := it.Key()[len(prefix):], it.Value()
+		for ; fast.Valid(); fast.Next() {
+			fastKey, version, _, ok := j.fastEntry(fast)
+			if order := bytes.Compare(fastKey, key); ok && order < 0 {
+				continue // the tree supplied this record
+			} else if !ok || order > 0 {
+				return false, nil
+			}
+			if sum := iavlnode.LeafHash(version, key, value); !bytes.Equal(sum[:], hash) {
+				return false, nil
+			}
+			summary.Add(j.store, key, value)
+			it.Next()
+			return true, nil
+		}
+		return false, fast.Error()
+	}
+	err = j.walkUnless(ctx, proven, func(key, value []byte) error {
 		if !it.Valid() {
 			if err := it.Error(); err != nil {
 				return err
@@ -469,7 +522,7 @@ func (im *importer) check(ctx context.Context, j *job) error {
 // publish writes the summaries, the served height and the result, and removes
 // the progress markers, in one synced batch.
 func (im *importer) publish(info *storetypes.CommitInfo, appHash []byte) (*Result, error) {
-	res := &Result{Height: info.Version, AppHash: appHash}
+	res := &Result{Height: info.Version, AppHash: appHash, Timestamp: info.Timestamp}
 	batch := im.dst.NewBatch()
 	defer func() { _ = batch.Close() }()
 	jobs := im.jobs

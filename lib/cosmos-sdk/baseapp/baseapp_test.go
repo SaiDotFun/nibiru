@@ -2,6 +2,7 @@ package baseapp_test
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"testing"
 	"time"
@@ -137,22 +138,31 @@ func NewBaseAppSuiteWithSnapshots(t *testing.T, cfg SnapshotsConfig, opts ...fun
 		suite.baseApp.EndBlock(sdk.RequestEndBlock{Height: height})
 		suite.baseApp.Commit()
 
-		// wait for snapshot to be taken, since it happens asynchronously
+		// The snapshot is taken and old ones are pruned asynchronously. Wait for
+		// both: a snapshot due while either is in progress is skipped.
 		if cfg.snapshotInterval > 0 && uint64(height)%cfg.snapshotInterval == 0 {
 			start := time.Now()
 			for {
-				if time.Since(start) > snapshotTimeout {
-					t.Fatalf("timed out waiting for snapshot after %v", snapshotTimeout)
-				}
+				require.Less(t, time.Since(start), snapshotTimeout, "waiting for the snapshot and the prune at height %d", height)
 
 				snapshot, err := snapshotStore.Get(uint64(height), snapshottypes.CurrentFormat)
 				require.NoError(t, err)
 
-				if snapshot != nil {
-					break
+				stored, err := snapshotStore.List()
+				require.NoError(t, err)
+
+				// The manager itself must delete the old snapshots; 0 keeps them all.
+				pruned := cfg.snapshotKeepRecent == 0 || len(stored) <= int(cfg.snapshotKeepRecent)
+				if snapshot != nil && pruned {
+					// This deletes nothing. It conflicts while the manager is busy.
+					_, err = suite.baseApp.SnapshotManager().Prune(math.MaxUint32)
+					if err == nil {
+						break
+					}
+					require.ErrorIs(t, err, sdkerrors.ErrConflict)
 				}
 
-				time.Sleep(100 * time.Millisecond)
+				time.Sleep(5 * time.Millisecond)
 			}
 		}
 	}
@@ -213,15 +223,17 @@ func TestLoadVersion(t *testing.T) {
 	lastID := app.LastCommitID()
 	require.Equal(t, int64(0), lastHeight)
 	require.Equal(t, emptyCommitID, lastID)
+	require.Zero(t, getCheckStateCtx(app).BlockHeight())
 
 	// execute a block, collect commit ID
-	header := tmproto.Header{Height: 1}
+	first := tmproto.Header{Height: 1, Time: time.Unix(123, 0).UTC()}
+	header := first
 	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	res := app.Commit()
 	commitID1 := storetypes.CommitID{Version: 1, Hash: res.Data}
 
 	// execute a block, collect commit ID
-	header = tmproto.Header{Height: 2}
+	header = tmproto.Header{Height: 2, Time: time.Unix(124, 0).UTC()}
 	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	res = app.Commit()
 	commitID2 := storetypes.CommitID{Version: 2, Hash: res.Data}
@@ -234,6 +246,8 @@ func TestLoadVersion(t *testing.T) {
 	require.Nil(t, err)
 
 	testLoadVersionHelper(t, app, int64(2), commitID2)
+	require.Equal(t, header.Height, getCheckStateCtx(app).BlockHeight())
+	require.Equal(t, header.Time, getCheckStateCtx(app).BlockTime())
 
 	// Reload with LoadVersion, see if you can commit the same block and get
 	// the same result.
@@ -242,6 +256,8 @@ func TestLoadVersion(t *testing.T) {
 	require.Nil(t, err)
 
 	testLoadVersionHelper(t, app, int64(1), commitID1)
+	require.Equal(t, first.Height, getCheckStateCtx(app).BlockHeight())
+	require.Equal(t, first.Time, getCheckStateCtx(app).BlockTime())
 
 	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	app.Commit()

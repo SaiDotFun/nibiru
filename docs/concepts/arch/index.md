@@ -71,7 +71,7 @@ Production-grade modules imported from the Cosmos-SDK:
 | Module | Active?   | Description |
 | --- | --- | --- |
 |  [auth][cosmos-x-auth]    |  ✔️ | Authentication of accounts and transactions for Cosmos SDK application. |
-|  [authz][cosmos-x-authz]    |  ✔️ | Authorization for accounts to perform actions on behalf of other accounts. |
+|  [authz][cosmos-x-authz]    |  ✖️ | Disabled. Grant queries return empty lists. |
 |  [bank][cosmos-x-bank]    |  ✔️ | Token transfer functionalities. |
 |  [base][cosmos-x-base]    |  ✔️ |
 |  [capability][cosmos-x-capability]  |  ✔️ | Object capability implementation. |
@@ -79,7 +79,7 @@ Production-grade modules imported from the Cosmos-SDK:
 |  [crypto][cosmos-x-crypto]  |  ✔️ |
 |  [distribution][cosmos-x-distribution]  |  ✔️ | Fee distribution, and staking token provision distribution. |
 |  [evidence][cosmos-x-evidence]  |  ✔️ | Evidence handling for double signing, misbehaviour, etc. |
-|  [feegrant][cosmos-x-feegrant]  |  ✔️ |
+|  [feegrant][cosmos-x-feegrant]  |  ✖️ | Fee sponsorship ends at retirement.
 |  [genutil][cosmos-x-genutil]  |  ✔️ |
 |  [gov][cosmos-x-gov]  |  ✔️ | On-chain proposals and voting. |
 |  [mint][cosmos-x-mint]  |  ✔️ | Creation of tokens native to the chain. |
@@ -91,7 +91,7 @@ Production-grade modules imported from the Cosmos-SDK:
 |  [vesting][cosmos-x-vesting]  |  ✔️ |
 
 [cosmos-x-auth]: ./cosmos-sdk/auth
-[cosmos-x-authz]: ./cosmos-sdk/authz
+[cosmos-x-authz]: ./advanced/cosmos-sdk/authz.md
 [cosmos-x-bank]: ./cosmos-sdk/bank
 [cosmos-x-base]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/base
 [cosmos-x-capability]: ./cosmos-sdk/capability
@@ -99,7 +99,7 @@ Production-grade modules imported from the Cosmos-SDK:
 [cosmos-x-crypto]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/crypto
 [cosmos-x-distribution]: ./cosmos-sdk/distribution
 [cosmos-x-evidence]: ./cosmos-sdk/evidence
-[cosmos-x-feegrant]: ./cosmos-sdk/feegrant
+[cosmos-x-feegrant]: ./advanced/cosmos-sdk/feegrant.md
 [cosmos-x-genutil]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/genutil
 [cosmos-x-gov]: ./cosmos-sdk/gov
 [cosmos-x-mint]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/mint

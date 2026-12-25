@@ -19,7 +19,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
@@ -33,6 +33,8 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
+	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
@@ -45,7 +47,7 @@ const (
 // recordChain commits blocks with bank transfers, a failing transfer and EVM
 // contract deployments through the real block executor. It returns the
 // databases a node would have left behind and the results of the last block.
-func recordChain(t *testing.T) (Chain, *types.GenesisDoc, *abci.ResponseFinalizeBlock) {
+func recordChain(t *testing.T) (Chain, *cmttypes.GenesisDoc, *abci.ResponseFinalizeBlock) {
 	t.Helper()
 	bankKey, ethAcc := secp256k1.GenPrivKey(), evmtest.NewEthPrivAcc()
 	sender := sdk.AccAddress(bankKey.PubKey().Address())
@@ -68,26 +70,43 @@ func recordChain(t *testing.T) (Chain, *types.GenesisDoc, *abci.ResponseFinalize
 		bank.Supply = bank.Supply.Add(coins...)
 	}
 	gen[banktypes.ModuleName] = cdc.MustMarshalJSON(&bank)
+
+	// A validator that is bonded in genesis has no signing info unless the
+	// slashing genesis carries it.
+	var staking stakingtypes.GenesisState
+	cdc.MustUnmarshalJSON(gen[stakingtypes.ModuleName], &staking)
+	require.NoError(t, staking.UnpackInterfaces(template.InterfaceRegistry()))
+	slashing := slashingtypes.DefaultGenesisState()
+	for _, val := range staking.Validators {
+		cons, err := val.GetConsAddr()
+		require.NoError(t, err)
+		slashing.SigningInfos = append(slashing.SigningInfos, slashingtypes.SigningInfo{
+			Address: cons.String(),
+			ValidatorSigningInfo: slashingtypes.NewValidatorSigningInfo(
+				cons, 0, 0, time.Unix(0, 0).UTC(), false, 0),
+		})
+	}
+	gen[slashingtypes.ModuleName] = cdc.MustMarshalJSON(slashing)
+
 	appState, err := json.Marshal(gen)
 	require.NoError(t, err)
 
-	params := types.ConsensusParamsFromProto(*sims.DefaultConsensusParams)
-	genesis := &types.GenesisDoc{
+	genesis := &cmttypes.GenesisDoc{
 		ChainID: testChainID, GenesisTime: time.Now().UTC(),
-		ConsensusParams: &params, AppState: appState,
+		ConsensusParams: cmttypes.DefaultConsensusParams(), AppState: appState,
 	}
 	require.NoError(t, genesis.ValidateAndComplete())
 
 	side := openSide("source", t.TempDir(), testChainID, dbm.NewMemDB())
 	res, err := InitChain(side, genesis)
 	require.NoError(t, err)
-	vals, err := types.PB2TM.ValidatorUpdates(res.Validators)
+	vals, err := cmttypes.PB2TM.ValidatorUpdates(res.Validators)
 	require.NoError(t, err)
 
 	state, err := sm.MakeGenesisState(genesis)
 	require.NoError(t, err)
-	state.Validators = types.NewValidatorSet(vals)
-	state.NextValidators = types.NewValidatorSet(vals).CopyIncrementProposerPriority(1)
+	state.Validators = cmttypes.NewValidatorSet(vals)
+	state.NextValidators = cmttypes.NewValidatorSet(vals).CopyIncrementProposerPriority(1)
 	state.AppHash = res.AppHash
 	states := sm.NewStore(dbm.NewMemDB(), sm.StoreOptions{})
 	require.NoError(t, states.Save(state))
@@ -101,7 +120,7 @@ func recordChain(t *testing.T) (Chain, *types.GenesisDoc, *abci.ResponseFinalize
 		&mempool.NopMempool{}, sm.EmptyEvidencePool{}, blocks)
 
 	txConfig := side.App.GetTxConfig()
-	send := func(sequence uint64, amount int64) types.Tx {
+	send := func(sequence uint64, amount int64) cmttypes.Tx {
 		msg := &banktypes.MsgSend{
 			FromAddress: sender.String(), ToAddress: ethAcc.NibiruAddr.String(),
 			Amount: sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, amount)),
@@ -115,7 +134,7 @@ func recordChain(t *testing.T) (Chain, *types.GenesisDoc, *abci.ResponseFinalize
 		return bz
 	}
 	ethChainID := appconst.GetEthChainID(testChainID)
-	deploy := func(nonce uint64) types.Tx {
+	deploy := func(nonce uint64) cmttypes.Tx {
 		key, err := ethAcc.PrivKey.ToECDSA()
 		require.NoError(t, err)
 		signed, err := gethcore.SignNewTx(key, gethcore.LatestSignerForChainID(ethChainID),
@@ -134,22 +153,22 @@ func recordChain(t *testing.T) (Chain, *types.GenesisDoc, *abci.ResponseFinalize
 		return bz
 	}
 
-	lastCommit := &types.Commit{}
+	lastCommit := &cmttypes.Commit{}
 	for height := int64(1); height <= tip; height++ {
 		sequence := uint64(height-1) * 2
-		txs := []types.Tx{
+		txs := []cmttypes.Tx{
 			send(sequence, 5), send(sequence+1, 1e15), deploy(uint64(height - 1)),
 		}
 		block, err := state.MakeBlock(height, txs, lastCommit, nil,
 			state.Validators.GetProposer().Address)
 		require.NoError(t, err)
-		parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+		parts, err := block.MakePartSet(cmttypes.BlockPartSizeBytes)
 		require.NoError(t, err)
-		id := types.BlockID{Hash: block.Hash(), PartSetHeader: parts.Header()}
-		commit := &types.Commit{Height: height, BlockID: id}
+		id := cmttypes.BlockID{Hash: block.Hash(), PartSetHeader: parts.Header()}
+		commit := &cmttypes.Commit{Height: height, BlockID: id}
 		for _, val := range state.Validators.Validators {
-			commit.Signatures = append(commit.Signatures, types.CommitSig{
-				BlockIDFlag: types.BlockIDFlagCommit, ValidatorAddress: val.Address,
+			commit.Signatures = append(commit.Signatures, cmttypes.CommitSig{
+				BlockIDFlag: cmttypes.BlockIDFlagCommit, ValidatorAddress: val.Address,
 				Timestamp: block.Time.Add(time.Second), Signature: make([]byte, 64),
 			})
 		}

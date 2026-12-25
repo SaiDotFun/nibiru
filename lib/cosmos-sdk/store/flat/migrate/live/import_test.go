@@ -516,7 +516,7 @@ func TestImportRefusals(t *testing.T) {
 
 	dst := dbm.NewMemDB()
 	_, err := Import(ctx, c.db, dst, Options{Height: 9})
-	require.ErrorContains(t, err, "no commit info for height 9")
+	require.ErrorIs(t, err, ErrIncomplete)
 	keys, _ := dump(t, dst)
 	require.Empty(t, keys, "a refused import must leave no trace")
 
@@ -569,6 +569,45 @@ func TestImportSkipsListedMemoryStores(t *testing.T) {
 	_, err = Import(context.Background(), c.db, dst, Options{})
 	require.NoError(t, err)
 	requireImported(t, c, dst, 3)
+}
+
+// countingSource counts tree nodes read.
+type countingSource struct {
+	Source
+	nodes atomic.Int64
+}
+
+func (s *countingSource) Get(key []byte) ([]byte, error) {
+	if bytes.HasPrefix(key, []byte("s/k:wasm/n")) {
+		s.nodes.Add(1)
+	}
+	return s.Source.Get(key)
+}
+
+// With a current fast index, most leaves are proven without being read.
+func TestVerifyReadsFewLeaves(t *testing.T) {
+	reads := map[bool]int64{}
+	var records int64
+	for _, fast := range []bool{true, false} {
+		c := newChain(t, dbm.NewMemDB(), fast)
+		c.commitTo(10)
+		records = int64(len(c.states[10]["wasm"]))
+		src := &countingSource{Source: c.db}
+		dst := dbm.NewMemDB()
+		_, err := Import(context.Background(), src, dst, Options{
+			Workers: 1, shardRecords: testShard,
+			Progress: func(p Progress) {
+				if p.Phase == "copy" && p.Done == p.Total {
+					src.nodes.Store(0)
+				}
+			},
+		})
+		require.NoError(t, err)
+		requireImported(t, c, dst, 10)
+		reads[fast] = src.nodes.Load()
+	}
+	require.GreaterOrEqual(t, reads[false], 2*records-20)
+	require.Less(t, reads[true], records*3/2)
 }
 
 func TestShardsCoverTheTreeInOrder(t *testing.T) {
