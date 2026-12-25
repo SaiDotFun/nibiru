@@ -21,7 +21,7 @@ func (c Coverage) has(height int64) bool { return c.First <= height && height <=
 // may grow or shrink while requests run. At must return an error when the
 // height was pruned after Coverage was read.
 type Source[V any] struct {
-	Coverage func() Coverage
+	Coverage func() (Coverage, error)
 	At       func(height int64) (V, error)
 }
 
@@ -37,14 +37,20 @@ type Router[V any] struct {
 // key that is missing from the view did not exist at that height.
 func (r Router[V]) At(height int64) (V, error) {
 	var none V
-	flatCov := r.Flat.Coverage()
+	flatCov, err := r.Flat.Coverage()
+	if err != nil {
+		return none, err
+	}
 	if height > flatCov.Last {
 		return none, fmt.Errorf("%w: %d, tip is %d", flat.ErrFutureHeight, height, flatCov.Last)
 	}
 	if flatCov.has(height) {
 		return r.Flat.At(height)
 	}
-	frozen := r.Frozen.Coverage()
+	frozen, err := r.Frozen.Coverage()
+	if err != nil {
+		return none, err
+	}
 	switch {
 	case frozen.has(height):
 		return r.Frozen.At(height)
