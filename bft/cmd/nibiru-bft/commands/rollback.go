@@ -52,6 +52,11 @@ be done multiple times.
 // at height n - 1. Note state here refers to CometBFT state not application state.
 // Returns the latest state height and app hash alongside an error if there was one.
 func RollbackState(config *cfg.Config, removeBlock bool) (int64, []byte, error) {
+	return RollbackStateWithPreflight(config, removeBlock, nil)
+}
+
+// RollbackStateWithPreflight lets an application reject the rollback before BFT state changes.
+func RollbackStateWithPreflight(config *cfg.Config, removeBlock bool, check func(int64) error) (int64, []byte, error) {
 	// use the parsed config to load the block and state store
 	blockStore, stateStore, err := loadStateAndBlockStore(config)
 	if err != nil {
@@ -63,7 +68,7 @@ func RollbackState(config *cfg.Config, removeBlock bool) (int64, []byte, error) 
 	}()
 
 	// rollback the last state
-	return state.Rollback(blockStore, stateStore, removeBlock)
+	return state.RollbackWithPreflight(blockStore, stateStore, removeBlock, check)
 }
 
 func loadStateAndBlockStore(config *cfg.Config) (*store.BlockStore, state.Store, error) {
