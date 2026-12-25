@@ -3,6 +3,7 @@
 package flatshadow
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -42,7 +43,15 @@ func TestScheduledReplay(t *testing.T) {
 	}
 	plan := upgradetypes.Plan{Name: scheduledName, Height: switchAt, Info: "trial"}
 	n.schedule(plan)
-	n.blocks(switchAt - 3)
+	n.blocks(2)
+	prep := time.Now()
+	shadow := n.start()
+	n.blocks(1)
+	n.waitFor(shadow)
+	n.blocks(switchAt - 6)
+	n.waitFor(shadow)
+	require.NoError(t, shadow.Stop())
+	t.Logf("preparation through height %d including three blocks=%s", n.height, time.Since(prep))
 	last := n.app.LastCommitID()
 	raw, err := json.Marshal(plan)
 	require.NoError(t, err)
@@ -51,11 +60,38 @@ func TestScheduledReplay(t *testing.T) {
 	var states [2][]string
 	var results [2]*abci.ResponseFinalizeBlock
 	var roots [2][]byte
-	for _, mode := range []string{"iavl", "direct"} {
+	var flatRoots [2][]byte
+	for _, mode := range []string{"iavl", "direct", "staged", "resumed"} {
 		r := n.in(t.TempDir())
-		require.NoError(t, os.CopyFS(r.dir, os.DirFS(n.dir)))
+		if mode == "iavl" || mode == "direct" {
+			require.NoError(t, os.CopyFS(filepath.Join(r.dir, "application.db"), os.DirFS(filepath.Join(n.dir, "application.db"))))
+			require.NoError(t, os.WriteFile(filepath.Join(r.dir, upgradetypes.UpgradeInfoFilename), raw, 0600))
+		} else {
+			require.NoError(t, os.CopyFS(r.dir, os.DirFS(n.dir)))
+		}
+		if mode == "resumed" {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			atStep = func(step string) {
+				if step == "comparing" {
+					cancel()
+				}
+			}
+			flat, err := r.chooseReplay(ctx)
+			atStep = func(string) {}
+			require.ErrorIs(t, err, context.Canceled)
+			require.False(t, flat)
+		}
+		var compared bool
+		atStep = func(step string) {
+			if step == "comparing" {
+				compared = true
+			}
+		}
 		start := time.Now()
 		closeStore := r.openReplay(mode != "iavl")
+		atStep = func(string) {}
+		require.Equal(t, mode != "iavl", compared)
 		require.Equal(t, last, r.app.LastCommitID())
 		var scan time.Duration
 		for i := range 2 {
@@ -99,14 +135,31 @@ func TestScheduledReplay(t *testing.T) {
 				require.Equal(t, results[i], res)
 				require.Equal(t, states[i], state)
 				require.NotEqual(t, roots[i], root)
+				if mode == "direct" {
+					flatRoots[i] = root
+				} else {
+					require.Equal(t, flatRoots[i], root)
+				}
 			}
 			scan += time.Since(end)
 		}
+		final := r.app.LastCommitID()
 		closeStore()
 		if mode == "direct" {
 			require.EqualValues(t, switchAt-1, r.importedAt())
+		} else if mode != "iavl" {
+			require.EqualValues(t, 5, r.importedAt())
+		}
+		if mode != "iavl" {
+			closeAgain := r.openReplay(true)
+			require.Equal(t, final, r.app.LastCommitID())
+			closeAgain()
 		}
 	}
+}
+
+func (n *node) chooseReplay(ctx context.Context) (bool, error) {
+	return ChooseScheduled(ctx, n.dir, false, nil, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger())
 }
 
 func (n *node) openReplay(useFlat bool) func() {
@@ -117,7 +170,7 @@ func (n *node) openReplay(useFlat bool) func() {
 		n.app = app.NewNibiruApp(logger, n.db, nil, true, sims.EmptyAppOptions{})
 		return func() { require.NoError(t, n.db.Close()) }
 	}
-	flat, err := ChooseScheduled(t.Context(), n.dir, false, nil, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, logger)
+	flat, err := n.chooseReplay(t.Context())
 	require.NoError(t, err)
 	require.True(t, flat)
 	db, err := OpenStore(n.dir, false, logger)
