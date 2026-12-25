@@ -1,6 +1,7 @@
 package flatshadow
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,7 +83,11 @@ func committedPlan(db dbm.DB) (plan upgradetypes.Plan, err error) {
 	return planAt(db, height)
 }
 
-func planAt(db dbm.DB, height int64) (plan upgradetypes.Plan, err error) {
+func planAt(db dbm.DB, height int64) (upgradetypes.Plan, error) {
+	return readPlan(db, height, "", nil)
+}
+
+func readPlan(db dbm.DB, height int64, name string, done *int64) (plan upgradetypes.Plan, err error) {
 	defer func() {
 		// IAVL panics if a running node prunes the height meanwhile.
 		if p := recover(); p != nil {
@@ -111,6 +116,31 @@ func planAt(db dbm.DB, height int64) (plan upgradetypes.Plan, err error) {
 	}
 	upgrades := store.GetCommitKVStore(upgradeKey)
 	contract := upgrades.Get(upgradeContractKey)
+	if done != nil {
+		// Both the native keeper and the contract key completions by height then name.
+		// The contract uses a length-prefixed namespace and a length-prefixed u64.
+		var records types.KVStore = upgrades
+		prefix := []byte{upgradetypes.DoneByte}
+		if contract != nil {
+			records = store.GetCommitKVStore(wasmKey)
+			prefix = append(wasmtypes.GetContractStorePrefix(contract), []byte("\x00\x09completed\x00\x08")...)
+		}
+		it := types.KVStorePrefixIterator(records, prefix)
+		defer it.Close()
+		for ; it.Valid(); it.Next() {
+			key := it.Key()[len(prefix):]
+			if len(key) < 9 {
+				return plan, fmt.Errorf("invalid upgrade completion key")
+			}
+			if string(key[8:]) == name {
+				*done = int64(binary.BigEndian.Uint64(key[:8]))
+				if *done < 2 || *done > height {
+					return plan, fmt.Errorf("invalid completed height %d", *done)
+				}
+				break
+			}
+		}
+	}
 	if contract == nil {
 		return plan, plan.Unmarshal(upgrades.Get(upgradetypes.PlanKey()))
 	}

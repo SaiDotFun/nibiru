@@ -4,6 +4,7 @@ package flatshadow
 
 import (
 	"encoding/json"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,4 +134,18 @@ func TestActivationStaysIAVL(t *testing.T) {
 			require.NoDirExists(t, filepath.Join(n.dir, "flat.db"))
 		})
 	}
+}
+
+func TestActivationPrunedNoPlan(t *testing.T) {
+	n := newNode(t)
+	defer n.db.Close()
+	n.app.CommitMultiStore().SetPruning(pruningtypes.NewPruningOptions(pruningtypes.PruningEverything))
+	n.blocks(25)
+	_, err := planAt(n.db, 2)
+	require.Error(t, err)
+	source, err := openSource(n.db, log.NewNopLogger())
+	require.NoError(t, err)
+	height, err := authorize(n.dir, source, nil)
+	require.NoError(t, err)
+	require.Zero(t, height)
 }

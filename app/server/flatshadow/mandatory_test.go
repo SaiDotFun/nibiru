@@ -98,7 +98,13 @@ func TestMandatoryReplay(t *testing.T) {
 			case "past":
 				old := r.in(r.dir)
 				old.openDB()
+				// Reproduce a predecessor that registered the ordinary IAVL handler.
+				app.Upgrades = slices.Clone(successor)
+				for i := range app.Upgrades {
+					app.Upgrades[i].FlatStore = nil
+				}
 				old.app = app.NewNibiruApp(log.NewNopLogger(), old.db, nil, true, sims.EmptyAppOptions{})
+				app.Upgrades = successor
 				old.blocks(2)
 				require.NoError(t, old.db.Close())
 				move(file)
@@ -152,7 +158,13 @@ func TestMandatoryReplay(t *testing.T) {
 			case "history-mismatch":
 				old := r.in(r.dir)
 				old.openDB()
+				// Reproduce a predecessor that registered the ordinary IAVL handler.
+				app.Upgrades = slices.Clone(successor)
+				for i := range app.Upgrades {
+					app.Upgrades[i].FlatStore = nil
+				}
 				old.app = app.NewNibiruApp(log.NewNopLogger(), old.db, nil, true, sims.EmptyAppOptions{})
+				app.Upgrades = successor
 				old.height = n.height
 				old.blocks(1)
 				require.NoError(t, old.db.Close())
