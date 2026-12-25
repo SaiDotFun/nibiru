@@ -226,7 +226,11 @@ func (c *WSClient) OnStart() error {
 // Stop overrides service.Service#Stop. There is no other way to wait until Quit
 // channel is closed.
 func (c *WSClient) Stop() error {
-	if err := c.BaseService.Stop(); err != nil {
+	// startReadWriteRoutines takes the same lock, so no routine starts after this.
+	c.mtx.Lock()
+	err := c.BaseService.Stop()
+	c.mtx.Unlock()
+	if err != nil {
 		return err
 	}
 	// only close user-facing channels when we can't write to them
@@ -383,6 +387,13 @@ func (c *WSClient) reconnect() error {
 }
 
 func (c *WSClient) startReadWriteRoutines() {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	if !c.IsRunning() {
+		// The client stopped during a reconnect.
+		c.conn.Close()
+		return
+	}
 	c.wg.Add(2)
 	c.readRoutineQuit = make(chan struct{})
 	go c.readRoutine()
