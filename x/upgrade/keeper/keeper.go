@@ -11,6 +11,8 @@ import (
 	"sort"
 	"unicode/utf8"
 
+	"github.com/cockroachdb/pebble/vfs"
+
 	contracttypes "github.com/NibiruChain/nibiru/v2/x/upgrade/types"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -27,6 +29,8 @@ import (
 )
 
 type Keeper struct {
+	warnedPlan         string
+	warnedHeight       int64
 	wasm               ContractAdapter
 	permissions        SudoKeeper
 	contractCode       func() []byte
@@ -57,6 +61,29 @@ func NewKeeper(skipUpgradeHeights map[int64]bool, storeKey storetypes.StoreKey, 
 		versionSetter:      vs,
 		authority:          authority,
 	}
+}
+
+// ReportUpgradeSpace is advisory. The predecessor need not know which
+// store layout the next binary uses. Disk readings never change execution.
+func (k *Keeper) ReportUpgradeSpace(ctx sdk.Context, plan types.Plan, found bool) {
+	if !found {
+		k.warnedPlan, k.warnedHeight = "", 0
+		return
+	}
+	if k.HasHandler(plan.Name) || plan.Height <= ctx.BlockHeight() {
+		return
+	}
+	if k.warnedPlan == plan.Name && k.warnedHeight == plan.Height && ctx.BlockHeight()%1000 != 0 {
+		return
+	}
+	k.warnedPlan, k.warnedHeight = plan.Name, plan.Height
+	dir := filepath.Join(k.homePath, "data")
+	usage, err := vfs.Default.GetDiskUsage(dir)
+	if err != nil {
+		ctx.Logger().Error("cannot check free disk space before upgrade", "upgrade", plan.Name, "height", plan.Height, "err", err)
+		return
+	}
+	ctx.Logger().Info("check free disk space before upgrade, allowing room for any new store alongside the old one", "upgrade", plan.Name, "height", plan.Height, "available_mib", usage.AvailBytes>>20, "directory", dir)
 }
 
 // SetVersionSetter sets the interface implemented by baseapp which allows setting baseapp's protocol version field
