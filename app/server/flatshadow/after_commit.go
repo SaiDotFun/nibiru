@@ -41,6 +41,8 @@ func ComparisonFailure(db dbm.DB) <-chan error {
 	return nil
 }
 
+// Pebble can hold its mutex and retry indefinitely. Never call back into
+// the database here. Block signing before recording the first failure.
 func (w *historyWorker) reject(err error) {
 	if w.blocked.CompareAndSwap(false, true) {
 		shadow := Shadow{dataDir: w.dir}
