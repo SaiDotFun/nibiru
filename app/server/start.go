@@ -530,9 +530,6 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		return err
 	}
 
-	// RPC can answer a request before startup reaches waitForStop.
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-
 	recorder := rpcmetrics.New(prometheus.DefaultRegisterer)
 	observeCtx, stopObserving := context.WithCancel(context.Background())
 	defer stopObserving()
@@ -625,6 +622,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			}
 		}()
 	}
+
+	// Ethereum RPC can answer a request before startup reaches waitForStop.
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 
 	// Add the tx service to the gRPC router. We only need to register this
 	// service if API or gRPC or JSONRPC is enabled, and avoid doing so in the general
