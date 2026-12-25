@@ -139,6 +139,10 @@ func TestWSClientReconnectsAfterReadFailure(t *testing.T) {
 	c := startClient(t, "//"+s.Listener.Addr().String())
 	defer c.Stop() //nolint:errcheck // ignore for tests
 
+	callbacks := make(chan string, 2)
+	c.AddOnReconnect(func() { callbacks <- "first" })
+	c.AddOnReconnect(func() { callbacks <- "second" })
+
 	wg.Add(1)
 	go callWgDoneOnResult(t, c, &wg)
 
@@ -159,6 +163,8 @@ func TestWSClientReconnectsAfterReadFailure(t *testing.T) {
 	call(t, "b", c)
 
 	wg.Wait()
+	require.Equal(t, "first", <-callbacks)
+	require.Equal(t, "second", <-callbacks)
 }
 
 func TestWSClientReconnectsAfterWriteFailure(t *testing.T) {
