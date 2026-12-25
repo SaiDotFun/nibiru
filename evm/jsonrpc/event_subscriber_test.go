@@ -43,7 +43,7 @@ func TestEventSubscriber(t *testing.T) {
 		IndexMux:   new(sync.RWMutex),
 		Install:    make(chan *jsonrpc.Subscription),
 		Uninstall:  make(chan *jsonrpc.Subscription),
-		EventBus:   pubsub.NewEventBus(),
+		EventBus:   pubsub.NewEventBus(log.NewNopLogger()),
 	}
 	go es.EventLoop()
 
@@ -233,6 +233,6 @@ func newTestEventSubscriber() *jsonrpc.EventSubscriber {
 		IndexMux:   new(sync.RWMutex),
 		Install:    make(chan *jsonrpc.Subscription),
 		Uninstall:  make(chan *jsonrpc.Subscription),
-		EventBus:   pubsub.NewEventBus(),
+		EventBus:   pubsub.NewEventBus(log.NewNopLogger()),
 	}
 }
