@@ -1,0 +1,8 @@
+{ "type": "header", "version": 1, "height": 42, "stores": ["a","bank","unused","é"] }
+{"type":"entry","store":"a","key":"","value":"AA=="}
+{"type":"entry","store":"a","key":"AA==","value":""}
+{"type":"entry","store":"a","key":"AAA=","value":"+/8="}
+{"type":"entry","store":"a","key":"/w==","value":"AQID"}
+{"type":"entry","store":"bank","key":"AA==","value":"AQ=="}
+{"type":"entry","store":"\u00e9","key":"AA==","value":"Ag=="}
+{"type":"footer","entries":6,"sha256":"9734d4a30e2c5a5d7352309709710f52c90443f80666065e17b7977d8ba3db5c"}
