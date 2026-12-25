@@ -1,0 +1,17 @@
+[package]
+name = "x-mint"
+version = "0.1.0"
+edition.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Nibiru inflation policy for the x/mint system contract port"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+library = []
+
+[dependencies]
+bnum = "0.10"
+nibiru-std.workspace = true
