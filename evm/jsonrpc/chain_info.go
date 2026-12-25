@@ -106,6 +106,9 @@ func (b *Backend) FeeHistory(
 	if maxBlockCount < 0 || uint64(userBlockCount) > uint64(maxBlockCount) { // #nosec G115 -- negative limits are rejected
 		return nil, fmt.Errorf("FeeHistory user block count %d higher than %d", userBlockCount, maxBlockCount)
 	}
+	if userBlockCount == 0 {
+		return &rpc.FeeHistoryResult{OldestBlock: (*hexutil.Big)(new(big.Int))}, nil
+	}
 	blocks := int64(userBlockCount) // #nosec G701 -- bounded by the int32 configuration cap
 
 	blockEnd := int64(lastBlock) //#nosec G701 -- checked for int overflow already

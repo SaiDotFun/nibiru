@@ -1,17 +1,18 @@
 package keeper
 
 import (
+	"bytes"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"math"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
-	sdkioerrors "cosmossdk.io/errors"
-
 	snapshot "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm/ioutils"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -92,66 +93,56 @@ func (ws *WasmSnapshotter) SnapshotExtension(height uint64, payloadWriter snapsh
 }
 
 func (ws *WasmSnapshotter) RestoreExtension(height uint64, format uint32, payloadReader snapshot.ExtensionPayloadReader) error {
-	if format == SnapshotFormat {
-		return ws.processAllItems(height, payloadReader, restoreV1, finalizeV1)
+	if format != SnapshotFormat {
+		return snapshot.ErrUnknownFormat
 	}
-	return snapshot.ErrUnknownFormat
-}
-
-func restoreV1(_ sdk.Context, k *Keeper, compressedCode []byte) error {
-	if !ioutils.IsGzip(compressedCode) {
-		return types.ErrInvalid.Wrap("not a gzip")
-	}
-	wasmCode, err := ioutils.Uncompress(compressedCode, math.MaxInt64)
-	if err != nil {
-		return sdkioerrors.Wrap(types.ErrCreateFailed, err.Error())
-	}
-
-	// FIXME: check which codeIDs the checksum matches??
-	_, err = k.wasmVM.StoreCodeUnchecked(wasmCode)
-	if err != nil {
-		return sdkioerrors.Wrap(types.ErrCreateFailed, err.Error())
-	}
-	return nil
-}
-
-// finalizeV1 checks that every code hash in state has its bytecode, so a node
-// restored from an incomplete snapshot stops here instead of failing at its
-// first call to the missing contract.
-func finalizeV1(ctx sdk.Context, k *Keeper) error {
-	var missing error
-	k.IterateCodeInfos(ctx, func(id uint64, info types.CodeInfo) bool {
-		if _, err := k.wasmVM.GetCode(info.CodeHash); err != nil {
-			missing = types.ErrNotFound.Wrapf("bytecode for code %d (%X) after snapshot restore: %s", id, info.CodeHash, err)
-			return true
-		}
+	ctx := sdk.NewContext(ws.cms, tmproto.Header{Height: int64(height)}, false, log.NewNopLogger())
+	// SnapshotExtension emits one binary per unique checksum. Unpinned
+	// contracts also need their bytes before a node can serve queries.
+	received := make(map[string]bool)
+	ws.wasm.IterateCodeInfos(ctx, func(_ uint64, info types.CodeInfo) bool {
+		received[string(info.CodeHash)] = false
 		return false
 	})
-	if missing != nil {
-		return missing
-	}
-	return k.InitializePinnedCodes(ctx)
-}
-
-func (ws *WasmSnapshotter) processAllItems(
-	height uint64,
-	payloadReader snapshot.ExtensionPayloadReader,
-	cb func(sdk.Context, *Keeper, []byte) error,
-	finalize func(sdk.Context, *Keeper) error,
-) error {
-	ctx := sdk.NewContext(ws.cms, tmproto.Header{Height: int64(height)}, false, log.NewNopLogger())
+	missing := len(received)
 	for {
 		payload, err := payloadReader()
 		if err == io.EOF {
 			break
-		} else if err != nil {
+		}
+		if err != nil {
 			return err
 		}
-
-		if err := cb(ctx, ws.wasm, payload); err != nil {
-			return sdkioerrors.Wrap(err, "processing snapshot item")
+		if !ioutils.IsGzip(payload) {
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrInvalid.Wrap("not a gzip"))
 		}
+		code, err := ioutils.Uncompress(payload, math.MaxInt64)
+		if err != nil {
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrCreateFailed.Wrap(err.Error()))
+		}
+		hash, err := wasmvm.CreateChecksum(code)
+		if err != nil {
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrInvalid.Wrap(err.Error()))
+		}
+		seen, expected := received[string(hash)]
+		if !expected {
+			return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrInvalid.Wrapf("unexpected Wasm code %x in snapshot", []byte(hash)))
+		}
+		if seen {
+			continue
+		}
+		stored, err := ws.wasm.wasmVM.StoreCodeUnchecked(code)
+		if err != nil {
+			return types.ErrCreateFailed.Wrap(err.Error())
+		}
+		if !bytes.Equal(stored, hash) {
+			return types.ErrInvalid.Wrap("stored Wasm checksum differs from snapshot")
+		}
+		received[string(hash)] = true
+		missing--
 	}
-
-	return finalize(ctx, ws.wasm)
+	if missing != 0 {
+		return fmt.Errorf("%w: %w", snapshot.ErrInvalidSnapshot, types.ErrInvalid.Wrapf("snapshot missing %d distinct Wasm binaries", missing))
+	}
+	return ws.wasm.InitializePinnedCodes(ctx)
 }

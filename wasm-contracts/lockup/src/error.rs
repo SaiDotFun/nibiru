@@ -9,6 +9,9 @@ pub enum ContractError {
     #[error("not implemented")]
     NotImplemented,
 
+    #[error("unauthorized")]
+    Unauthorized,
+
     #[error("unknown request")]
     UnknownRequest,
 

@@ -109,6 +109,11 @@ pub fn super_import_to_clean(
         })?;
 
     let elem = elems[submodule_idx];
+    // Modules are lowercase. An uppercase name is a type in the same file, so the
+    // relative path is already correct.
+    if elem.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return Ok(super_import.to_string());
+    }
     let prefix: &str;
     if proto_submodules::is_submod_cosmos(elem) {
         prefix = "crate::proto::cosmos"
@@ -162,21 +167,19 @@ mod proto_submodules {
         matches!(s, "eth")
     }
 
-    /// List of all proto package names beginning with "cosmos". This list only
+    /// List of supported proto packages beginning with "cosmos". This list only
     /// contains immediate children.
-    pub static COSMOS: [&str; 25] = [
+    pub static COSMOS: [&str; 23] = [
         "base",
         "bank",
         "distribution",
         "app",
         "auth",
-        "authz",
         "autocli",
         "capability",
         "consensus",
         "crypto",
         "evidence",
-        "feegrant",
         "genutil",
         "gov",
         "group",
@@ -265,6 +268,16 @@ mod tests {
                 input: "::super::super::eth::evm::v1::FunToken",
                 want_err: false,
                 want_out: Some("crate::proto::eth::evm::v1::FunToken"),
+            },
+            TestCase {
+                input: "super::super::SignMode",
+                want_err: false,
+                want_out: Some("super::super::SignMode"),
+            },
+            TestCase {
+                input: "super::super::unknown::v1::Type",
+                want_err: true,
+                want_out: None,
             },
         ];
 

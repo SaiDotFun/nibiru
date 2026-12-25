@@ -218,6 +218,17 @@ pub fn sudo(deps: DepsMut, env: Env, msg: SudoMsg) -> StdResult<Response> {
             set_versions(deps.storage, versions)?;
             Ok(Response::new())
         }
+        SudoMsg::DeleteModuleVersions { mut names } => {
+            if names.iter().any(String::is_empty) {
+                return Err(invalid("module name cannot be empty"));
+            }
+            names.sort_unstable();
+            names.dedup();
+            for name in names {
+                MODULE_VERSIONS.remove(deps.storage, &name);
+            }
+            Ok(Response::new())
+        }
         SudoMsg::SetProtocolVersion { version } => {
             PROTOCOL_VERSION.save(deps.storage, &version)?;
             Ok(Response::new())

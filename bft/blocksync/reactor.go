@@ -92,7 +92,7 @@ func NewReactorWithAddr(state sm.State, blockExec *sm.BlockExecutor, store *stor
 
 	storeHeight := store.Height()
 	if storeHeight == 0 {
-		// If state sync was performed offline and the stores were bootstrapped to height H
+		// If state sync bootstrapped the stores to height H and no block followed yet,
 		// the state store's lastHeight will be H while blockstore's Height and Base are still 0
 		// 1. This scenario should not lead to a panic in this case, which is indicated by
 		// having a OfflineStateSyncHeight > 0
@@ -667,6 +667,13 @@ FOR_LOOP:
 			// TODO: same thing for app - but we would need a way to
 			// get the hash without persisting the state
 			state, err = r.blockExec.ApplyVerifiedBlock(state, firstID, first)
+			if sm.NeedsRestart(err, first.Height) {
+				r.Logger.Error("Block sync stopped: the node must restart", "height", first.Height, "err", err)
+				if err := r.pool.Stop(); err != nil {
+					r.Logger.Error("Error stopping pool", "err", err)
+				}
+				break FOR_LOOP
+			}
 			if err != nil {
 				// TODO This is bad, are we zombie?
 				panic(fmt.Sprintf("Failed to process committed block (%d:%X): %v", first.Height, first.Hash(), err))

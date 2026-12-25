@@ -6,6 +6,7 @@ import (
 	"os"
 
 	dbm "github.com/cometbft/cometbft-db"
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/pruning"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/rpc"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
@@ -29,6 +29,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/app/server"
 	srvconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/x/cli/debugcmd"
 	nibidcmd "github.com/NibiruChain/nibiru/v2/x/cli/impl"
 	nutilflags "github.com/NibiruChain/nibiru/v2/x/nutil/flags"
@@ -140,7 +141,7 @@ func initRootCmd(rootCmd *cobra.Command, encodingConfig app.EncodingConfig) {
 		version.NewVersionCommand(),
 
 		// add keybase, auxiliary RPC, query, and tx child commands
-		rpc.StatusCommand(),
+		statusCommand(),
 		nibidcmd.QueryCmd(),
 		nibidcmd.TxCmd(),
 		keysCommand(app.DefaultNodeHome),
@@ -173,7 +174,7 @@ func newNodeCommands(encodingConfig app.EncodingConfig) []*cobra.Command {
 	return append(cmds,
 		InitCmd(app.ModuleBasics, app.DefaultNodeHome),
 		testnetCmd(app.ModuleBasics, banktypes.GenesisBalancesIterator{}),
-		pruning.Cmd(a.newApp, app.DefaultNodeHome),
+		server.RefuseFlatStore(pruning.Cmd(a.newApp, app.DefaultNodeHome)),
 		genesisCommand(
 			encodingConfig,
 			cli.AddSudoRootAccountCmd(app.DefaultNodeHome),
@@ -203,6 +204,9 @@ type appCreator struct{}
 // newApp is an appCreator
 func (a appCreator) newApp(logger log.Logger, db dbm.DB, traceStore io.Writer, appOpts servertypes.AppOptions) servertypes.Application {
 	baseappOptions := sdkserver.DefaultBaseappOptions(appOpts, logger)
+	if cast.ToBool(appOpts.Get(flatshadow.StoreFlag)) {
+		return newFlatApp(logger, db, traceStore, appOpts, baseappOptions)
+	}
 
 	return app.NewNibiruApp(
 		logger, db, traceStore, true,
