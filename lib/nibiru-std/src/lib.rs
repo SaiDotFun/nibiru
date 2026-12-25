@@ -19,6 +19,10 @@ pub mod math;
 #[cfg(feature = "contract")]
 pub mod proto;
 #[cfg(feature = "contract")]
+mod query_multi;
+#[cfg(feature = "contract")]
+pub use query_multi::{query_multi, MultiQueryResult};
+#[cfg(feature = "contract")]
 pub mod storage_txn;
 #[cfg(feature = "contract")]
 pub mod sudo;

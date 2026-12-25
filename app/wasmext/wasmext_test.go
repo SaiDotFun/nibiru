@@ -191,3 +191,14 @@ func (s *Suite) TestWasmSdkMessageHandlerRejectsBlockedMessages() {
 		})
 	}
 }
+
+func (s *Suite) TestBatchExcludesEVMSimulations() {
+	single := wasmext.WasmAcceptedStargateQueries()
+	batch := wasmext.WasmAcceptedMultiQueries()
+	for _, path := range []string{"/eth.evm.v1.Query/EthCall", "/eth.evm.v1.Query/EstimateGas"} {
+		s.Require().Contains(single, path)
+		s.Require().NotContains(batch, path)
+		delete(single, path)
+	}
+	s.Equal(single, batch)
+}
