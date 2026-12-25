@@ -117,7 +117,7 @@ func (it *immutableTree) Get(key []byte) ([]byte, error) {
 	return it.ImmutableTree.Get(key)
 }
 
-func (it *immutableTree) Iterator(start, end []byte, ascending bool) (types.Iterator, error) {
+func (it *immutableTree) iterator(start, end []byte, ascending bool) (types.Iterator, error) {
 	// MemDB scans hold a read lock while the iterator is paused. Commit
 	// needs that lock for writes before a nested Get can proceed.
 	if !it.parent.fastIterators {
@@ -126,4 +126,60 @@ func (it *immutableTree) Iterator(start, end []byte, ascending bool) (types.Iter
 	it.parent.versionMu.RLock()
 	defer it.parent.versionMu.RUnlock()
 	return it.ImmutableTree.Iterator(start, end, ascending)
+}
+
+// Iterator checks the length of completed historical scans. IAVL v0.20.0's
+// tree iterator reports a missing child as exhaustion, even on its first step.
+// The fast index uses a different iterator and does not walk child nodes.
+func (it *immutableTree) Iterator(start, end []byte, ascending bool) (types.Iterator, error) {
+	iter, err := it.iterator(start, end, ascending)
+	if err != nil {
+		return nil, err
+	}
+	walk, ok := iter.(*iavl.Iterator)
+	if !ok {
+		return iter, nil
+	}
+	checked := &rangeIterator{Iterator: walk, tree: it.ImmutableTree}
+	checked.checkEnd()
+	return checked, nil
+}
+
+type rangeIterator struct {
+	*iavl.Iterator
+	tree *iavl.ImmutableTree
+	read int64
+}
+
+func (iter *rangeIterator) Next() {
+	iter.Iterator.Next()
+	iter.read++
+	iter.checkEnd()
+}
+
+// Check only at exhaustion so closing a page early needs no extra reads.
+// GetWithIndex returns the insertion position even for an absent bound.
+func (iter *rangeIterator) checkEnd() {
+	if iter.Valid() {
+		return
+	}
+	start, end := iter.Domain()
+	first, limit := int64(0), iter.tree.Size()
+	if start != nil {
+		first = iter.index(start)
+	}
+	if end != nil {
+		limit = iter.index(end)
+	}
+	if want := max(limit-first, 0); iter.read != want {
+		panic(fmt.Errorf("IAVL version %d: read %d of %d keys", iter.tree.Version(), iter.read, want))
+	}
+}
+
+func (iter *rangeIterator) index(key []byte) int64 {
+	index, _, err := iter.tree.GetWithIndex(key)
+	if err != nil {
+		panic(err)
+	}
+	return index
 }
