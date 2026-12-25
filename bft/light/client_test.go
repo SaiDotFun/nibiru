@@ -949,6 +949,9 @@ func TestClientRemovesWitnessIfItSendsUsIncorrectHeader(t *testing.T) {
 		dbs.New(dbm.NewMemDB(), chainID),
 		light.Logger(log.TestingLogger()),
 		light.MaxRetryAttempts(1),
+		// The client waits 2*drift + lag for a witness that is behind.
+		light.MaxClockDrift(10*time.Millisecond),
+		light.MaxBlockLag(10*time.Millisecond),
 	)
 	// witness should have behaved properly -> no error
 	require.NoError(t, err)

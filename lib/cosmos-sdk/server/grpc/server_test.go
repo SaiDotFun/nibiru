@@ -45,6 +45,9 @@ func (s *IntegrationTestSuite) SetupSuite() {
 	s.cfg, err = network.DefaultConfigWithAppConfig(network.MinimumAppConfig())
 	s.NoError(err)
 	s.cfg.NumValidators = 1
+	s.cfg.TimeoutCommit = 100 * time.Millisecond
+	s.cfg.SkipREST = true
+	s.cfg.SkipGRPCWeb = true
 
 	s.network, err = network.New(s.T(), s.T().TempDir(), s.cfg)
 	s.Require().NoError(err)

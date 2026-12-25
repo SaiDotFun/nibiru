@@ -14,28 +14,22 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 )
 
-// DeductFeeDecorator deducts fees from the fee payer. The fee payer is the fee
-// granter (if specified) or first signer of the tx. If the fee payer does not
-// have the funds to pay for the fees, return an InsufficientFunds error.
-// Call next AnteHandler if fees successfully deducted.
-// CONTRACT: Tx must implement FeeTx interface to use DeductFeeDecorator
+// DeductFeeDecorator charges the fee payer. Sponsorship is disabled.
 type DeductFeeDecorator struct {
-	accountKeeper  authante.AccountKeeper
-	bankKeeper     types.BankKeeper
-	feegrantKeeper authante.FeegrantKeeper
-	txFeeChecker   authante.TxFeeChecker
+	accountKeeper authante.AccountKeeper
+	bankKeeper    types.BankKeeper
+	txFeeChecker  authante.TxFeeChecker
 }
 
-func NewDeductFeeDecorator(ak authante.AccountKeeper, bk types.BankKeeper, fk authante.FeegrantKeeper, tfc authante.TxFeeChecker) DeductFeeDecorator {
+func NewDeductFeeDecorator(ak authante.AccountKeeper, bk types.BankKeeper, tfc authante.TxFeeChecker) DeductFeeDecorator {
 	if tfc == nil {
 		tfc = checkTxFeeWithValidatorMinGasPrices
 	}
 
 	return DeductFeeDecorator{
-		accountKeeper:  ak,
-		bankKeeper:     bk,
-		feegrantKeeper: fk,
-		txFeeChecker:   tfc,
+		accountKeeper: ak,
+		bankKeeper:    bk,
+		txFeeChecker:  tfc,
 	}
 }
 
@@ -50,6 +44,10 @@ func (anteDec DeductFeeDecorator) AnteHandle(
 		err       error
 		feeTx, ok = tx.(sdk.FeeTx)
 	)
+
+	if ok && !feeTx.FeeGranter().Empty() {
+		return ctx, sdkerrors.ErrInvalidRequest.Wrap("fee grants are not enabled")
+	}
 
 	// Early return in the case of zero gas meter, skipping fee deduction.
 	if isZeroGasMeter(ctx) {
@@ -73,7 +71,7 @@ func (anteDec DeductFeeDecorator) AnteHandle(
 			return ctx, err
 		}
 	}
-	if err := anteDec.checkDeductFee(ctx, tx, fee); err != nil {
+	if err := anteDec.checkDeductFee(ctx, feeTx, fee); err != nil {
 		return ctx, err
 	}
 
@@ -83,36 +81,14 @@ func (anteDec DeductFeeDecorator) AnteHandle(
 
 func (anteDec DeductFeeDecorator) checkDeductFee(
 	ctx sdk.Context,
-	sdkTx sdk.Tx,
+	feeTx sdk.FeeTx,
 	fee sdk.Coins,
 ) error {
-	feeTx, ok := sdkTx.(sdk.FeeTx)
-	if !ok {
-		return sdkioerrors.Wrap(sdkerrors.ErrTxDecode, "Tx must be a FeeTx")
-	}
-
 	if addr := anteDec.accountKeeper.GetModuleAddress(types.FeeCollectorName); addr == nil {
 		return fmt.Errorf("fee collector module account (%s) has not been set", types.FeeCollectorName)
 	}
 
-	feePayer := feeTx.FeePayer()
-	feeGranter := feeTx.FeeGranter()
-	deductFeesFrom := feePayer
-
-	// if feegranter set deduct fee from feegranter account.
-	// this works with only when feegrant enabled.
-	if feeGranter != nil {
-		if anteDec.feegrantKeeper == nil {
-			return sdkerrors.ErrInvalidRequest.Wrap("fee grants are not enabled")
-		} else if !feeGranter.Equals(feePayer) {
-			err := anteDec.feegrantKeeper.UseGrantedFees(ctx, feeGranter, feePayer, fee, sdkTx.GetMsgs())
-			if err != nil {
-				return sdkioerrors.Wrapf(err, "%s does not allow to pay fees for %s", feeGranter, feePayer)
-			}
-		}
-
-		deductFeesFrom = feeGranter
-	}
+	deductFeesFrom := feeTx.FeePayer()
 
 	deductFeesFromAcc := anteDec.accountKeeper.GetAccount(ctx, deductFeesFrom)
 	if deductFeesFromAcc == nil {

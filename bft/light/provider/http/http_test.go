@@ -13,8 +13,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
 	"github.com/NibiruChain/nibiru/v2/bft/light/provider"
 	lighthttp "github.com/NibiruChain/nibiru/v2/bft/light/provider/http"
-	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	rpchttp "github.com/NibiruChain/nibiru/v2/bft/rpc/client/http"
+	jsonrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 	rpctest "github.com/NibiruChain/nibiru/v2/bft/rpc/test"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
@@ -45,16 +45,21 @@ func TestProvider(t *testing.T) {
 	require.NoError(t, err)
 	chainID := genDoc.ChainID
 
-	c, err := rpchttp.New(rpcAddr, "/websocket")
+	httpClient, err := jsonrpcclient.DefaultHTTPClient(rpcAddr)
+	require.NoError(t, err)
+	c, err := rpchttp.NewWithClient(rpcAddr, "/websocket", httpClient)
 	require.Nil(t, err)
 
 	p := lighthttp.NewWithClient(chainID, c)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 
-	// let it produce some blocks
-	err = rpcclient.WaitForHeight(c, 10, nil)
-	require.NoError(t, err)
+	// let it produce some blocks, until it has pruned the first one
+	require.Eventually(t, func() bool {
+		status, err := c.Status(context.Background())
+		return err == nil && status.SyncInfo.LatestBlockHeight >= 10 &&
+			status.SyncInfo.EarliestBlockHeight > 1
+	}, 30*time.Second, 20*time.Millisecond)
 
 	// let's get the highest block
 	lb, err := p.LightBlock(context.Background(), 0)
@@ -84,7 +89,8 @@ func TestProvider(t *testing.T) {
 
 	// stop the full node and check that a no response error is returned
 	rpctest.StopTendermint(node)
-	time.Sleep(10 * time.Second)
+	// The stopped node still answers on open connections, so make a new one.
+	httpClient.CloseIdleConnections()
 	lb, err = p.LightBlock(context.Background(), lower+2)
 	// we should see a connection refused
 	require.Error(t, err)
