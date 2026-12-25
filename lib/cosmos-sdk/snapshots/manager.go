@@ -11,6 +11,9 @@ import (
 	"sort"
 	"sync"
 
+	protoio "github.com/cosmos/gogoproto/io"
+	"github.com/cosmos/gogoproto/proto"
+
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
@@ -45,6 +48,10 @@ type Manager struct {
 	chRestoreDone     <-chan restoreDone
 	restoreSnapshot   *types.Snapshot
 	restoreChunkIndex uint32
+
+	closed     bool           // set by Close, guarded by mtx
+	stop       chan struct{}  // closed by Close
+	background sync.WaitGroup // running SnapshotIfApplicable calls
 }
 
 // operation represents a Manager operation. Only one operation can be in progress at a time.
@@ -68,6 +75,23 @@ const (
 	snapshotMaxItemSize = int(64e6) // SDK has no key/value size limit, so we set an arbitrary limit
 )
 
+var errClosed = errors.New("snapshot manager is closed")
+
+// stoppableWriter fails every write after stop is closed.
+type stoppableWriter struct {
+	protoio.Writer
+	stop <-chan struct{}
+}
+
+func (w stoppableWriter) WriteMsg(msg proto.Message) error {
+	select {
+	case <-w.stop:
+		return errClosed
+	default:
+		return w.Writer.WriteMsg(msg)
+	}
+}
+
 var ErrOptsZeroSnapshotInterval = errors.New("snaphot-interval must not be 0")
 
 // NewManager creates a new manager.
@@ -81,7 +105,24 @@ func NewManager(store *Store, opts types.SnapshotOptions, multistore types.Snaps
 		multistore: multistore,
 		extensions: extensions,
 		logger:     logger,
+		stop:       make(chan struct{}),
 	}
+}
+
+// Close cancels a snapshot started by SnapshotIfApplicable and waits for it, so
+// that the caller can close the database. It lets no later one start. It does
+// not wait for a restore.
+func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
+	m.mtx.Lock()
+	if !m.closed {
+		m.closed = true
+		close(m.stop)
+	}
+	m.mtx.Unlock()
+	m.background.Wait()
 }
 
 // RegisterExtensions register extension snapshotters to manager
@@ -201,14 +242,15 @@ func (m *Manager) createSnapshot(height uint64, ch chan<- io.ReadCloser) {
 		}
 	}()
 
-	if err := m.multistore.Snapshot(height, streamWriter); err != nil {
+	writer := stoppableWriter{Writer: streamWriter, stop: m.stop}
+	if err := m.multistore.Snapshot(height, writer); err != nil {
 		streamWriter.CloseWithError(err)
 		return
 	}
 	for _, name := range m.sortedExtensionNames() {
 		extension := m.extensions[name]
 		// write extension metadata
-		err := streamWriter.WriteMsg(&types.SnapshotItem{
+		err := writer.WriteMsg(&types.SnapshotItem{
 			Item: &types.SnapshotItem_Extension{
 				Extension: &types.SnapshotExtensionMeta{
 					Name:   name,
@@ -221,7 +263,7 @@ func (m *Manager) createSnapshot(height uint64, ch chan<- io.ReadCloser) {
 			return
 		}
 		payloadWriter := func(payload []byte) error {
-			return types.WriteExtensionPayload(streamWriter, payload)
+			return types.WriteExtensionPayload(writer, payload)
 		}
 		if err := extension.SnapshotExtension(height, payloadWriter); err != nil {
 			streamWriter.CloseWithError(err)
@@ -510,6 +552,14 @@ func (m *Manager) SnapshotIfApplicable(height int64) {
 		m.logger.Debug("snapshot is skipped", "height", height)
 		return
 	}
+	m.mtx.Lock()
+	if m.closed {
+		m.mtx.Unlock()
+		return
+	}
+	m.background.Add(1)
+	m.mtx.Unlock()
+	defer m.background.Done()
 	m.snapshot(height)
 }
 
@@ -527,6 +577,10 @@ func (m *Manager) snapshot(height int64) {
 	}
 
 	snapshot, err := m.Create(uint64(height))
+	if errors.Is(err, errClosed) {
+		m.logger.Info("canceled state snapshot", "height", height)
+		return
+	}
 	if err != nil {
 		m.logger.Error("failed to create state snapshot", "height", height, "err", err)
 		return
