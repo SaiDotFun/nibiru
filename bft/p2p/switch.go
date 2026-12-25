@@ -555,19 +555,9 @@ func (sw *Switch) dialPeersAsync(netAddrs []*NetAddress) {
 // and authenticates successfully.
 // If we're currently dialing this address or it belongs to an existing peer,
 // ErrCurrentlyDialingOrExistingAddress is returned.
-// While the switch starts, it waits until every reactor has started, so a
-// reactor must not call it directly from OnStart.
+// While the switch starts, it returns only after every reactor has started, so
+// a reactor must not call it directly from OnStart.
 func (sw *Switch) DialPeerWithAddress(addr *NetAddress) error {
-	// A reactor that has not started yet ignores AddPeer and would never serve
-	// the peer.
-	if sw.IsRunning() {
-		select {
-		case <-sw.reactorsUp:
-		case <-sw.Quit():
-			return errors.New("switch stopped before dialing")
-		}
-	}
-
 	if sw.IsDialingOrExistingAddress(addr) {
 		return ErrCurrentlyDialingOrExistingAddress{addr.String()}
 	}
@@ -840,6 +830,14 @@ func (sw *Switch) addPeer(p Peer) error {
 		// XXX should this return an error or just log and terminate?
 		sw.Logger.Error("Won't start a peer - switch is not running", "peer", p)
 		return nil
+	}
+
+	// A reactor that has not started yet ignores AddPeer and would never serve
+	// the peer.
+	select {
+	case <-sw.reactorsUp:
+	case <-sw.Quit():
+		return errors.New("switch stopped before adding the peer")
 	}
 
 	// Add some data to the peer, which is required by reactors.

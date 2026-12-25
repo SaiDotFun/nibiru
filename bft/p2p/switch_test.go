@@ -586,7 +586,7 @@ func (r *dialOnStartReactor) OnStart() error {
 
 func (r *dialOnStartReactor) AddPeer(Peer) { r.added <- r.IsRunning() }
 
-func TestSwitchDialsAfterAllReactorsStarted(t *testing.T) {
+func TestSwitchAddsPeersAfterAllReactorsStarted(t *testing.T) {
 	rp := &remotePeer{PrivKey: ed25519.GenPrivKey(), Config: cfg}
 	rp.Start()
 	defer rp.Stop()
