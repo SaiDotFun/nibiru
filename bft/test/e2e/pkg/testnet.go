@@ -33,7 +33,8 @@ const (
 	defaultConnections = 1
 	defaultTxSizeBytes = 1024
 
-	localVersion = "cometbft/e2e-node:local-version"
+	// LocalVersion is the image built by just bft e2e-image.
+	LocalVersion = "cometbft/e2e-node:local-version"
 )
 
 type (
@@ -192,7 +193,7 @@ func NewTestnetFromManifest(manifest Manifest, file string, ifd InfrastructureDa
 		testnet.ABCIProtocol = string(ProtocolBuiltin)
 	}
 	if testnet.UpgradeVersion == "" {
-		testnet.UpgradeVersion = localVersion
+		testnet.UpgradeVersion = LocalVersion
 	}
 	if testnet.LoadTxConnections == 0 {
 		testnet.LoadTxConnections = defaultConnections
@@ -216,7 +217,7 @@ func NewTestnetFromManifest(manifest Manifest, file string, ifd InfrastructureDa
 		}
 		v := nodeManifest.Version
 		if v == "" {
-			v = localVersion
+			v = LocalVersion
 		}
 
 		node := &Node{
@@ -344,6 +345,9 @@ func NewTestnetFromManifest(manifest Manifest, file string, ifd InfrastructureDa
 
 // Validate validates a testnet.
 func (t Testnet) Validate() error {
+	if t.LegacyApp() && (t.VoteExtensionsEnableHeight != 0 || t.VoteExtensionsUpdateHeight > 0) {
+		return errors.New("v0.37.18 does not support vote extensions")
+	}
 	if t.Name == "" {
 		return errors.New("network has no name")
 	}
@@ -431,7 +435,7 @@ func (n Node) Validate(testnet Testnet) error {
 		return fmt.Errorf("invalid block sync setting %q", n.BlockSyncVersion)
 	}
 	switch n.Database {
-	case "goleveldb", "cleveldb", "boltdb", "rocksdb", "badgerdb":
+	case "goleveldb", "pebbledb":
 	default:
 		return fmt.Errorf("invalid database setting %q", n.Database)
 	}
@@ -682,4 +686,17 @@ func (g *ipGenerator) Next() net.IP {
 		}
 	}
 	return ip
+}
+
+// LegacyApp selects one E2E state format for every participant across upgrades.
+func (t Testnet) LegacyApp() bool {
+	if strings.HasSuffix(t.UpgradeVersion, "v0.37.18") {
+		return true
+	}
+	for _, n := range t.Nodes {
+		if strings.HasSuffix(n.Version, "v0.37.18") {
+			return true
+		}
+	}
+	return false
 }
