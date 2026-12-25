@@ -158,7 +158,7 @@ jobs:
 
   # The required check for every go-tests group.
   unit-tests:
-    needs: [changes-nibiru-go, go-tests, heavy-tests]
+    needs: [changes-nibiru-go, go-tests, heavy-tests, flat-store]
     # Not always(): a superseded run would wait for a runner and block the next one.
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
     runs-on: blacksmith-2vcpu-ubuntu-2604
@@ -168,9 +168,10 @@ jobs:
           CHANGES: ${{ needs.changes-nibiru-go.result }}
           LIVE: ${{ needs.heavy-tests.result }}
           GO_TESTS: ${{ needs.go-tests.result }}
+          FLAT: ${{ needs.flat-store.result }}
         run: |
-          echo "changes-nibiru-go: $CHANGES, go-tests: $GO_TESTS, heavy-tests: $LIVE"
-          [[ "$CHANGES" == success && "$GO_TESTS" == success && "$LIVE" == success ]]
+          echo "changes-nibiru-go: $CHANGES, go-tests: $GO_TESTS, heavy-tests: $LIVE, flat-store: $FLAT"
+          [[ "$CHANGES" == success && "$GO_TESTS" == success && "$LIVE" == success && "$FLAT" == success ]]
 
       - uses: actions/checkout@v7
 
@@ -249,7 +250,6 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
-      flat-activation: ${{ steps.check_nibiru_go.outputs.flat-activation }}
       ibc-go: ${{ steps.decide.outputs.ibc-go }}
       cosmos-sdk: ${{ steps.decide.outputs.cosmos-sdk }}
       bft: ${{ steps.decide.outputs.bft }}
@@ -264,8 +264,6 @@ jobs:
         uses: dorny/paths-filter@v4
         with:
           filters: |
-            flat-activation:
-              - "app/**/*.go"
             nibiru-go:
               - "app/**/*.go"
               - "eth/**/*.go"
@@ -281,6 +279,7 @@ jobs:
               - "token-registry/**/*.go"
               - "token-registry/*.json"
               - "contrib/scripts/**/*.go"
+              - "contrib/flat-shadow/**"
               - "go_mod_test.go"
               # Files they embed or that tests read.
               - "app/server/*.html"
@@ -997,9 +996,13 @@ jobs:
 
   flat-store:
     needs: [changes-nibiru-go, build-cranelift-test-library]
-    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true' || needs.changes-nibiru-go.outputs.flat-activation == 'true'
+    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true' || needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [activation, race]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-go
@@ -1007,15 +1010,15 @@ jobs:
         with:
           name: core-test-libwasmvm-cranelift
           path: lib/wasmvm/internal/api
-      - name: Test flat storage with Pebble
-        run: go test -tags pebbledb ./lib/cosmos-sdk/store/flat/...
-      - name: Test scheduled localnet upgrades and state sync
-        run: >-
-          go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade
-          -run '^Test(Scheduled|Mandatory|Activation|FlatReleaseLayout|HistoryRe|RepeatedRejectedCopies|RestorePendingUpgrade|Replay|OldHeights)'
-          -v ./app/server ./app/server/flatshadow
-      - name: Check concurrent delta reads for races
-        run: go test -tags pebbledb -race -run '^TestConcurrentReads$' ./lib/cosmos-sdk/store/flat/delta
+      - name: Test flat storage and interrupted restores with Pebble
+        if: matrix.suite == 'activation'
+        run: go test -tags pebbledb ./lib/cosmos-sdk/store/flat/... ./lib/cosmos-sdk/store/rootmulti
+      - name: Test all tagged activation and server cases
+        if: matrix.suite == 'activation'
+        run: go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -v ./app/server ./app/server/flatshadow
+      - name: Check flat storage for races
+        if: matrix.suite == 'race'
+        run: go test -tags pebbledb -race ./lib/cosmos-sdk/store/flat/...
 
   cosmos-sdk:
     needs: [changes-nibiru-go, build-cranelift-test-library]
