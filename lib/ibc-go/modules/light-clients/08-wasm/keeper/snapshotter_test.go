@@ -5,6 +5,7 @@ import (
 	"io"
 	"time"
 
+	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 
@@ -153,4 +154,11 @@ func (suite *KeeperTestSuite) TestSnapshotterRequiresAllCodes() {
 	unexpected, err := types.GzipIt(wasmtesting.CreateMockContract([]byte("unregistered")))
 	suite.Require().NoError(err)
 	suite.ErrorContains(restore(a, unexpected), "unexpected 08-wasm code")
+	notWasm, err := types.GzipIt([]byte("not wasm"))
+	suite.Require().NoError(err)
+	for _, bad := range [][][]byte{
+		{a}, {a, unexpected}, {[]byte("not gzip")}, {a[:len(a)-5]}, {notWasm},
+	} {
+		suite.ErrorIs(restore(bad...), snapshottypes.ErrInvalidSnapshot)
+	}
 }

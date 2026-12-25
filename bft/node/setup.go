@@ -493,6 +493,15 @@ func createPEXReactorAndAddToSwitch(addrBook pex.AddrBook, config *cfg.Config,
 	return pexReactor
 }
 
+// bootstrapStores saves what state sync restored. The state comes last: once it
+// is saved, a restarted node skips state sync and needs the commit.
+func bootstrapStores(stateStore sm.Store, blockStore *store.BlockStore, state sm.State, commit *types.Commit) error {
+	if err := blockStore.SaveSeenCommit(state.LastBlockHeight, commit); err != nil {
+		return fmt.Errorf("failed to save seen commit: %w", err)
+	}
+	return stateStore.Bootstrap(state)
+}
+
 // startStateSync starts an asynchronous state sync process, then switches to block sync mode.
 func startStateSync(
 	ssR *statesync.Reactor,
@@ -534,14 +543,9 @@ func startStateSync(
 			ssR.Logger.Error("State sync failed", "err", err)
 			return
 		}
-		err = stateStore.Bootstrap(state)
+		err = bootstrapStores(stateStore, blockStore, state, commit)
 		if err != nil {
 			ssR.Logger.Error("Failed to bootstrap node with new state", "err", err)
-			return
-		}
-		err = blockStore.SaveSeenCommit(state.LastBlockHeight, commit)
-		if err != nil {
-			ssR.Logger.Error("Failed to store last seen commit", "err", err)
 			return
 		}
 

@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"bytes"
+	"compress/zlib"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -548,6 +549,65 @@ func TestFailedExtensionLeavesUnfinishedState(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, discarded)
 	requireSameState(t, source, target)
+}
+
+// The records match the app hash, but the extension part of the stream is bad.
+func TestBadExtensionGivesWayToTheNextOffer(t *testing.T) {
+	source := openNode(t, t.TempDir())
+	source.fill(t, 100)
+	m := newManager(t, t.TempDir(), source)
+	_, err := m.Create(testHeight)
+	require.NoError(t, err)
+	chunk, err := m.LoadChunk(testHeight, Format, 0)
+	require.NoError(t, err)
+	zr, err := zlib.NewReader(bytes.NewReader(chunk))
+	require.NoError(t, err)
+	records, err := io.ReadAll(zr)
+	require.NoError(t, err)
+
+	extension := func(name string, format uint32) *snapshottypes.SnapshotItem {
+		return &snapshottypes.SnapshotItem{Item: &snapshottypes.SnapshotItem_Extension{
+			Extension: &snapshottypes.SnapshotExtensionMeta{Name: name, Format: format},
+		}}
+	}
+	// tail is written after the items as it is.
+	stream := func(tail string, items ...*snapshottypes.SnapshotItem) [][]byte {
+		var out bytes.Buffer
+		zw := zlib.NewWriter(&out)
+		_, err := zw.Write(records)
+		require.NoError(t, err)
+		w := protoio.NewDelimitedWriter(zw)
+		for _, item := range items {
+			require.NoError(t, w.WriteMsg(item))
+		}
+		_, err = io.WriteString(zw, tail)
+		require.NoError(t, err)
+		require.NoError(t, zw.Close())
+		return [][]byte{out.Bytes()}
+	}
+	wasm := extension("wasm", 1)
+	good := stream("", wasm)
+	for name, bad := range map[string][][]byte{
+		"damaged payload":     stream("\x01\xff", wasm),
+		"duplicate extension": stream("", wasm, wasm),
+		"unknown extension":   stream("", wasm, extension("other", 1)),
+		"unknown format":      stream("", extension("wasm", 2)),
+		"unknown item":        stream("", wasm, storeItem("late")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := openNode(t, t.TempDir())
+			m := newManager(t, t.TempDir(), target, &codeExtension{})
+			require.NoError(t, m.RestoreWithAppHash(describe(bad), source.AppHash()))
+			_, err := apply(m, bad)
+			require.ErrorIs(t, err, snapshottypes.ErrInvalidSnapshot)
+
+			require.NoError(t, m.RestoreWithAppHash(describe(good), source.AppHash()))
+			done, err := apply(m, good)
+			require.NoError(t, err)
+			require.True(t, done)
+			requireSameState(t, source, target)
+		})
+	}
 }
 
 func TestSnapshotWithoutTheExtensionIsRejected(t *testing.T) {

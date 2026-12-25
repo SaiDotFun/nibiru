@@ -25,6 +25,7 @@ func BeginBlocker(k *keeper.Keeper, ctx sdk.Context, _ sdk.RequestBeginBlock) {
 		panic(err)
 	}
 	plan, found := k.GetUpgradePlan(ctx)
+	k.ReportUpgradeSpace(ctx, plan, found)
 	skip := k.IsSkipHeight(ctx.BlockHeight())
 	if skip && found && k.IsMandatoryUpgrade(plan.Name) {
 		ctx.Logger().Info("ignoring local skip for mandatory upgrade", "height", plan.Height)
