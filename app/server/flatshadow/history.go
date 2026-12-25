@@ -1,16 +1,17 @@
 package flatshadow
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 	gogotypes "github.com/cosmos/gogoproto/types"
 	"golang.org/x/time/rate"
@@ -27,7 +28,7 @@ import (
 )
 
 // retainedSource limits rootmulti's latest version to the last IAVL
-// height in the canonical history. The physical DB stays read-only.
+// height in the canonical history.
 type retainedSource struct {
 	dbm.DB
 	height int64
@@ -37,12 +38,65 @@ func (db retainedSource) Get(key []byte) ([]byte, error) {
 	if string(key) == "s/latest" {
 		return gogotypes.StdInt64Marshal(db.height)
 	}
-	return db.DB.Get(key)
+	value, err := db.DB.Get(key)
+	if !pebble.IsCorruptionError(err) {
+		return value, err
+	}
+	// An unbounded point lookup can touch a damaged s/latest table
+	// even for a different key. Retry just the requested key.
+	it, err := db.DB.Iterator(key, append(bytes.Clone(key), 0))
+	if err != nil {
+		return nil, err
+	}
+	if it.Valid() {
+		value = bytes.Clone(it.Value())
+	} else {
+		value = nil
+	}
+	return value, errors.Join(it.Error(), it.Close())
 }
+
+func (db retainedSource) Has(key []byte) (bool, error) {
+	value, err := db.Get(key)
+	return value != nil, err
+}
+
+// Only localnet and test binaries install this hook.
+var trialHistoryMode func() string
 
 // WithRetainedHistory attaches the scheduled localnet's retained source. A
 // restored flat-only node may have no application.db at all.
 func WithRetainedHistory(db dbm.DB, dataDir string) (dbm.DB, error) {
+	return WithHistoryRate(db, dataDir, 0)
+}
+
+// ErrComparisonSource prevents startup without the tree needed for a pending comparison.
+var ErrComparisonSource = errors.New("pending flat comparison requires readable application.db")
+
+// WithHistoryRate sets the shared indexing and cleanup budget. An omitted
+// or nonpositive rate preserves the default on existing nodes.
+func WithHistoryRate(db dbm.DB, dataDir string, operations int) (dbm.DB, error) {
+	both, err := attachHistory(db, dataDir, operations)
+	if _, attached := both.(withFrozen); !attached {
+		if backed, ok := db.(pebbleBacked); ok {
+			height, readErr := prune.PendingComparison(backed.DB())
+			if readErr != nil || height != 0 {
+				return nil, errors.Join(fmt.Errorf("%w at height %d", ErrComparisonSource, height), readErr, err)
+			}
+		}
+	}
+	return both, err
+}
+
+func attachHistory(db dbm.DB, dataDir string, operations int) (dbm.DB, error) {
+	if operations <= 0 {
+		operations = 500
+	}
+	if backed, ok := db.(pebbleBacked); ok {
+		if _, err := removeReleased(backed.DB(), dataDir); err != nil {
+			return nil, err
+		}
+	}
 	if found, err := exists(filepath.Join(dataDir, "application.db")); err != nil || !found {
 		return db, err
 	}
@@ -52,46 +106,55 @@ func WithRetainedHistory(db dbm.DB, dataDir string) (dbm.DB, error) {
 	}
 	old := both.(withFrozen)
 	old.optionalHistory = true
+	source := &oldDB{dataDir: dataDir, db: old.frozen}
+	old.frozen = source
 	first, err := flatswitch.Recorded(old.raw)
 	if err != nil {
 		return nil, errors.Join(err, old.frozen.Close())
 	}
-	// The predecessor may also have executed U. The router still
+	// The predecessor may have executed U or later blocks. The router still
 	// checks the U-1 commit against the source recorded in flat.
-	if first > 1 && rootmulti.GetLatestVersion(old.frozen) == first {
+	// The router validates the height and falls back to flat on error.
+	if last, readErr := rootmulti.ReadLatestVersion(old.frozen); first > 1 && (readErr != nil || last == 0 || last >= first) {
 		old.frozen = retainedSource{DB: old.frozen, height: first - 1}
 	}
-	mode := os.Getenv("NIBIRU_BACKFILL_MODE")
+	mode := ""
+	if trialHistoryMode != nil {
+		mode = trialHistoryMode()
+	}
 	switch mode {
-	case "disabled":
-		return old, nil
+	case "disabled": // disables indexing only
 	case "", "default", "pause", "interrupt":
 	default:
-		return nil, errors.Join(fmt.Errorf("invalid NIBIRU_BACKFILL_MODE %q", mode), old.frozen.Close())
+		return nil, errors.Join(fmt.Errorf("invalid test history mode %q", mode), old.frozen.Close())
 	}
 	old.worker = workerFor(db)
 	if old.worker == nil {
 		old.worker = newHistoryWorker(dataDir)
 	}
-	old.worker.mode = mode
+	old.worker.mode, old.worker.source = mode, source
+	old.worker.rate = rate.Limit(operations)
 	return old, nil
 }
 
 // Both shutdown paths join the same worker, including startup failures before
 // the server obtains the application's Close function.
 type historyWorker struct {
+	retryUntil atomic.Pointer[time.Time]
+	retryKey   string // comparison goroutine only, empty for errors outside point reads
+
 	liveDone chan struct{}
 
-	repair     repairGate
-	retryUntil atomic.Pointer[time.Time]
-	retryKey   string // owned by the comparison goroutine
-	blocked    atomic.Bool
-	dir        string
-	failed     chan error
-	mode       string
-	once       sync.Once
-	cancel     context.CancelFunc
-	done       chan struct{}
+	repair  repairGate
+	source  *oldDB
+	blocked atomic.Bool
+	dir     string
+	failed  chan error
+	mode    string
+	rate    rate.Limit
+	once    sync.Once
+	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
 func (w *historyWorker) stop() {
@@ -131,6 +194,9 @@ func (s *historyStore) start() {
 		go func() {
 			defer close(w.done)
 			defer cancel()
+			if w.mode == "disabled" {
+				return
+			}
 			if err := s.run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				s.logger.Error("flat history stopped", "err", err)
 			}
@@ -138,12 +204,45 @@ func (s *historyStore) start() {
 	})
 }
 
+// A failed read does not require an operator restart. Each attempt starts
+// from the durable coverage boundary. Never restart a completed retirement.
+func retryHistory(ctx context.Context, logger log.Logger, run func(context.Context) error, delay time.Duration) {
+	for ctx.Err() == nil {
+		err := run(ctx)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		logger.Error("retrying flat history", "err", err, "delay", delay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(30*time.Second, delay*2)
+	}
+}
+
 func (s *historyStore) run(ctx context.Context) error {
+	// A failed switch to writable mode can leave even the frozen reader closed.
+	// Retry before reading the height or constructing the next cleanup.
+	if old := s.db.worker.source; old != nil {
+		old.mu.RLock()
+		retry := old.retryOpen
+		old.mu.RUnlock()
+		if retry {
+			if err := old.reopenWritable(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	active, err := s.db.Get(multi.ActiveKey())
 	if err != nil {
 		return err
 	}
-	last := rootmulti.GetLatestVersion(s.db.frozen)
+	last, err := rootmulti.ReadLatestVersion(s.db.frozen)
+	if err != nil {
+		return fmt.Errorf("flat history: frozen height: %w", err)
+	}
 	if len(active) != 8 || binary.BigEndian.Uint64(active) != uint64(last+1) {
 		return fmt.Errorf("flat history: expected durable activation at %d", last+1)
 	}
@@ -154,7 +253,7 @@ func (s *historyStore) run(ctx context.Context) error {
 		source.pauseAt = last
 	}
 	return backfill.Run(ctx, backfill.Config{
-		Dest: s.db.raw, Source: source, Workers: 1, Limiter: rate.NewLimiter(500, 100),
+		Dest: s.db.raw, Source: source, Workers: 1, Limiter: rate.NewLimiter(s.db.worker.rate, 100),
 		OnPublish: func(p backfill.Progress) {
 			snap := s.db.raw.NewSnapshot()
 			defer snap.Close()
@@ -190,22 +289,63 @@ func (s *historySource) Get(key []byte) ([]byte, error) {
 	return s.Source.Get(key)
 }
 
+// Keep the import headroom for blocks while indexing and copying.
 const historyReserve = 256 << 20
 
-// A failed read does not require an operator restart. Each attempt starts
-// from the durable coverage boundary. Never restart a completed retirement.
-func retryHistory(ctx context.Context, logger log.Logger, run func(context.Context) error, delay time.Duration) {
-	for ctx.Err() == nil {
-		err := run(ctx)
-		if err == nil || ctx.Err() != nil {
-			return
+func (c *cleanup) waitForHistorySpace(ctx context.Context, dir string, retry time.Duration) error {
+	s := Shadow{dataDir: dir}
+	paused := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		logger.Error("retrying flat history", "err", err, "delay", delay)
+		if !paused {
+			// A kill during the copy can leave its scratch occupying the
+			// space needed to reach the next copy attempt.
+			if found, err := exists(filepath.Join(dir, "flat-save.tmp", "flat.db")); err != nil {
+				return err
+			} else if found {
+				if _, err := repairScratch(dir, "flat-save"); err != nil {
+					return err
+				}
+			}
+		}
+		if !c.linked {
+			oldest, found, err := backfill.Oldest(c.raw)
+			if err != nil || !found {
+				return errors.Join(err, errors.New("flat history: missing import boundary"))
+			}
+			// A failed delete must not hold up the next span. As at
+			// publication, a failed readback withdraws the range.
+			c.step(ctx, oldest)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if c.withdrawn {
+				return c.err
+			}
+			cutoff, err := prune.Cutoff(c.raw)
+			if err != nil || oldest <= max(cutoff, 1) {
+				return err // no more index writes, let finish check for retirement
+			}
+		}
+		if err := s.checkFree(historyReserve); err == nil {
+			if paused {
+				c.logger.Info("resuming flat history indexing")
+			}
+			return nil
+		} else if !errors.Is(err, errLowDisk) {
+			return err
+		} else if !paused {
+			c.logger.Error("pausing flat history indexing to preserve space for blocks", "err", err)
+			paused = true
+		} else {
+			c.logger.Error("flat history still needs more free space", "err", err)
+		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(delay):
+			return ctx.Err()
+		case <-time.After(retry):
 		}
-		delay = min(30*time.Second, delay*2)
 	}
 }

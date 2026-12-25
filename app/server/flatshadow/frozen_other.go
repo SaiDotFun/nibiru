@@ -9,6 +9,8 @@ import (
 )
 
 // OpenFrozen needs Pebble, as the flat store does.
-func OpenFrozen(string) (dbm.DB, error) {
+func OpenFrozen(dataDir string) (dbm.DB, error) { return openOld(dataDir, true) }
+
+func openOld(string, bool) (dbm.DB, error) {
 	return nil, errors.New("this binary was built without the pebbledb tag")
 }

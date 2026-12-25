@@ -16,6 +16,7 @@ import (
 const scheduledName = "e2e-x-upgrade-next"
 
 func init() {
+	trialHistoryMode = func() string { return os.Getenv("NIBIRU_BACKFILL_MODE") }
 	if step := os.Getenv("NIBIRU_UPGRADE_INTERRUPT"); step != "" {
 		atStep = func(now string) {
 			if step == now {

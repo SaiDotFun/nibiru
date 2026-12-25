@@ -25,14 +25,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
-func openRaw(t *testing.T, dir string) *pebble.DB {
-	t.Helper()
-	db, err := pebble.Open(filepath.Join(dir, "flat.db"), &pebble.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return db
-}
-
 func TestCopyRequiresCoveredReverseRecords(t *testing.T) {
 	db := openRaw(t, t.TempDir())
 	put := func(key []byte, h uint64) {

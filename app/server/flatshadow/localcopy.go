@@ -59,6 +59,10 @@ func (g *repairGate) offer(raw *pebble.DB, header tmproto.Header) {
 // A repair never trusts this receipt instead of the successor block.
 var repairAnchor = flat.MetaKey("repair/anchor")
 
+func (c *cleanup) ensureCopy(ctx context.Context) error {
+	return c.worker.ensureCopy(ctx, c.raw, c.store.Store, c.logger, c.last)
+}
+
 func (w *historyWorker) ensureCopy(ctx context.Context, raw *pebble.DB, store *multi.Store, logger log.Logger, last int64) error {
 	g := &w.repair
 	if g.verified {
