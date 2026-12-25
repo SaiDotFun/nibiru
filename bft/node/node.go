@@ -95,6 +95,12 @@ type Node struct {
 // Option sets a parameter for the node.
 type Option func(*Node)
 
+// WithSnapshotHeader supplies the embedded app with the verified block time
+// before it restores any chunks.
+func WithSnapshotHeader(observe func(int64, []byte, time.Time)) Option {
+	return func(n *Node) { n.stateSyncReactor.SetSnapshotHeaderObserver(observe) }
+}
+
 // WithCommitObserver reports blocks applied by live consensus.
 func WithCommitObserver(observe func(sm.CommittedBlock)) Option {
 	return func(n *Node) { n.consensusState.SetCommitObserver(observe) }
@@ -606,6 +612,10 @@ func newNodeWithChecks(ctx context.Context, expectedChainID string, buildErr err
 
 	return node, nil
 }
+
+// StartsWithStateSync reports the startup decision after inspecting local
+// consensus state. A node with existing blocks skips a configured state sync.
+func (n *Node) StartsWithStateSync() bool { return n.stateSync }
 
 // OnStart starts the Node. It implements service.Service.
 func (n *Node) OnStart() (startErr error) {

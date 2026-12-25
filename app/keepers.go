@@ -146,9 +146,9 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		app.AccountKeeper,
 		app.BankKeeper,
 		app.DistrKeeper,
-		app.StakingKeeper,
 		app.SudoKeeper,
 		authtypes.FeeCollectorName,
+		&app.WasmKeeper,
 	)
 	app.EpochsKeeper = epochskeeper.NewKeeper(
 		app.appCodec,
@@ -269,6 +269,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	app.wasmVM = wasmVM
 
 	wmha := wasmext.MsgHandlerArgs{
+		CustomQuery:      app.InflationKeeper.HostQuery,
 		Router:           app.MsgServiceRouter(),
 		Ics4Wrapper:      app.IbcKeeper.ChannelKeeper,
 		ChannelKeeper:    app.IbcKeeper.ChannelKeeper,
@@ -300,6 +301,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
+			wasmkeeper.WithModuleKVStores(app.kvStoreKeys()),
 			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
 			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
 				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)

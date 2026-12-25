@@ -33,6 +33,7 @@ type Keeper struct {
 	warnedPlan         string
 	warnedHeight       int64
 	warnedTarget       uint64 // request ID
+	mandatoryUpgrade   string
 	wasm               ContractAdapter
 	permissions        SudoKeeper
 	contractCode       func() []byte
@@ -103,6 +104,13 @@ func (k Keeper) logUpgradeSpace(ctx sdk.Context, name, dueKey string, due any) {
 		return
 	}
 	ctx.Logger().Info("check free disk space before upgrade, allowing room for any new store alongside the old one", "upgrade", name, dueKey, due, "available_mib", usage.AvailBytes>>20, "directory", dir)
+}
+
+// SetMandatoryUpgrade prevents local skip heights from bypassing the selected transition.
+func (k *Keeper) SetMandatoryUpgrade(name string) { k.mandatoryUpgrade = name }
+func (k Keeper) HasMandatoryUpgrade() bool        { return k.mandatoryUpgrade != "" }
+func (k Keeper) IsMandatoryUpgrade(name string) bool {
+	return k.HasMandatoryUpgrade() && k.mandatoryUpgrade == name
 }
 
 // SetVersionSetter sets the interface implemented by baseapp which allows setting baseapp's protocol version field

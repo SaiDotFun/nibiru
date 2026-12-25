@@ -165,7 +165,9 @@ func TestPeriodChangesSkippedEpochsAfterEpochEnd(t *testing.T) {
 			// original values
 			prevSkippedEpochs := inflationKeeper.NumSkippedEpochs.Peek(ctx)
 			prevPeriod := inflationKeeper.CurrentPeriod.Peek(ctx)
-			originalProvision := inflationKeeper.GetEpochMintProvision(ctx)
+			response, err := inflationKeeper.EpochMintProvision(sdk.WrapSDKContext(ctx), &mint.QueryEpochMintProvisionRequest{})
+			require.NoError(t, err)
+			originalProvision := response.EpochMintProvision.Amount
 
 			// Perform Epoch Hooks
 			futureCtx := ctx.WithBlockTime(time.Now().Add(time.Minute))
@@ -177,7 +179,9 @@ func TestPeriodChangesSkippedEpochsAfterEpochEnd(t *testing.T) {
 			newPeriod := inflationKeeper.CurrentPeriod.Peek(ctx)
 
 			if tc.periodChanges {
-				newProvision := inflationKeeper.GetEpochMintProvision(ctx)
+				response, err := inflationKeeper.EpochMintProvision(sdk.WrapSDKContext(ctx), &mint.QueryEpochMintProvisionRequest{})
+				require.NoError(t, err)
+				newProvision := response.EpochMintProvision.Amount
 
 				expectedProvision := mint.CalculateEpochMintProvision(
 					inflationKeeper.GetParams(ctx),

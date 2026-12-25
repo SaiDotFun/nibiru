@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"encoding/hex"
 	"io"
 
@@ -95,53 +96,63 @@ func (ws *WasmSnapshotter) SnapshotExtension(height uint64, payloadWriter snapsh
 // RestoreExtension is used to read data from an existing extension state snapshot into the 08-wasm module.
 // The payload reader returns io.EOF when it has reached the end of the extension state snapshot.
 func (ws *WasmSnapshotter) RestoreExtension(height uint64, format uint32, payloadReader snapshot.ExtensionPayloadReader) error {
-	if format == ws.SnapshotFormat() {
-		return ws.processAllItems(height, payloadReader, restoreV1)
+	if format != ws.SnapshotFormat() {
+		return sdkioerrors.Wrapf(snapshot.ErrUnknownFormat, "expected %d, got %d", ws.SnapshotFormat(), format)
 	}
 
-	return sdkioerrors.Wrapf(snapshot.ErrUnknownFormat, "expected %d, got %d", ws.SnapshotFormat(), format)
-}
-
-func restoreV1(_ sdk.Context, _ *Keeper, compressedCode []byte) error {
-	if !types.IsGzip(compressedCode) {
-		return sdkioerrors.Wrap(types.ErrInvalidData, "expected wasm code is not gzip format")
-	}
-
-	wasmCode, err := types.Uncompress(compressedCode, types.MaxWasmByteSize())
-	if err != nil {
-		return sdkioerrors.Wrap(err, "failed to uncompress wasm code")
-	}
-
-	checksum, err := ibcwasm.GetVM().StoreCodeUnchecked(wasmCode)
-	if err != nil {
-		return sdkioerrors.Wrap(err, "failed to store wasm code")
-	}
-
-	if err := ibcwasm.GetVM().Pin(checksum); err != nil {
-		return sdkioerrors.Wrapf(err, "failed to pin checksum: %s to in-memory cache", hex.EncodeToString(checksum))
-	}
-
-	return nil
-}
-
-func (ws *WasmSnapshotter) processAllItems(
-	height uint64,
-	payloadReader snapshot.ExtensionPayloadReader,
-	cb func(sdk.Context, *Keeper, []byte) error,
-) error {
 	ctx := sdk.NewContext(ws.cms, tmproto.Header{Height: int64(height)}, false, nil)
+	checksums, err := types.GetAllChecksums(ctx, ws.keeper.cdc)
+	if err != nil {
+		return err
+	}
+	// Only bytes received in this snapshot count, even if the VM already has code.
+	received := make(map[string]bool, len(checksums))
+	for _, checksum := range checksums {
+		received[string(checksum)] = false
+	}
+	missing := len(received)
 	for {
 		payload, err := payloadReader()
 		if err == io.EOF {
 			break
-		} else if err != nil {
+		}
+		if err != nil {
 			return err
 		}
-
-		if err := cb(ctx, ws.keeper, payload); err != nil {
-			return sdkioerrors.Wrap(err, "failure processing snapshot item")
+		if !types.IsGzip(payload) {
+			return sdkioerrors.Wrap(types.ErrInvalidData, "expected wasm code is not gzip format")
 		}
-	}
+		code, err := types.Uncompress(payload, types.MaxWasmByteSize())
+		if err != nil {
+			return sdkioerrors.Wrap(err, "failed to uncompress wasm code")
+		}
+		hash, err := types.CreateChecksum(code)
+		if err != nil {
+			return sdkioerrors.Wrap(err, "invalid wasm code")
+		}
+		seen, expected := received[string(hash)]
+		if !expected {
+			return sdkioerrors.Wrapf(types.ErrInvalidData, "unexpected 08-wasm code %x in snapshot", []byte(hash))
+		}
+		if seen {
+			continue
+		}
 
+		stored, err := ibcwasm.GetVM().StoreCodeUnchecked(code)
+		if err != nil {
+			return sdkioerrors.Wrap(err, "failed to store wasm code")
+		}
+		if !bytes.Equal(stored, hash) {
+			return sdkioerrors.Wrap(types.ErrInvalidData, "stored 08-wasm checksum differs from snapshot")
+		}
+		if err := ibcwasm.GetVM().Pin(stored); err != nil {
+			return sdkioerrors.Wrapf(err, "failed to pin checksum: %s to in-memory cache", hex.EncodeToString(stored))
+		}
+		received[string(hash)] = true
+		missing--
+	}
+	if missing != 0 {
+		return sdkioerrors.Wrapf(types.ErrInvalidData, "snapshot missing %d distinct 08-wasm binaries", missing)
+	}
 	return nil
 }
