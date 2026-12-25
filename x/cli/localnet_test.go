@@ -91,7 +91,12 @@ func spawnFakeWithEnv(t *testing.T, dir, cwd, name string, env []string, fake ..
 	require.NoError(t, cmd.Start())
 	f := fakeNode{cmd: cmd, done: make(chan struct{})}
 	go func() { _ = cmd.Wait(); close(f.done) }()
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	// Wait for the exit too. The next test scans all of /proc, and a node that is
+	// still exiting there has a home that cannot be read.
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-f.done
+	})
 	return f
 }
 

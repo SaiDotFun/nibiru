@@ -349,6 +349,7 @@ func TestAppCalls(t *testing.T) {
 }
 
 func TestBroadcastTxSync(t *testing.T) {
+	holdMempool(t)
 	require := require.New(t)
 
 	// TODO (melekes): use mempool which is set on RPC rather than getting it from node
@@ -385,6 +386,7 @@ func TestBroadcastTxCommit(t *testing.T) {
 }
 
 func TestUnconfirmedTxs(t *testing.T) {
+	holdMempool(t)
 	_, _, tx := MakeTxKV()
 
 	ch := make(chan *abci.ResponseCheckTx, 1)
@@ -415,6 +417,7 @@ func TestUnconfirmedTxs(t *testing.T) {
 }
 
 func TestNumUnconfirmedTxs(t *testing.T) {
+	holdMempool(t)
 	_, _, tx := MakeTxKV()
 
 	ch := make(chan *abci.ResponseCheckTx, 1)
@@ -467,6 +470,12 @@ func TestTx(t *testing.T) {
 
 	txHeight := bres.Height
 	txHash := bres.Hash
+
+	// The commit can return before the indexer has stored the transaction.
+	require.Eventually(t, func() bool {
+		_, err := c.Tx(context.Background(), txHash, false)
+		return err == nil
+	}, 10*time.Second, 5*time.Millisecond, "the transaction is indexed")
 
 	anotherTxHash := types.Tx("a different tx").Hash()
 
