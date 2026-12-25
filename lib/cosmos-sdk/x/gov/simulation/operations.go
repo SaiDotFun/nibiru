@@ -41,6 +41,10 @@ const (
 	DefaultWeightTextProposal    = 5
 )
 
+// maxVotesPerProposal limits the run time of simulations with many accounts.
+// Each vote signs and verifies a transaction.
+const maxVotesPerProposal = 100
+
 // WeightedOperations returns all the operations from the module with their respective weights
 func WeightedOperations(appParams simtypes.AppParams, cdc codec.JSONCodec, ak types.AccountKeeper, bk types.BankKeeper, k *keeper.Keeper, wMsgs []simtypes.WeightedProposalMsg, wContents []simtypes.WeightedProposalContent) simulation.WeightedOperations { //nolint:staticcheck
 	var (
@@ -244,6 +248,7 @@ func simulateMsgSubmitProposal(ak types.AccountKeeper, bk types.BankKeeper, k *k
 		// 2.1) first pick a number of people to vote.
 		curNumVotesState = numVotesTransitionMatrix.NextState(r, curNumVotesState)
 		numVotes := int(math.Ceil(float64(len(accs)) * statePercentageArray[curNumVotesState]))
+		numVotes = min(numVotes, maxVotesPerProposal)
 
 		// 2.2) select who votes and when
 		whoVotes := r.Perm(len(accs))
