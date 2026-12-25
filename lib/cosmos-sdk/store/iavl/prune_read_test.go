@@ -77,9 +77,11 @@ func TestHistoricalRanges(t *testing.T) {
 	store, query := historicalStore(t)
 	latest, err := store.GetImmutable(2)
 	require.NoError(t, err)
-	fast := latest.Iterator(nil, nil)
-	require.IsType(t, (*iavl.FastIterator)(nil), fast)
-	require.NoError(t, fast.Close())
+	// MemDB walks the tree even at the latest version. Disk fast iterators
+	// are covered separately by TestImmutableScanAcrossCommit.
+	current := latest.Iterator(nil, nil)
+	require.IsType(t, (*rangeIterator)(nil), current)
+	require.NoError(t, current.Close())
 
 	for _, tc := range []struct {
 		start, end []byte

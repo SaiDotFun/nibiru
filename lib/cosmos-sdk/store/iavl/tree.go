@@ -44,6 +44,7 @@ type (
 	// and iteration, specifically at previous heights.
 	immutableTree struct {
 		*iavl.ImmutableTree
+		parent *Store
 	}
 )
 
@@ -107,11 +108,31 @@ func (it *immutableTree) LazyLoadVersionForOverwriting(targetVersion int64) (int
 	panic("cannot call 'LazyLoadVersionForOverwriting' on an immutable IAVL tree")
 }
 
+// IAVL v0.20.0 uses the mutable node database's fast index even for immutable
+// reads. SaveVersion changes its storageVersion and latestVersion. Protect
+// fast lookups and the choice of iterator, without locking a whole query.
+func (it *immutableTree) Get(key []byte) ([]byte, error) {
+	it.parent.versionMu.RLock()
+	defer it.parent.versionMu.RUnlock()
+	return it.ImmutableTree.Get(key)
+}
+
+func (it *immutableTree) iterator(start, end []byte, ascending bool) (types.Iterator, error) {
+	// MemDB scans hold a read lock while the iterator is paused. Commit
+	// needs that lock for writes before a nested Get can proceed.
+	if !it.parent.fastIterators {
+		return iavl.NewIterator(start, end, ascending, it.ImmutableTree), nil
+	}
+	it.parent.versionMu.RLock()
+	defer it.parent.versionMu.RUnlock()
+	return it.ImmutableTree.Iterator(start, end, ascending)
+}
+
 // Iterator checks the length of completed historical scans. IAVL v0.20.0's
 // tree iterator reports a missing child as exhaustion, even on its first step.
 // The fast index uses a different iterator and does not walk child nodes.
 func (it *immutableTree) Iterator(start, end []byte, ascending bool) (types.Iterator, error) {
-	iter, err := it.ImmutableTree.Iterator(start, end, ascending)
+	iter, err := it.iterator(start, end, ascending)
 	if err != nil {
 		return nil, err
 	}

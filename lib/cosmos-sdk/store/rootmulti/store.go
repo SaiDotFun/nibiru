@@ -1,12 +1,14 @@
 package rootmulti
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"math"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	protoio "github.com/cosmos/gogoproto/io"
@@ -33,8 +35,10 @@ import (
 )
 
 const (
-	latestVersionKey = "s/latest"
-	commitInfoKeyFmt = "s/%d" // s/<version>
+	latestVersionKey  = "s/latest"
+	restorePendingKey = "s/restore-pending"
+	restoredKey       = "s/restored" // CommitID of a complete restore
+	commitInfoKeyFmt  = "s/%d"       // s/<version>
 )
 
 const iavlDisablefastNodeDefault = false
@@ -74,11 +78,19 @@ type Store struct {
 	interBlockCache     types.MultiStorePersistentCache
 	listeners           map[types.StoreKey][]types.WriteListener
 	commitHeader        cmtproto.Header
+	snapshotHeader      *snapshotHeader
+}
+
+type snapshotHeader struct {
+	height    int64
+	hash      []byte
+	timestamp time.Time
 }
 
 var (
 	_ types.CommitMultiStore = (*Store)(nil)
 	_ types.Queryable        = (*Store)(nil)
+	_ types.HeightPruner     = (*Store)(nil)
 )
 
 // NewStore returns a reference to a new Store object with the provided DB. The
@@ -206,6 +218,17 @@ func (rs *Store) LoadVersion(ver int64) error {
 }
 
 func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
+	pending, err := rs.db.Has([]byte(restorePendingKey))
+	if err != nil {
+		return err
+	}
+	if pending {
+		return fmt.Errorf("incomplete snapshot restore: restart state sync with a fresh application database")
+	}
+	return rs.loadStores(ver, upgrades)
+}
+
+func (rs *Store) loadStores(ver int64, upgrades *types.StoreUpgrades) error {
 	infos := make(map[string]types.StoreInfo)
 
 	rs.logger.Debug("loadVersion", "ver", ver)
@@ -888,6 +911,49 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 	return nil
 }
 
+// SetSnapshotHeader receives the verified time of block H and the app hash
+// from H+1. State sync calls it before supplying any chunks.
+func (rs *Store) SetSnapshotHeader(height int64, hash []byte, stamp time.Time) {
+	rs.snapshotHeader = &snapshotHeader{height, bytes.Clone(hash), stamp.UTC()}
+}
+
+// BeginRestore records an unfinished import outside the committed stores.
+func (rs *Store) BeginRestore() error {
+	if GetLatestVersion(rs.db) != 0 {
+		return fmt.Errorf("cannot restore over a committed application database")
+	}
+	return rs.db.SetSync([]byte(restorePendingKey), []byte{1})
+}
+
+// FinishRestore makes this database loadable after the extensions succeed, and
+// records in it which commit was restored completely.
+func (rs *Store) FinishRestore() error {
+	id := rs.LastCommitID()
+	record, err := id.Marshal()
+	if err != nil {
+		return err
+	}
+	batch := rs.db.NewBatch()
+	defer batch.Close()
+	if err := batch.Set([]byte(restoredKey), record); err != nil {
+		return err
+	}
+	if err := batch.Delete([]byte(restorePendingKey)); err != nil {
+		return err
+	}
+	return batch.WriteSync()
+}
+
+// RestoredCommit returns the commit that this database got from a complete
+// restore, extensions included, or none. An older binary leaves no record.
+func (rs *Store) RestoredCommit() (id types.CommitID, err error) {
+	record, err := rs.db.Get([]byte(restoredKey))
+	if err != nil || record == nil {
+		return id, err
+	}
+	return id, id.Unmarshal(record)
+}
+
 // Restore implements snapshottypes.Snapshotter.
 // returns next snapshot item and error.
 func (rs *Store) Restore(
@@ -970,18 +1036,22 @@ loop:
 		importer.Close()
 	}
 
-	rs.flushMetadata(rs.db, int64(height), rs.buildCommitInfo(int64(height)))
-	return snapshotItem, rs.LoadLatestVersion()
+	info := rs.buildCommitInfo(int64(height))
+	if header := rs.snapshotHeader; header != nil {
+		if header.height != info.Version || !bytes.Equal(header.hash, info.Hash()) || header.timestamp.UnixNano() <= 0 {
+			return snapshottypes.SnapshotItem{}, fmt.Errorf("inconsistent verified header at snapshot height %d", height)
+		}
+		info.Timestamp = header.timestamp
+	}
+	rs.flushMetadata(rs.db, int64(height), info)
+	// The extension readers need access while the restore marker is still set.
+	return snapshotItem, rs.loadStores(int64(height), nil)
 }
 
 func (rs *Store) loadCommitStoreFromParams(key types.StoreKey, id types.CommitID, params storeParams) (types.CommitKVStore, error) {
-	var db dbm.DB
-
-	if params.db != nil {
-		db = dbm.NewPrefixDB(params.db, []byte("s/_/"))
-	} else {
-		prefix := "s/k:" + params.key.Name() + "/"
-		db = dbm.NewPrefixDB(rs.db, []byte(prefix))
+	db, prefix := params.db, []byte("s/_/")
+	if db == nil {
+		db, prefix = rs.db, []byte("s/k:"+params.key.Name()+"/")
 	}
 
 	switch params.typ {
@@ -989,15 +1059,7 @@ func (rs *Store) loadCommitStoreFromParams(key types.StoreKey, id types.CommitID
 		panic("recursive MultiStores not yet supported")
 
 	case types.StoreTypeIAVL:
-		var store types.CommitKVStore
-		var err error
-
-		if params.initialVersion == 0 {
-			store, err = iavl.LoadStore(db, rs.logger, key, id, rs.lazyLoading, rs.iavlCacheSize, rs.iavlDisableFastNode)
-		} else {
-			store, err = iavl.LoadStoreWithInitialVersion(db, rs.logger, key, id, rs.lazyLoading, params.initialVersion, rs.iavlCacheSize, rs.iavlDisableFastNode)
-		}
-
+		store, err := iavl.LoadStoreWithPrefix(db, prefix, rs.logger, key, id, rs.lazyLoading, params.initialVersion, rs.iavlCacheSize, rs.iavlDisableFastNode)
 		if err != nil {
 			return nil, err
 		}
@@ -1012,7 +1074,7 @@ func (rs *Store) loadCommitStoreFromParams(key types.StoreKey, id types.CommitID
 		return store, err
 
 	case types.StoreTypeDB:
-		return commitDBStoreAdapter{Store: dbadapter.Store{DB: db}}, nil
+		return commitDBStoreAdapter{Store: dbadapter.Store{DB: dbm.NewPrefixDB(db, prefix)}}, nil
 
 	case types.StoreTypeTransient:
 		_, ok := key.(*types.TransientStoreKey)

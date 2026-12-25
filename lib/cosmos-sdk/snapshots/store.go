@@ -320,6 +320,44 @@ func (s *Store) saveChunkContent(chunk []byte, index uint32, snapshot *types.Sna
 	return os.WriteFile(path, chunk, 0o600)
 }
 
+// deleteUnlisted removes the chunks of snapshots that are not in the database. A
+// restore that failed or was killed leaves them, and Prune does not see them.
+func (s *Store) deleteUnlisted() error {
+	heights, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	for _, h := range heights {
+		height, err := strconv.ParseUint(h.Name(), 10, 64)
+		if err != nil || !h.IsDir() {
+			continue
+		}
+		dir := filepath.Join(s.dir, h.Name())
+		formats, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, f := range formats {
+			format, err := strconv.ParseUint(f.Name(), 10, 32)
+			if err != nil || !f.IsDir() {
+				continue
+			}
+			listed, err := s.db.Has(encodeKey(height, uint32(format)))
+			if err != nil {
+				return err
+			}
+			if listed {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(dir, f.Name())); err != nil {
+				return err
+			}
+			_ = os.Remove(dir) // stays if it has another format
+		}
+	}
+	return nil
+}
+
 // saveSnapshot saves snapshot metadata to the database.
 func (s *Store) saveSnapshot(snapshot *types.Snapshot) error {
 	value, err := proto.Marshal(snapshot)
