@@ -1,7 +1,6 @@
 package jsonrpc_test
 
 import (
-	"context"
 	"os"
 	"sync"
 	"testing"
@@ -36,14 +35,13 @@ func TestEventSubscriber(t *testing.T) {
 	}
 	es := &jsonrpc.EventSubscriber{
 		Logger:     log.NewTMLogger(log.NewSyncWriter(os.Stdout)),
-		Ctx:        context.Background(),
 		LightMode:  false,
 		Index:      index,
 		TopicChans: make(map[string]chan<- coretypes.ResultEvent, len(index)),
 		IndexMux:   new(sync.RWMutex),
 		Install:    make(chan *jsonrpc.Subscription),
 		Uninstall:  make(chan *jsonrpc.Subscription),
-		EventBus:   pubsub.NewEventBus(),
+		EventBus:   pubsub.NewEventBus(log.NewNopLogger()),
 	}
 	go es.EventLoop()
 
@@ -226,13 +224,12 @@ func newTestEventSubscriber() *jsonrpc.EventSubscriber {
 
 	return &jsonrpc.EventSubscriber{
 		Logger:     log.NewTMLogger(log.NewSyncWriter(os.Stdout)),
-		Ctx:        context.Background(),
 		LightMode:  false,
 		Index:      index,
 		TopicChans: make(map[string]chan<- coretypes.ResultEvent, len(index)),
 		IndexMux:   new(sync.RWMutex),
 		Install:    make(chan *jsonrpc.Subscription),
 		Uninstall:  make(chan *jsonrpc.Subscription),
-		EventBus:   pubsub.NewEventBus(),
+		EventBus:   pubsub.NewEventBus(log.NewNopLogger()),
 	}
 }
