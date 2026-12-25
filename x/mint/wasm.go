@@ -11,7 +11,7 @@ import (
 )
 
 // ContractWasmSHA256 is the checksum of the optimized x-mint artifact.
-const ContractWasmSHA256 = "55f6d33db295deb630f8210beed28c895d528b9fb8862f7003206b26975540be"
+const ContractWasmSHA256 = "c7d50d29e796d6be9fd8137ca35345e2c0a79a03ac86c266d2c2c78bc6dfa4e1"
 
 //go:embed x_mint.wasm.gz
 var contractWasmGz []byte

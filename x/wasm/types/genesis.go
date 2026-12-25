@@ -1,6 +1,9 @@
 package types
 
 import (
+	"bytes"
+	"regexp"
+
 	sdkioerrors "cosmossdk.io/errors"
 
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
@@ -8,8 +11,9 @@ import (
 )
 
 func (s Sequence) ValidateBasic() error {
-	if len(s.IDKey) == 0 {
-		return sdkioerrors.Wrap(ErrEmpty, "id key")
+	// Import writes IDKey directly into the Wasm store. Keep it out of other namespaces.
+	if !bytes.Equal(s.IDKey, KeySequenceCodeID) && !bytes.Equal(s.IDKey, KeySequenceInstanceID) {
+		return ErrInvalid.Wrap("unknown sequence key")
 	}
 	return nil
 }
@@ -23,7 +27,14 @@ func (s GenesisState) ValidateBasic() error {
 			return sdkioerrors.Wrapf(err, "code: %d", i)
 		}
 	}
+	roles := make(map[string]bool)
 	for i := range s.Contracts {
+		if role := s.Contracts[i].XRole; role != "" {
+			if roles[role] {
+				return ErrDuplicate.Wrapf("X contract role %q", role)
+			}
+			roles[role] = true
+		}
 		if err := s.Contracts[i].ValidateBasic(); err != nil {
 			return sdkioerrors.Wrapf(err, "contract: %d", i)
 		}
@@ -51,8 +62,14 @@ func (c Code) ValidateBasic() error {
 }
 
 func (c Contract) ValidateBasic() error {
-	if _, err := sdk.AccAddressFromBech32(c.ContractAddress); err != nil {
+	addr, err := sdk.AccAddressFromBech32(c.ContractAddress)
+	if err != nil {
 		return sdkioerrors.Wrap(err, "contract address")
+	}
+	if c.XRole != "" {
+		if err := ValidateXContract(c.XRole, addr, c.ContractInfo); err != nil {
+			return err
+		}
 	}
 	if err := c.ContractInfo.ValidateBasic(); err != nil {
 		return sdkioerrors.Wrap(err, "contract info")
@@ -100,4 +117,14 @@ var _ codectypes.UnpackInterfacesMessage = &Contract{}
 // UnpackInterfaces implements codectypes.UnpackInterfaces
 func (c *Contract) UnpackInterfaces(unpacker codectypes.AnyUnpacker) error {
 	return c.ContractInfo.UnpackInterfaces(unpacker)
+}
+
+var xRolePattern = regexp.MustCompile(`^x/[a-z][a-z0-9_]*$`)
+
+// ValidateXContract excludes user-controlled instances from protocol authority.
+func ValidateXContract(role string, addr sdk.AccAddress, info ContractInfo) error {
+	if !xRolePattern.MatchString(role) || len(addr) != ContractAddrLen || info.Admin != "" {
+		return ErrInvalid.Wrapf("invalid X contract role %q, address or admin", role)
+	}
+	return nil
 }

@@ -21,8 +21,6 @@ import (
 const (
 	// keyPrefixSnapshot is the prefix for snapshot database keys
 	keyPrefixSnapshot byte = 0x01
-	// keyRestored holds the height of the last complete restore
-	keyRestored byte = 0x02
 )
 
 // Store is a snapshot store, containing snapshot metadata and binary chunks.
@@ -49,28 +47,6 @@ func NewStore(db db.DB, dir string) (*Store, error) {
 		dir:    dir,
 		saving: make(map[uint64]bool),
 	}, nil
-}
-
-// setRestored records that the state at height and all its extensions were restored.
-func (s *Store) setRestored(height uint64) error {
-	return s.db.SetSync([]byte{keyRestored}, binary.BigEndian.AppendUint64(nil, height))
-}
-
-// clearRestored forgets the last complete restore, before the next one changes the state.
-func (s *Store) clearRestored() error {
-	return s.db.DeleteSync([]byte{keyRestored})
-}
-
-// restored returns the height of the last complete restore, or 0.
-func (s *Store) restored() (uint64, error) {
-	value, err := s.db.Get([]byte{keyRestored})
-	if err != nil || value == nil {
-		return 0, err
-	}
-	if len(value) != 8 {
-		return 0, sdkerrors.Wrapf(sdkerrors.ErrLogic, "invalid restored height %X", value)
-	}
-	return binary.BigEndian.Uint64(value), nil
 }
 
 // Delete deletes a snapshot.
@@ -335,6 +311,35 @@ func (s *Store) saveChunk(chunkBody io.ReadCloser, index uint32, snapshot *types
 func (s *Store) saveChunkContent(chunk []byte, index uint32, snapshot *types.Snapshot) error {
 	path := s.PathChunk(snapshot.Height, snapshot.Format, index)
 	return os.WriteFile(path, chunk, 0o600)
+}
+
+// deleteUnlisted removes the chunks of snapshots that are not in the database. A
+// restore that failed or was killed leaves them, and Prune does not see them.
+func (s *Store) deleteUnlisted() error {
+	paths, err := filepath.Glob(filepath.Join(s.dir, "*", "*"))
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		height, err := strconv.ParseUint(filepath.Base(filepath.Dir(path)), 10, 64)
+		if err != nil {
+			continue // not a snapshot
+		}
+		format, err := strconv.ParseUint(filepath.Base(path), 10, 32)
+		if err != nil {
+			continue
+		}
+		if listed, err := s.db.Has(encodeKey(height, uint32(format))); err != nil {
+			return err
+		} else if listed {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+		_ = os.Remove(s.pathHeight(height)) // stays if it has another format
+	}
+	return nil
 }
 
 // saveSnapshot saves snapshot metadata to the database.

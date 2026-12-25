@@ -242,7 +242,7 @@ jobs:
   rust-test:
     needs: changes-rust
     if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
       - name: skip-rust-test
@@ -385,7 +385,9 @@ jobs:
         run: |
           cargo test ${{ github.event_name != 'pull_request' && '--locked' || '' }} --workspace --no-run --message-format=json-render-diagnostics |
             jq -r 'select(.executable and (.package_id | contains("/bft-blocksync#"))) | .executable' >"$RUNNER_TEMP/blocksync-tests"
-          test -s "$RUNNER_TEMP/blocksync-tests"
+          if [[ -f crates/bft-blocksync/Cargo.toml ]]; then
+            test -s "$RUNNER_TEMP/blocksync-tests"
+          fi
       # The tests of nibiru-bft-blocksync take almost half of the time, so they
       # run beside the others. `cargo test -p` would compile its dependencies
       # again with other features, so this starts the test programs directly.
@@ -393,6 +395,9 @@ jobs:
         working-directory: node
         shell: bash
         run: |
+          if [[ ! -f crates/bft-blocksync/Cargo.toml ]]; then
+            exec cargo test --workspace --no-fail-fast
+          fi
           (
             cd crates/bft-blocksync
             status=0

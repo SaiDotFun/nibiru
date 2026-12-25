@@ -269,6 +269,7 @@ func TestAppImportExport(t *testing.T) {
 	ctxA := oldApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
 	ctxB := newApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
 	newApp.ModuleManager.InitGenesis(ctxB, oldApp.AppCodec(), genesisState)
+	require.NoError(t, newApp.InflationKeeper.InitContract(ctxB, false))
 	newApp.StoreConsensusParams(ctxB, exported.ConsensusParams)
 
 	fmt.Printf("comparing stores...\n")

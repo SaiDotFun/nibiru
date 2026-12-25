@@ -2,6 +2,8 @@ package snapshots_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	db "github.com/cometbft/cometbft-db"
@@ -187,12 +189,6 @@ func TestManager_Restore(t *testing.T) {
 		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
 	})
 	require.NoError(t, err)
-	restored := func() uint64 {
-		height, err := manager.RestoredHeight()
-		require.NoError(t, err)
-		return height
-	}
-	require.Zero(t, restored())
 
 	// While the restore is in progress, any other operations fail
 	_, err = manager.Create(4)
@@ -221,7 +217,6 @@ func TestManager_Restore(t *testing.T) {
 
 	assert.Equal(t, expectItems, target.items)
 	assert.Equal(t, 10, len(extSnapshotter.state))
-	require.EqualValues(t, 3, restored())
 
 	// The snapshot is saved in local snapshot store
 	snapshots, err := store.List()
@@ -254,6 +249,42 @@ func TestManager_Restore(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A process that dies during a restore leaves chunks that no snapshot lists. The
+// next restore removes them, and keeps the snapshots that are listed.
+func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
+	store := setupStore(t)
+	listed, err := store.List()
+	require.NoError(t, err)
+	require.NotEmpty(t, listed)
+	chunks := snapshotItems([][]byte{{1, 2, 3}, {4, 5, 6}}, newExtSnapshotter(10))
+	// Recreate what is left on disk after exit. Starting a second manager
+	// beside a live worker lets that worker recreate the directory.
+	left := store.PathChunk(100, types.CurrentFormat, 0)
+	require.NoError(t, os.MkdirAll(filepath.Dir(left), 0o750))
+	require.NoError(t, os.WriteFile(left, chunks[0], 0o600))
+
+	manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	require.NoError(t, manager.RegisterExtensions(newExtSnapshotter(0)))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height:   101,
+		Format:   types.CurrentFormat,
+		Hash:     []byte{1, 2, 3},
+		Chunks:   uint32(len(chunks)),
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	for i, chunk := range chunks {
+		complete, err := manager.RestoreChunk(chunk)
+		require.NoError(t, err)
+		require.Equal(t, i == len(chunks)-1, complete)
+	}
+	require.NoDirExists(t, filepath.Dir(filepath.Dir(left)))
+	for _, snapshot := range listed {
+		for i := uint32(0); i < snapshot.Chunks; i++ {
+			require.FileExists(t, store.PathChunk(snapshot.Height, snapshot.Format, i))
+		}
+	}
+}
+
 func TestManager_TakeError(t *testing.T) {
 	snapshotter := &mockErrorSnapshotter{}
 	store, err := snapshots.NewStore(db.NewMemDB(), testutil.GetTempDir(t))
@@ -264,40 +295,51 @@ func TestManager_TakeError(t *testing.T) {
 	require.Error(t, err)
 }
 
-// failingExtension stops a restore after the multistore has its state.
-type failingExtension struct{ *extSnapshotter }
-
-func (failingExtension) RestoreExtension(uint64, uint32, types.ExtensionPayloadReader) error {
-	return errors.New("disk full")
+func TestManager_DuplicateExtension(t *testing.T) {
+	store, err := snapshots.NewStore(db.NewMemDB(), t.TempDir())
+	require.NoError(t, err)
+	manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	ext := newExtSnapshotter(0)
+	require.NoError(t, manager.RegisterExtensions(ext))
+	chunks := snapshotItems(nil, newExtSnapshotter(1), newExtSnapshotter(1))
+	require.Len(t, chunks, 1)
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 1, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	complete, err := manager.RestoreChunk(chunks[0])
+	require.ErrorContains(t, err, "duplicate extension")
+	require.False(t, complete)
+	require.Len(t, ext.state, 1)
 }
 
-// A restore that stops in an extension leaves no record, also if an earlier one had finished.
-func TestManager_RestoredHeight_Unfinished(t *testing.T) {
-	store := setupStore(t)
-	chunks := snapshotItems([][]byte{{1, 2, 3}}, newExtSnapshotter(10))
-	restore := func(ext types.ExtensionSnapshotter) (*mockSnapshotter, uint64, error) {
-		target := &mockSnapshotter{prunedHeights: make(map[int64]struct{})}
-		manager := snapshots.NewManager(store, opts, target, nil, log.NewNopLogger())
-		require.NoError(t, manager.RegisterExtensions(ext))
-		require.NoError(t, manager.Restore(types.Snapshot{
-			Height: 3, Format: types.CurrentFormat, Hash: []byte{1, 2, 3}, Chunks: uint32(len(chunks)),
-			Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
-		}))
-		var err error
-		for _, chunk := range chunks {
-			_, err = manager.RestoreChunk(chunk)
+type guardedTarget struct {
+	mockSnapshotter
+	finished bool
+}
+
+func (g *guardedTarget) BeginRestore() error { return nil }
+func (g *guardedTarget) FinishRestore() error {
+	g.finished = true
+	return nil
+}
+
+func TestRestoreExtraListedChunk(t *testing.T) {
+	target := &guardedTarget{}
+	manager := snapshots.NewManager(setupStore(t), opts, target, nil, log.NewNopLogger())
+	chunks := snapshotItems([][]byte{{1, 2, 3}})
+	chunks = append(chunks, []byte("extra"))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 3, Format: types.CurrentFormat, Chunks: uint32(len(chunks)),
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	var err error
+	for _, chunk := range chunks {
+		_, err = manager.RestoreChunk(chunk)
+		if err != nil {
+			break
 		}
-		height, readErr := manager.RestoredHeight()
-		require.NoError(t, readErr)
-		return target, height, err
 	}
-
-	_, height, err := restore(newExtSnapshotter(0))
-	require.NoError(t, err)
-	require.EqualValues(t, 3, height)
-
-	target, height, err := restore(failingExtension{newExtSnapshotter(0)})
-	require.ErrorContains(t, err, "disk full")
-	require.NotEmpty(t, target.items, "the multistore was restored")
-	require.Zero(t, height)
+	require.ErrorIs(t, err, types.ErrInvalidSnapshot)
+	require.False(t, target.finished)
 }

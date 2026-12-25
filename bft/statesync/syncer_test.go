@@ -93,6 +93,13 @@ func TestSyncer_SyncAny(t *testing.T) {
 
 	cfg := config.DefaultStateSyncConfig()
 	syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
+	headerReady := false
+	syncer.onHeader = func(height int64, hash []byte, stamp time.Time) {
+		require.Equal(t, state.LastBlockHeight, height)
+		require.Equal(t, state.AppHash, hash)
+		require.Equal(t, state.LastBlockTime, stamp)
+		headerReady = true
+	}
 
 	// Adding a chunk should error when no sync is in progress
 	_, err := syncer.AddChunk(&chunk{Height: 1, Format: 1, Index: 0, Chunk: []byte{1}})
@@ -201,7 +208,10 @@ func TestSyncer_SyncAny(t *testing.T) {
 
 	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
 		Index: 0, Chunk: []byte{1, 1, 0},
-	}).Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
+	}).Times(2).Run(func(mock.Arguments) {
+		require.True(t, headerReady)
+		headerReady = false
+	}).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
 	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
 		Index: 1, Chunk: []byte{1, 1, 1},
 	}).Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
@@ -711,8 +721,8 @@ func toABCI(s *snapshot) *abci.Snapshot {
 func TestReactor_Sync_Resume(t *testing.T) {
 	id := types.BlockID{Hash: make([]byte, 32), PartSetHeader: types.PartSetHeader{Total: 1, Hash: make([]byte, 32)}}
 	commit := &types.Commit{Height: 7, BlockID: id}
-	record := func(height uint64) *abci.ResponseQuery {
-		return &abci.ResponseQuery{Value: binary.BigEndian.AppendUint64(nil, height)}
+	record := func(height uint64, hash string) *abci.ResponseQuery {
+		return &abci.ResponseQuery{Value: append(binary.BigEndian.AppendUint64(nil, height), hash...)}
 	}
 	for name, tc := range map[string]struct {
 		height   int64
@@ -722,14 +732,15 @@ func TestReactor_Sync_Resume(t *testing.T) {
 		lost     error               // The provider's answer.
 		err      error
 	}{
-		"empty app":           {err: errNoSnapshots}, // it goes on to discovery
-		"restored app":        {height: 7, appHash: "app_hash", restored: record(7), state: 7},
-		"unfinished restore":  {height: 7, appHash: "app_hash", restored: record(0), state: 7, err: errUnfinishedRestore},
-		"another restore":     {height: 7, appHash: "app_hash", restored: record(6), state: 7, err: errUnfinishedRestore},
-		"app without records": {height: 7, appHash: "app_hash", restored: &abci.ResponseQuery{Code: 6}, state: 7, err: errUnfinishedRestore},
-		"untrusted state":     {height: 7, appHash: "other", restored: record(7), state: 7, err: errVerifyFailed},
-		"other height":        {height: 7, appHash: "app_hash", restored: record(7), state: 8, err: errVerifyFailed},
-		"no provider":         {height: 7, appHash: "app_hash", restored: record(7), state: 7, lost: light.ErrNoWitnesses, err: light.ErrNoWitnesses},
+		"empty app":          {err: errNoSnapshots}, // it goes on to discovery
+		"restored app":       {height: 7, appHash: "app_hash", restored: record(7, "app_hash"), state: 7},
+		"unfinished restore": {height: 7, appHash: "app_hash", restored: record(0, ""), state: 7, err: errUnfinishedRestore},
+		"another restore":    {height: 7, appHash: "app_hash", restored: record(6, "app_hash"), state: 7, err: errUnfinishedRestore},
+		"another state":      {height: 7, appHash: "app_hash", restored: record(7, "other"), state: 7, err: errUnfinishedRestore},
+		"unreadable record":  {height: 7, appHash: "app_hash", restored: &abci.ResponseQuery{Code: 6}, state: 7, err: errRestoreRecord},
+		"untrusted state":    {height: 7, appHash: "other", restored: record(7, "other"), state: 7, err: errVerifyFailed},
+		"other height":       {height: 7, appHash: "app_hash", restored: record(7, "app_hash"), state: 8, err: errVerifyFailed},
+		"no provider":        {height: 7, appHash: "app_hash", restored: record(7, "app_hash"), state: 7, lost: light.ErrNoWitnesses, err: light.ErrNoWitnesses},
 	} {
 		t.Run(name, func(t *testing.T) {
 			trusted := sm.State{LastBlockHeight: tc.state, LastBlockID: id, AppHash: []byte("app_hash")}

@@ -596,12 +596,12 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 	respOffer := targetSuite.baseApp.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: snapshot})
 	require.Equal(t, abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_ACCEPT}, respOffer)
 
-	restored := func() uint64 {
+	restored := func() []byte {
 		res := targetSuite.baseApp.Query(abci.RequestQuery{Path: "/app/restored"})
 		require.True(t, res.IsOK(), res.Log)
-		return sdk.BigEndianToUint64(res.Value)
+		return res.Value
 	}
-	require.Zero(t, restored())
+	require.Equal(t, make([]byte, 8), restored())
 
 	// We should be able to pass an invalid chunk and get a verify failure, before
 	// reapplying it.
@@ -632,11 +632,17 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 		require.Equal(t, abci.ResponseApplySnapshotChunk{
 			Result: abci.ResponseApplySnapshotChunk_ACCEPT,
 		}, respApply)
+		if index+1 < snapshot.Chunks {
+			require.Zero(t, getCheckStateCtx(targetSuite.baseApp).BlockHeight())
+		}
 	}
-	require.EqualValues(t, targetSuite.baseApp.LastBlockHeight(), restored())
+	id := targetSuite.baseApp.LastCommitID()
+	require.Equal(t, append(sdk.Uint64ToBigEndian(uint64(id.Version)), id.Hash...), restored())
 
 	// the target should now have the same hash as the source
 	require.Equal(t, srcSuite.baseApp.LastCommitID(), targetSuite.baseApp.LastCommitID())
+	require.Equal(t, int64(snapshot.Height), getCheckStateCtx(targetSuite.baseApp).BlockHeight())
+	require.Equal(t, int64(snapshot.Height), getCheckStateCtx(targetSuite.baseApp).LastCommittedHeight())
 }
 
 func TestABCI_EndBlock(t *testing.T) {

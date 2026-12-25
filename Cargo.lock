@@ -1355,6 +1355,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-raw-fixture"
+version = "0.1.0"
+dependencies = [
+ "nibiru-std",
+ "serde",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4336,6 +4344,7 @@ dependencies = [
 name = "x-mint"
 version = "0.1.0"
 dependencies = [
+ "bech32 0.9.1",
  "bnum",
  "nibiru-std",
 ]

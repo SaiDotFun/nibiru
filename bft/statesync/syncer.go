@@ -47,7 +47,9 @@ var (
 	// errNoSnapshots is returned by SyncAny() if no snapshots are found and discovery is disabled.
 	errNoSnapshots = errors.New("no suitable snapshots found")
 	// errUnfinishedRestore is returned by resume() when the app has state but no record of a complete restore.
-	errUnfinishedRestore = errors.New("the app has state from a snapshot that it did not finish restoring")
+	errUnfinishedRestore = errors.New("the app has state, but no record that a snapshot restore of it finished")
+	// errRestoreRecord is returned by resume() when the app cannot say whether its restore finished.
+	errRestoreRecord = errors.New("cannot read the app's restore record")
 )
 
 // syncer runs a state sync against an ABCI app. Use either SyncAny() to automatically attempt to
@@ -62,6 +64,7 @@ type syncer struct {
 	tempDir       string
 	chunkFetchers int32
 	retryTimeout  time.Duration
+	onHeader      func(int64, []byte, time.Time)
 
 	mtx    cmtsync.RWMutex
 	chunks *chunkQueue
@@ -265,7 +268,10 @@ func (s *syncer) resume() (sm.State, *types.Commit, bool, error) {
 	if err != nil {
 		return sm.State{}, nil, false, fmt.Errorf("query ABCI app: %w", err)
 	}
-	if res.Code != 0 || !bytes.Equal(res.Value, binary.BigEndian.AppendUint64(nil, height)) {
+	if res.Code != 0 {
+		return sm.State{}, nil, false, fmt.Errorf("%w, restart to try again: %s", errRestoreRecord, res.Log)
+	}
+	if !bytes.Equal(res.Value, append(binary.BigEndian.AppendUint64(nil, height), info.LastBlockAppHash...)) {
 		return sm.State{}, nil, false, fmt.Errorf("%w: height %d, reset the node's data and join again",
 			errUnfinishedRestore, height)
 	}
@@ -365,7 +371,10 @@ func (s *syncer) Sync(snapshot *snapshot, chunks *chunkQueue) (sm.State, *types.
 		return sm.State{}, nil, errRejectSnapshot
 	}
 
-	// Restore snapshot
+	// The snapshot itself does not authenticate the block time.
+	if s.onHeader != nil {
+		s.onHeader(state.LastBlockHeight, state.AppHash, state.LastBlockTime)
+	}
 	err = s.applyChunks(chunks)
 	if err != nil {
 		return sm.State{}, nil, err

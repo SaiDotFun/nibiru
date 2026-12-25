@@ -69,7 +69,11 @@ func TestBurn(t *testing.T) {
 			require.Equal(t, tc.mintCoin.Amount.Add(sdk.TokensFromConsensusPower(100_000_001, sdk.DefaultPowerReduction)), supply.Amount)
 
 			// Burn coins
-			err := nibiruApp.InflationKeeper.Burn(ctx, sdk.NewCoins(tc.burnCoin), tc.sender)
+			coins := sdk.NewCoins(tc.burnCoin)
+			err := nibiruApp.BankKeeper.SendCoinsFromAccountToModule(ctx, tc.sender, mint.ModuleName, coins)
+			if err == nil {
+				err = nibiruApp.BankKeeper.BurnCoins(ctx, mint.ModuleName, coins)
+			}
 			supply = nibiruApp.BankKeeper.GetSupply(ctx, "unibi")
 			if tc.expectedErr != nil {
 				require.EqualError(t, err, tc.expectedErr.Error())
