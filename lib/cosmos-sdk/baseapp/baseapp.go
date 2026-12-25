@@ -51,6 +51,8 @@ const (
 type BaseApp struct { //nolint: maligned
 	checkStateMu      sync.Mutex
 	pendingABCICommit bool
+	// Offers drain raw queries before taking the state locks.
+	rawQueryMu sync.RWMutex
 	// Restore replaces the store asynchronously, before extensions finish.
 	// Readers hold either lock. Writers take checkStateMu then commitInfoMu.
 	restoring              bool
