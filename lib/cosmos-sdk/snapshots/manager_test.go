@@ -312,3 +312,34 @@ func TestManager_DuplicateExtension(t *testing.T) {
 	require.False(t, complete)
 	require.Len(t, ext.state, 1)
 }
+
+type guardedTarget struct {
+	mockSnapshotter
+	finished bool
+}
+
+func (g *guardedTarget) BeginRestore() error { return nil }
+func (g *guardedTarget) FinishRestore() error {
+	g.finished = true
+	return nil
+}
+
+func TestRestoreExtraListedChunk(t *testing.T) {
+	target := &guardedTarget{}
+	manager := snapshots.NewManager(setupStore(t), opts, target, nil, log.NewNopLogger())
+	chunks := snapshotItems([][]byte{{1, 2, 3}})
+	chunks = append(chunks, []byte("extra"))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 3, Format: types.CurrentFormat, Chunks: uint32(len(chunks)),
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	var err error
+	for _, chunk := range chunks {
+		_, err = manager.RestoreChunk(chunk)
+		if err != nil {
+			break
+		}
+	}
+	require.ErrorIs(t, err, types.ErrInvalidSnapshot)
+	require.False(t, target.finished)
+}
