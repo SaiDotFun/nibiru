@@ -471,6 +471,10 @@ func (m *Manager) doRestoreSnapshot(
 			return sdkerrors.Wrapf(types.ErrInvalidSnapshot, "no extension %s", name)
 		}
 	}
+	// The compressed stream can end while the offer still lists more chunks.
+	if opened := streamReader.chunkReader.opened; opened != snapshot.Chunks {
+		return sdkerrors.Wrapf(types.ErrInvalidSnapshot, "stream ended after %d of %d chunks", opened, snapshot.Chunks)
+	}
 	if isVerified {
 		return verified.FinishRestore()
 	}
