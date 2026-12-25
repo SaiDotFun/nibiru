@@ -2,11 +2,15 @@
 package rpc_test
 
 import (
+	"math/big"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
+	gethrpc "github.com/ethereum/go-ethereum/rpc"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
@@ -80,8 +84,30 @@ func (s *SuiteRPC) TestEthHeaderFromTendermint() {
 	block := cmttypes.MakeBlock(1, []cmttypes.Tx{[]byte("tx")}, nil, nil)
 	ethHeader := rpc.EthHeaderFromTendermint(block.Header, gethcore.Bloom{}, sdkmath.NewInt(1).BigInt())
 	s.Equal([]byte(block.DataHash), ethHeader.TxHash.Bytes())
+}
 
-	// The block contains data, but no transactions visible to Ethereum clients.
-	formatted := rpc.FormatBlock(block.Header, 0, 0, nil, []any{}, gethcore.Bloom{}, gethcommon.Address{}, nil)
-	s.Equal(ethHeader.TxHash, formatted["transactionsRoot"])
+type blockResponse map[string]any
+
+func (b blockResponse) GetBlockByNumber(string, bool) map[string]any        { return b }
+func (b blockResponse) GetBlockByHash(gethcommon.Hash, bool) map[string]any { return b }
+
+func TestBlockWithoutEthereumTransactions(t *testing.T) {
+	// A nonempty BFT block can have no transactions visible to ethclient.
+	block := cmttypes.MakeBlock(1, []cmttypes.Tx{[]byte("tx")}, nil, nil)
+	block.Header.AppHash = make([]byte, 32)
+	block.Header.ValidatorsHash = make([]byte, 32)
+	body := rpc.FormatBlock(block.Header, 0, 1, big.NewInt(0), []any{}, gethcore.Bloom{}, gethcommon.Address{}, nil)
+
+	server := gethrpc.NewServer()
+	defer server.Stop()
+	require.NoError(t, server.RegisterName("eth", blockResponse(body)))
+	client := ethclient.NewClient(gethrpc.DialInProc(server))
+	defer client.Close()
+
+	byNumber, err := client.BlockByNumber(t.Context(), big.NewInt(block.Height))
+	require.NoError(t, err)
+	byHash, err := client.BlockByHash(t.Context(), gethcommon.BytesToHash(block.Header.Hash()))
+	require.NoError(t, err)
+	require.Equal(t, gethcore.EmptyTxsHash, byNumber.TxHash())
+	require.Equal(t, gethcore.EmptyTxsHash, byHash.TxHash())
 }
