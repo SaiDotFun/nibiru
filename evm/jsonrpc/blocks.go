@@ -240,7 +240,7 @@ func (b *Backend) tendermintBlockResultByNumber(ctx context.Context, height *int
 		return nil, ctxErr
 	}
 	if err != nil {
-		err = fmt.Errorf("block result not found: block number %d: %w", height, err)
+		err = fmt.Errorf("block result not found: block number %d: %w", *height, err)
 	}
 	return blockRes, err
 }
