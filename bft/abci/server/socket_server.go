@@ -34,11 +34,14 @@ type SocketServer struct {
 	conns      map[int]net.Conn
 	nextConnID int
 
-	appMtx cmtsync.Mutex
-	app    types.Application
+	appMtx  cmtsync.Mutex // held while the application handles a request
+	stopped bool          // guarded by appMtx, no request starts once it is set
+	app     types.Application
 }
 
 const responseBufferSize = 1000
+
+var errServerStopped = errors.New("server stopped")
 
 // NewSocketServer creates a server from a golang-based out-of-process application.
 func NewSocketServer(protoAddr string, app types.Application) service.Service {
@@ -71,11 +74,22 @@ func (s *SocketServer) OnStart() error {
 	return nil
 }
 
+// OnStop closes the connections and waits for the request that is running, so
+// that the caller can close the application's database afterwards. The wait has
+// no time limit: returning early would close the database under a commit.
+// The application must not call Stop from inside a request.
 func (s *SocketServer) OnStop() {
 	if err := s.listener.Close(); err != nil {
 		s.Logger.Error("Error closing listener", "err", err)
 	}
+	s.closeConns()
 
+	s.appMtx.Lock()
+	defer s.appMtx.Unlock()
+	s.stopped = true
+}
+
+func (s *SocketServer) closeConns() {
 	s.connsMtx.Lock()
 	defer s.connsMtx.Unlock()
 	for id, conn := range s.conns {
@@ -163,8 +177,6 @@ func (s *SocketServer) waitForClose(closeConn chan error, connID int) {
 func (s *SocketServer) handleRequests(closeConn chan error, conn io.Reader, responses chan<- *types.Response) {
 	var bufReader = bufio.NewReader(conn)
 
-	locked := false // true only while appMtx is held inside the loop
-
 	defer func() {
 		// make sure to recover from any app-related panics to allow proper socket cleanup.
 		// In the case of a panic, we do not notify the client by passing an exception so
@@ -180,9 +192,6 @@ func (s *SocketServer) handleRequests(closeConn chan error, conn io.Reader, resp
 			}
 			closeConn <- err
 		}
-		if locked {
-			s.appMtx.Unlock()
-		}
 	}()
 
 	for {
@@ -197,9 +206,13 @@ func (s *SocketServer) handleRequests(closeConn chan error, conn io.Reader, resp
 			}
 			return
 		}
-		s.appMtx.Lock()
-		locked = true
-		resp, err := s.handleRequest(context.TODO(), req)
+		resp, err := s.runRequest(req)
+		if errors.Is(err, errServerStopped) {
+			closeConn <- err
+			return
+		}
+		// Respond without appMtx: this blocks once the buffer of a closed
+		// connection is full, and OnStop and other connections need the lock.
 		if err != nil {
 			// any error either from the application or because of an unknown request
 			// throws an exception back to the client. This will stop the server and
@@ -208,9 +221,18 @@ func (s *SocketServer) handleRequests(closeConn chan error, conn io.Reader, resp
 		} else {
 			responses <- resp
 		}
-		s.appMtx.Unlock()
-		locked = false
 	}
+}
+
+// runRequest runs one request at a time, and none after OnStop. The lock is
+// released on a panic too.
+func (s *SocketServer) runRequest(req *types.Request) (*types.Response, error) {
+	s.appMtx.Lock()
+	defer s.appMtx.Unlock()
+	if s.stopped {
+		return nil, errServerStopped
+	}
+	return s.handleRequest(context.TODO(), req)
 }
 
 // handleRequests takes a request and calls the application passing the returned

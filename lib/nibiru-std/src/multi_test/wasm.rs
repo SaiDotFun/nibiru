@@ -9,7 +9,7 @@ use crate::multi_test::transactions::transactional;
 use crate::cw::testing::mock_wasmd_attr;
 use crate::cw::{
     to_json_binary, Addr, Api, Attribute, BankMsg, Binary, BlockInfo, Coin, ContractInfo,
-    ContractInfoResponse, CustomMsg, CustomQuery, Deps, DepsMut, Env, Event, HexBinary,
+    ContractInfoResponse, CosmosMsg, CustomMsg, CustomQuery, Deps, DepsMut, Env, Event, HexBinary,
     MessageInfo, Order, Querier, QuerierWrapper, Record, Reply, ReplyOn, Response, StdResult,
     Storage, SubMsg, SubMsgResponse, SubMsgResult, TransactionInfo, WasmMsg, WasmQuery,
 };
@@ -19,6 +19,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
@@ -32,6 +33,19 @@ const NAMESPACE_WASM: &[u8] = b"wasm";
 ///
 /// [address namespace]: https://github.com/CosmWasm/wasmd/blob/96e2b91144c9a371683555f3c696f882583cc6a2/x/wasm/types/events.go#L59
 const CONTRACT_ATTR: &str = "_contract_address";
+
+// Error codes registered in the chain's `x/wasm/types/errors.go`.
+const INSTANTIATE_FAILED: u32 = 4;
+const EXECUTE_FAILED: u32 = 5;
+pub(crate) const QUERY_FAILED: u32 = 9;
+const MIGRATE_FAILED: u32 = 11;
+const INVALID_EVENT: u32 = 21;
+const NO_SUCH_CONTRACT: u32 = 22;
+const NO_SUCH_CODE: u32 = 28;
+
+/// What a contract sees for a failure whose code this library does not know, such
+/// as one of another module. The chain reports the real code here.
+pub(crate) const UNKNOWN_MODULE_ERROR: &str = "codespace: undefined, code: 1";
 
 /// A structure representing a privileged message.
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
@@ -179,6 +193,9 @@ pub struct WasmKeeper<ExecC, QueryC> {
     address_generator: Box<dyn AddressGenerator>,
     /// Contract's code checksum generator.
     checksum_generator: Box<dyn ChecksumGenerator>,
+    /// Code of the last contract failure since the last submessage started.
+    /// The chain shows a contract this code instead of the error text.
+    failure_code: Cell<Option<u32>>,
     /// Just markers to make type elision fork when using it as `Wasm` trait
     _p: std::marker::PhantomData<QueryC>,
 }
@@ -191,6 +208,7 @@ impl<ExecC, QueryC> Default for WasmKeeper<ExecC, QueryC> {
             code_data: BTreeMap::default(),
             address_generator: Box::new(SimpleAddressGenerator),
             checksum_generator: Box::new(SimpleChecksumGenerator),
+            failure_code: Cell::default(),
             _p: std::marker::PhantomData,
         }
     }
@@ -353,40 +371,55 @@ impl<ExecC, QueryC> WasmKeeper<ExecC, QueryC> {
             .ok_or_else(|| Error::unregistered_code_id(code_id))?)
     }
 
-    /// Validates all attributes.
-    ///
-    /// In `wasmd`, before version v0.45.0 empty attribute values were not allowed.
-    /// Since `wasmd` v0.45.0 empty attribute values are allowed,
-    /// so the value is not validated anymore.
-    fn verify_attributes(attributes: &[Attribute]) -> AnyResult<()> {
+    /// Applies the rules of function `newContractEvent` in the chain's
+    /// `x/wasm/keeper/events.go`: keys and values are trimmed and must not be
+    /// empty, `_` keys are reserved, and a repeated key keeps its first position
+    /// and its last value.
+    fn normalize_attributes(attributes: Vec<Attribute>) -> AnyResult<Vec<Attribute>> {
+        let mut normalized: Vec<Attribute> = Vec::with_capacity(attributes.len());
         for attr in attributes {
             let key = attr.key.trim();
-            let val = attr.value.trim();
+            let value = attr.value.trim();
             if key.is_empty() {
-                bail!(Error::empty_attribute_key(val));
+                bail!(Error::empty_attribute_key(&attr.value));
+            }
+            if value.is_empty() {
+                bail!(Error::empty_attribute_value(key));
             }
             if key.starts_with('_') {
                 bail!(Error::reserved_attribute_key(key));
             }
-        }
-        Ok(())
-    }
-
-    fn verify_response<T>(response: Response<T>) -> AnyResult<Response<T>>
-    where
-        T: CustomMsg,
-    {
-        Self::verify_attributes(&response.attributes)?;
-
-        for event in &response.events {
-            Self::verify_attributes(&event.attributes)?;
-            let ty = event.ty.trim();
-            if ty.len() < 2 {
-                bail!(Error::event_type_too_short(ty));
+            match normalized.iter_mut().find(|seen| seen.key == key) {
+                Some(seen) => seen.value = value.to_string(),
+                None => normalized.push(Attribute::new(key, value)),
             }
         }
+        Ok(normalized)
+    }
 
+    /// Validates and normalizes a contract response as the chain does.
+    fn normalize_response<T>(mut response: Response<T>) -> AnyResult<Response<T>> {
+        response.attributes = Self::normalize_attributes(response.attributes)?;
+        for event in &mut response.events {
+            let ty = event.ty.trim();
+            if ty.len() <= 2 {
+                bail!(Error::event_type_too_short(ty));
+            }
+            event.ty = ty.to_string();
+            event.attributes =
+                Self::normalize_attributes(std::mem::take(&mut event.attributes))?;
+        }
         Ok(response)
+    }
+
+    fn verify_response<T>(&self, response: Response<T>) -> AnyResult<Response<T>> {
+        Self::normalize_response(response)
+            .inspect_err(|_| self.failure_code.set(Some(INVALID_EVENT)))
+    }
+
+    /// Records the code that the chain reports for a failed step of a call.
+    fn track_failure<T>(&self, code: u32, result: AnyResult<T>) -> AnyResult<T> {
+        result.inspect_err(|_| self.failure_code.set(Some(code)))
     }
 
     fn save_code(
@@ -679,9 +712,7 @@ where
                 let contract_addr = api.addr_validate(&contract_addr)?;
 
                 // check admin status and update the stored code_id
-                if new_code_id as usize > self.code_data.len() {
-                    bail!("Cannot migrate contract to unregistered code id");
-                }
+                self.code_data(new_code_id)?;
                 let mut data = self.contract_data(storage, &contract_addr)?;
                 if data.admin != Some(sender) {
                     bail!("Only admin can migrate contract: {:?}", data.admin);
@@ -812,6 +843,8 @@ where
             msg, id, reply_on, ..
         } = msg;
 
+        let is_wasm_msg = matches!(msg, CosmosMsg::Wasm(_));
+        self.failure_code.set(None);
         // execute in cache
         let res = transactional(storage, |write_cache, _| {
             router.execute(api, write_cache, block, contract.clone(), msg)
@@ -820,10 +853,15 @@ where
         // call reply if meaningful
         if let Ok(mut r) = res {
             if matches!(reply_on, ReplyOn::Always | ReplyOn::Success) {
+                let events = if is_wasm_msg {
+                    reply_events(r.events.clone())
+                } else {
+                    vec![]
+                };
                 let reply = Reply {
                     id,
                     result: SubMsgResult::Ok(SubMsgResponse {
-                        events: r.events.clone(),
+                        events,
                         data: r.data,
                     }),
                 };
@@ -841,9 +879,13 @@ where
             Ok(r)
         } else if let Err(e) = res {
             if matches!(reply_on, ReplyOn::Always | ReplyOn::Error) {
+                let error = match self.failure_code.get() {
+                    Some(code) => format!("codespace: wasm, code: {code}"),
+                    None => UNKNOWN_MODULE_ERROR.to_string(),
+                };
                 let reply = Reply {
                     id,
-                    result: SubMsgResult::Err(format!("{:?}", e)),
+                    result: SubMsgResult::Err(error),
                 };
                 self.reply(api, router, storage, block, contract, reply)
             } else {
@@ -963,15 +1005,16 @@ where
         salt: impl Into<Option<Binary>>,
     ) -> AnyResult<Addr> {
         // check if the contract's code with specified code_id exists
-        if code_id as usize > self.code_data.len() {
-            bail!("Cannot init contract with unregistered code id");
-        }
+        let code_data = match code_id {
+            // The chain rejects ID 0 before it looks for the code.
+            0 => self.code_data(code_id)?,
+            _ => self.track_failure(NO_SUCH_CODE, self.code_data(code_id))?,
+        };
 
         // generate a new contract address
         let instance_id = self.instance_count(storage) as u64;
         let addr = if let Some(salt_binary) = salt.into() {
             // generate predictable contract address when salt is provided
-            let code_data = self.code_data(code_id)?;
             let canonical_addr = &api.addr_canonicalize(creator.as_ref())?;
             self.address_generator.predictable_contract_address(
                 api,
@@ -1016,13 +1059,15 @@ where
         info: MessageInfo,
         msg: Vec<u8>,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.execute(deps, env, info, msg),
+            |contract, deps, env| {
+                self.track_failure(EXECUTE_FAILED, contract.execute(deps, env, info, msg))
+            },
         )?)
     }
 
@@ -1037,13 +1082,15 @@ where
         info: MessageInfo,
         msg: Vec<u8>,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.instantiate(deps, env, info, msg),
+            |contract, deps, env| {
+                self.track_failure(INSTANTIATE_FAILED, contract.instantiate(deps, env, info, msg))
+            },
         )?)
     }
 
@@ -1057,13 +1104,15 @@ where
         block: &BlockInfo,
         reply: Reply,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.reply(deps, env, reply),
+            |contract, deps, env| {
+                self.track_failure(EXECUTE_FAILED, contract.reply(deps, env, reply))
+            },
         )?)
     }
 
@@ -1077,13 +1126,15 @@ where
         block: &BlockInfo,
         msg: Vec<u8>,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.sudo(deps, env, msg),
+            |contract, deps, env| {
+                self.track_failure(EXECUTE_FAILED, contract.sudo(deps, env, msg))
+            },
         )?)
     }
 
@@ -1097,13 +1148,15 @@ where
         block: &BlockInfo,
         msg: Vec<u8>,
     ) -> AnyResult<Response<ExecC>> {
-        Self::verify_response(self.with_storage(
+        self.verify_response(self.with_storage(
             api,
             storage,
             router,
             block,
             address,
-            |contract, deps, env| contract.migrate(deps, env, msg),
+            |contract, deps, env| {
+                self.track_failure(MIGRATE_FAILED, contract.migrate(deps, env, msg))
+            },
         )?)
     }
 
@@ -1155,7 +1208,8 @@ where
         F: FnOnce(&dyn Contract<ExecC, QueryC>, DepsMut<QueryC>, Env) -> AnyResult<T>,
         ExecC: DeserializeOwned,
     {
-        let contract = self.contract_data(storage, &address)?;
+        let contract =
+            self.track_failure(NO_SUCH_CONTRACT, self.contract_data(storage, &address))?;
         let handler = self.contract_code(contract.code_id)?;
 
         // We don't actually need a transaction here, as it is already embedded in a transactional.
@@ -1199,6 +1253,25 @@ where
             )
             .count()
     }
+}
+
+/// Prepares the events of a successful Wasm submessage for the reply, as
+/// functions `DispatchSubmessages` and `sdkEventsToWasmVMEvents` do in the
+/// chain's `x/wasm/keeper/msg_dispatcher.go`.
+fn reply_events(mut events: Vec<Event>) -> Vec<Event> {
+    events.retain(|event| event.ty != "message");
+    for event in &mut events {
+        event.attributes.sort_by(|a, b| a.key.cmp(&b.key));
+        // The sort is stable, so the last of the equal keys has the last value.
+        event.attributes.dedup_by(|later, kept| {
+            let repeated = later.key == kept.key;
+            if repeated {
+                std::mem::swap(&mut later.value, &mut kept.value);
+            }
+            repeated
+        });
+    }
+    events
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -1251,6 +1324,22 @@ mod test {
     use crate::multi_test::{GovFailingModule, IbcFailingModule};
     use crate::cw::testing::{mock_env, mock_info, MockApi, MockQuerier, MockStorage};
     use crate::cw::{coin, from_json, to_json_vec, CanonicalAddr, CosmosMsg, Empty, StdError};
+
+    #[test]
+    fn reply_events_drop_messages_and_repeated_keys() {
+        let events = vec![
+            Event::new("message").add_attribute("module", "wasm"),
+            Event::new("custom")
+                .add_attribute("b", "1")
+                .add_attribute("a", "2")
+                .add_attribute("b", "3")
+                .add_attribute("b", "4"),
+        ];
+        let want = Event::new("custom")
+            .add_attribute("a", "2")
+            .add_attribute("b", "4");
+        assert_eq!(reply_events(events), [want]);
+    }
 
     /// Type alias for default build `Router` to make its reference in typical scenario
     type BasicRouter<ExecC = Empty, QueryC = Empty> = Router<

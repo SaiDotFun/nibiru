@@ -596,6 +596,13 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 	respOffer := targetSuite.baseApp.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: snapshot})
 	require.Equal(t, abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_ACCEPT}, respOffer)
 
+	restored := func() []byte {
+		res := targetSuite.baseApp.Query(abci.RequestQuery{Path: "/app/restored"})
+		require.True(t, res.IsOK(), res.Log)
+		return res.Value
+	}
+	require.Equal(t, make([]byte, 8), restored())
+
 	// We should be able to pass an invalid chunk and get a verify failure, before
 	// reapplying it.
 	respApply := targetSuite.baseApp.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{
@@ -625,10 +632,17 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 		require.Equal(t, abci.ResponseApplySnapshotChunk{
 			Result: abci.ResponseApplySnapshotChunk_ACCEPT,
 		}, respApply)
+		if index+1 < snapshot.Chunks {
+			require.Zero(t, getCheckStateCtx(targetSuite.baseApp).BlockHeight())
+		}
 	}
+	id := targetSuite.baseApp.LastCommitID()
+	require.Equal(t, append(sdk.Uint64ToBigEndian(uint64(id.Version)), id.Hash...), restored())
 
 	// the target should now have the same hash as the source
 	require.Equal(t, srcSuite.baseApp.LastCommitID(), targetSuite.baseApp.LastCommitID())
+	require.Equal(t, int64(snapshot.Height), getCheckStateCtx(targetSuite.baseApp).BlockHeight())
+	require.Equal(t, int64(snapshot.Height), getCheckStateCtx(targetSuite.baseApp).LastCommittedHeight())
 }
 
 func TestABCI_EndBlock(t *testing.T) {
@@ -1762,4 +1776,23 @@ func TestABCI_Proposal_Reset_State_Between_Calls(t *testing.T) {
 	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{
 		Header: tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1},
 	})
+}
+
+type replayStore struct {
+	sdk.CommitMultiStore
+	base int64
+}
+
+func (s *replayStore) ReplayBaseHeight() int64 { return s.base }
+
+func TestReplayBlockRetention(t *testing.T) {
+	app := baseapp.NewBaseApp(t.Name(), defaultLogger(), dbm.NewMemDB(), nil, baseapp.SetMinRetainBlocks(10))
+	store := &replayStore{CommitMultiStore: app.CommitMultiStore(), base: 100}
+	app.SetCMS(store)
+	app.InitChain(abci.RequestInitChain{})
+	require.EqualValues(t, 0, app.GetBlockRetentionHeight(9))
+	require.EqualValues(t, 95, app.GetBlockRetentionHeight(105))
+	require.EqualValues(t, 100, app.GetBlockRetentionHeight(200))
+	store.base = 0
+	require.EqualValues(t, 190, app.GetBlockRetentionHeight(200))
 }

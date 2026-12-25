@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -94,6 +95,22 @@ type Node struct {
 
 // Option sets a parameter for the node.
 type Option func(*Node)
+
+// WithSnapshotHeader supplies the embedded app with the verified block time
+// before it restores any chunks.
+func WithSnapshotHeader(observe func(int64, []byte, time.Time)) Option {
+	return func(n *Node) { n.stateSyncReactor.SetSnapshotHeaderObserver(observe) }
+}
+
+// WithConsensusSigner wraps the selected local or remote signer before
+// consensus starts. Node retains ownership of the underlying service.
+func WithConsensusSigner(wrap func(types.PrivValidator) types.PrivValidator) Option {
+	return func(n *Node) {
+		if wrap != nil && n.privValidator != nil {
+			n.consensusState.SetPrivValidator(wrap(n.privValidator))
+		}
+	}
+}
 
 // WithCommitObserver reports blocks applied by live consensus.
 func WithCommitObserver(observe func(sm.CommittedBlock)) Option {
@@ -258,25 +275,7 @@ func BootstrapStateWithGenProvider(ctx context.Context, config *cfg.Config, dbPr
 		return err
 	}
 
-	if err = stateStore.Bootstrap(state); err != nil {
-		return err
-	}
-
-	err = blockStore.SaveSeenCommit(state.LastBlockHeight, commit)
-	if err != nil {
-		return err
-	}
-
-	// Once the stores are bootstrapped, we need to set the height at which the node has finished
-	// statesyncing. This will allow the blocksync reactor to fetch blocks at a proper height.
-	// In case this operation fails, it is equivalent to a failure in  online state sync where the operator
-	// needs to manually delete the state and blockstores and rerun the bootstrapping process.
-	err = stateStore.SetOfflineStateSyncHeight(state.LastBlockHeight)
-	if err != nil {
-		return fmt.Errorf("failed to set synced height: %w", err)
-	}
-
-	return err
+	return bootstrapStores(stateStore, blockStore, state, commit)
 }
 
 //------------------------------------------------------------------------------
@@ -510,6 +509,9 @@ func newNodeWithChecks(ctx context.Context, expectedChainID string, buildErr err
 		if err != nil && err.Error() != "value empty" {
 			panic(fmt.Sprintf("failed to retrieve statesynced height from store %s; expected state store height to be %v", err, state.LastBlockHeight))
 		}
+	} else if err = stateStore.SetOfflineStateSyncHeight(0); err != nil {
+		// Only a stored block ends the state sync. Until then, every start needs the height.
+		panic(fmt.Sprintf("failed to reset the offline state sync height %s", err))
 	}
 	// Don't start block sync if we're doing a state sync first.
 	bcReactor, err := createBlocksyncReactor(config, state, blockExec, blockStore, blockSync && !stateSync, localAddr, logger, bsMetrics, offlineStateSyncHeight)
@@ -522,10 +524,6 @@ func newNodeWithChecks(ctx context.Context, expectedChainID string, buildErr err
 		privValidator, csMetrics, stateSync || blockSync, eventBus, consensusLogger, offlineStateSyncHeight,
 	)
 
-	err = stateStore.SetOfflineStateSyncHeight(0)
-	if err != nil {
-		panic(fmt.Sprintf("failed to reset the offline state sync height %s", err))
-	}
 	// Set up state sync reactor, and schedule a sync if requested.
 	// FIXME The way we do phased startups (e.g. replay -> block sync -> consensus) is very messy,
 	// we should clean this whole thing up. See:
@@ -625,6 +623,10 @@ func newNodeWithChecks(ctx context.Context, expectedChainID string, buildErr err
 
 	return node, nil
 }
+
+// StartsWithStateSync reports the startup decision after inspecting local
+// consensus state. A node with existing blocks skips a configured state sync.
+func (n *Node) StartsWithStateSync() bool { return n.stateSync }
 
 // OnStart starts the Node. It implements service.Service.
 func (n *Node) OnStart() (startErr error) {
@@ -734,6 +736,14 @@ func (n *Node) OnStop() {
 			n.Logger.Error("Error closing indexerService", "err", err)
 		}
 	}
+	// Close the validator signer before the reactors. Stopping the switch waits
+	// for the consensus routine, which may be retrying a remote signer.
+	if pv, ok := n.privValidator.(io.Closer); ok {
+		if err := pv.Close(); err != nil {
+			n.Logger.Error("Error closing private validator", "err", err)
+		}
+	}
+
 	// now stop the reactors
 	if err := n.sw.Stop(); err != nil {
 		n.Logger.Error("Error closing switch", "err", err)
@@ -1117,15 +1127,16 @@ func makeNodeInfo(
 	return nodeInfo, err
 }
 
+// checkStateSyncTempDir creates and removes a file in dir, or in the system's
+// temporary directory if dir is empty, because state sync stores chunks there.
 func checkStateSyncTempDir(dir string) error {
-	if dir != "" {
-		info, err := os.Stat(dir)
-		if err != nil {
-			return fmt.Errorf("statesync.temp_dir %q is not usable: %w", dir, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("statesync.temp_dir %q is not a directory", dir)
-		}
+	file, err := os.CreateTemp(dir, "statesync-check-")
+	if err == nil {
+		file.Close()
+		err = os.Remove(file.Name())
+	}
+	if err != nil {
+		return fmt.Errorf("statesync.temp_dir %q is not usable: %w", dir, err)
 	}
 	return nil
 }

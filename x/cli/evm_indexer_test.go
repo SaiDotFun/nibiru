@@ -230,7 +230,7 @@ func (node *indexerTestNode) stop() {
 	case <-time.After(30 * time.Second):
 		require.FailNow(node.t, "the node did not stop")
 	}
-	require.Zero(node.t, node.cmd.ProcessState.ExitCode(), "exit code after SIGTERM")
+	require.Zero(node.t, node.cmd.ProcessState.ExitCode(), "node after SIGTERM: %s", node.cmd.ProcessState)
 
 	closed := 0
 	for line := range bytes.Lines(node.log.Bytes()) {

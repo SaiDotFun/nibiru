@@ -1,6 +1,6 @@
 use crate::multi_test::bank::{Bank, BankKeeper, BankSudo};
 use crate::multi_test::contracts::Contract;
-use crate::multi_test::error::{bail, AnyResult};
+use crate::multi_test::error::{bail, AnyError, AnyResult};
 use crate::multi_test::executor::{AppResponse, Executor};
 use crate::multi_test::gov::Gov;
 use crate::multi_test::ibc::Ibc;
@@ -11,13 +11,15 @@ use crate::multi_test::prefixed_storage::{
 use crate::multi_test::staking::{Distribution, DistributionKeeper, StakeKeeper, Staking, StakingSudo};
 use crate::multi_test::stargate::{Stargate, StargateFailingModule, StargateMsg, StargateQuery};
 use crate::multi_test::transactions::transactional;
-use crate::multi_test::wasm::{ContractData, Wasm, WasmKeeper, WasmSudo};
+use crate::multi_test::wasm::{
+    ContractData, Wasm, WasmKeeper, WasmSudo, QUERY_FAILED, UNKNOWN_MODULE_ERROR,
+};
 use crate::multi_test::{AppBuilder, GovFailingModule, IbcFailingModule};
 use crate::cw::testing::{MockApi, MockStorage};
 use crate::cw::{
     from_json, to_json_binary, Addr, Api, Binary, BlockInfo, ContractResult, CosmosMsg, CustomMsg,
     CustomQuery, Empty, Querier, QuerierResult, QuerierWrapper, QueryRequest, Record, Storage,
-    SystemError, SystemResult,
+    SystemError, SystemResult, WasmQuery,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use std::fmt::Debug;
@@ -148,7 +150,9 @@ where
     fn raw_query(&self, bin_request: &[u8]) -> QuerierResult {
         self.router
             .querier(&self.api, &self.storage, &self.block)
-            .raw_query(bin_request)
+            .run_query(bin_request, |_, error| {
+                SystemResult::Ok(ContractResult::Err(error.to_string()))
+            })
     }
 }
 
@@ -795,12 +799,17 @@ impl<'a, ExecC, QueryC> RouterQuerier<'a, ExecC, QueryC> {
     }
 }
 
-impl<'a, ExecC, QueryC> Querier for RouterQuerier<'a, ExecC, QueryC>
+impl<'a, ExecC, QueryC> RouterQuerier<'a, ExecC, QueryC>
 where
     ExecC: CustomMsg + DeserializeOwned + 'static,
     QueryC: CustomQuery + DeserializeOwned + 'static,
 {
-    fn raw_query(&self, bin_request: &[u8]) -> QuerierResult {
+    /// Runs a query and turns an error into a result with `on_error`.
+    pub(crate) fn run_query(
+        &self,
+        bin_request: &[u8],
+        on_error: impl FnOnce(QueryRequest<QueryC>, AnyError) -> QuerierResult,
+    ) -> QuerierResult {
         let request: QueryRequest<QueryC> = match from_json(bin_request) {
             Ok(v) => v,
             Err(e) => {
@@ -810,10 +819,60 @@ where
                 })
             }
         };
-        let contract_result: ContractResult<Binary> = self
+        match self
             .router
-            .query(self.api, self.storage, self.block_info, request)
-            .into();
-        SystemResult::Ok(contract_result)
+            .query(self.api, self.storage, self.block_info, request.clone())
+        {
+            Ok(data) => SystemResult::Ok(ContractResult::Ok(data)),
+            Err(error) => on_error(request, error),
+        }
+    }
+
+    /// Whether `addr` is valid but holds no contract.
+    fn is_missing_contract(&self, addr: &str) -> bool {
+        let contract_addr = addr.to_string();
+        self.api.addr_validate(addr).is_ok()
+            && self
+                .router
+                .query(
+                    self.api,
+                    self.storage,
+                    self.block_info,
+                    WasmQuery::ContractInfo { contract_addr }.into(),
+                )
+                .is_err()
+    }
+}
+
+/// The querier that contracts use. The chain hides error text from contracts,
+/// so failures carry only the error code, except for a missing contract, which
+/// it names. Queries made through [App] itself keep the full text, like queries
+/// sent to a node.
+impl<'a, ExecC, QueryC> Querier for RouterQuerier<'a, ExecC, QueryC>
+where
+    ExecC: CustomMsg + DeserializeOwned + 'static,
+    QueryC: CustomQuery + DeserializeOwned + 'static,
+{
+    fn raw_query(&self, bin_request: &[u8]) -> QuerierResult {
+        self.run_query(bin_request, |request, _| {
+            let error = match request {
+                QueryRequest::Wasm(
+                    WasmQuery::Smart {
+                        contract_addr: addr,
+                        ..
+                    }
+                    | WasmQuery::ContractInfo {
+                        contract_addr: addr,
+                    },
+                ) if self.is_missing_contract(&addr) => {
+                    return SystemResult::Err(SystemError::NoSuchContract { addr })
+                }
+                QueryRequest::Wasm(WasmQuery::Smart { .. }) => {
+                    format!("codespace: wasm, code: {QUERY_FAILED}")
+                }
+                _ => UNKNOWN_MODULE_ERROR.to_string(),
+            };
+            SystemResult::Ok(ContractResult::Err(error))
+        })
     }
 }

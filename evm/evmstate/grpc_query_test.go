@@ -1553,6 +1553,29 @@ func (s *Suite) TestTraceBlock() {
 	}
 }
 
+// CosmoGuard recognizes a timed-out block trace by this text. It is a separate
+// Go module, so the test copies the pattern.
+func (s *Suite) TestTraceBlockTimeoutText() {
+	deps := evmtest.SharedTestDeps()
+	// Init code that loops until it runs out of gas (JUMPDEST, PUSH1 0, JUMP),
+	// which takes far longer than the timeout.
+	tx := gethcore.NewTx(&gethcore.LegacyTx{Gas: 50_000_000, Data: []byte{0x5b, 0x60, 0x00, 0x56}})
+	txMsg := new(evm.MsgEthereumTx)
+	s.Require().NoError(txMsg.FromEthereumTx(tx))
+
+	_, err := deps.EvmKeeper.TraceBlock(deps.Ctx(), &evm.QueryTraceBlockRequest{
+		Txs:         []*evm.MsgEthereumTx{txMsg},
+		TraceConfig: &evm.TraceConfig{Timeout: "1ms"},
+	})
+	s.Require().Error(err)
+	// The gRPC server sends the status of the error.
+	s.Require().Regexp(`^rpc error: code = (DeadlineExceeded|Internal) desc = `+
+		`trace tx error \{ txhash: 0x[0-9a-f]{64}, blockHeight: [0-9]+ \}: `+
+		`rpc error: code = (DeadlineExceeded|Internal) desc = execution timeout$`,
+		status.Convert(err).Err().Error(),
+		"if this text changes, change blockTraceTimeout in lib/cosmoguard/pkg/cosmoguard/cache_failures.go too")
+}
+
 func (s *Suite) TestTraceCall() {
 	type In = *evm.QueryTraceTxRequest
 	type Out = string
