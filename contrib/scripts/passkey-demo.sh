@@ -44,9 +44,11 @@ if [ -z "$BUNDLER_ADDRESS" ]; then
 fi
 
 check_rpc() {
-  curl -s -o /dev/null --fail --max-time 2 -X POST "$RPC_URL" \
+  # State queries fail before the first block, so wait for a block above 0.
+  curl -s --fail --max-time 2 -X POST "$RPC_URL" \
     -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}'
+    -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' |
+    grep -qE '"result":"0x[1-9a-f]'
 }
 
 wait_for_rpc() {

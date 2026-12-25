@@ -503,6 +503,12 @@ func startStateSync(
 	blockStore *store.BlockStore,
 	state sm.State,
 ) error {
+	// Without this check, state sync would fail later, and the node would keep
+	// running without ever syncing.
+	if err := checkStateSyncTempDir(config.TempDir); err != nil {
+		return err
+	}
+
 	ssR.Logger.Info("Starting state sync")
 
 	if stateProvider == nil {
