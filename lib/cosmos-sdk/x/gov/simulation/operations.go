@@ -3,6 +3,7 @@ package simulation
 import (
 	"math"
 	"math/rand"
+	"sync/atomic"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
@@ -17,7 +18,11 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/simulation"
 )
 
-var initialProposalID = uint64(100000000000000)
+// initialProposalID is atomic, because simulations can run in parallel. That is
+// safe only if they use the same seed.
+var initialProposalID atomic.Uint64
+
+func init() { initialProposalID.Store(100000000000000) }
 
 // Governance message types and routes
 var (
@@ -493,14 +498,14 @@ func randomProposalID(r *rand.Rand, k *keeper.Keeper, ctx sdk.Context, status v1
 	proposalID, _ = k.GetProposalID(ctx)
 
 	switch {
-	case proposalID > initialProposalID:
+	case proposalID > initialProposalID.Load():
 		// select a random ID between [initialProposalID, proposalID]
-		proposalID = uint64(simtypes.RandIntBetween(r, int(initialProposalID), int(proposalID)))
+		proposalID = uint64(simtypes.RandIntBetween(r, int(initialProposalID.Load()), int(proposalID)))
 
 	default:
 		// This is called on the first call to this funcion
 		// in order to update the global variable
-		initialProposalID = proposalID
+		initialProposalID.Store(proposalID)
 	}
 
 	proposal, ok := k.GetProposal(ctx, proposalID)
