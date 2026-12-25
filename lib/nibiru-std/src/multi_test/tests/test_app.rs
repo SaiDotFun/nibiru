@@ -643,7 +643,7 @@ fn reflect_sub_message_reply_works() {
     let res: Reply = app.wrap().query_wasm_smart(&reflect_addr, &query).unwrap();
     assert_eq!(res.id, 123);
     // the chain gives a reply no events of a message that is not a Wasm message
-    assert_eq!(res.result.unwrap().events, []);
+    assert!(res.result.unwrap().events.is_empty());
 
     // reflect sends 300 btc, failure, but error caught by sub-message (so shows success)
     let msg = SubMsg::reply_always(
