@@ -31,7 +31,7 @@ type (
 	DefaultProposalHandler struct {
 		mempool    mempool.Mempool
 		txVerifier ProposalTxVerifier
-		txSelector TxSelector
+		txSelector *txSelector
 	}
 )
 
@@ -39,13 +39,8 @@ func NewDefaultProposalHandler(mp mempool.Mempool, txVerifier ProposalTxVerifier
 	return &DefaultProposalHandler{
 		mempool:    mp,
 		txVerifier: txVerifier,
-		txSelector: NewDefaultTxSelector(),
+		txSelector: &txSelector{},
 	}
-}
-
-// SetTxSelector sets the TxSelector function on the DefaultProposalHandler.
-func (h *DefaultProposalHandler) SetTxSelector(ts TxSelector) {
-	h.txSelector = ts
 }
 
 // PrepareProposalHandler returns the default implementation for processing an
@@ -222,14 +217,6 @@ func (h *DefaultProposalHandler) ProcessProposalHandler() sdk.ProcessProposalHan
 	}
 }
 
-// NoOpPrepareProposal defines a no-op PrepareProposal handler. It will always
-// return the transactions sent by the client's request.
-func NoOpPrepareProposal() sdk.PrepareProposalHandler {
-	return func(_ sdk.Context, req abci.RequestPrepareProposal) abci.ResponsePrepareProposal {
-		return abci.ResponsePrepareProposal{Txs: req.Txs}
-	}
-}
-
 // NoOpProcessProposal defines a no-op ProcessProposal Handler. It will always
 // return ACCEPT.
 func NoOpProcessProposal() sdk.ProcessProposalHandler {
@@ -238,47 +225,27 @@ func NoOpProcessProposal() sdk.ProcessProposalHandler {
 	}
 }
 
-// TxSelector defines a helper type that assists in selecting transactions during
-// mempool transaction selection in PrepareProposal. It keeps track of the total
-// number of bytes and total gas of the selected transactions. It also keeps
-// track of the selected transactions themselves.
-type TxSelector interface {
-	// SelectedTxs should return a copy of the selected transactions.
-	SelectedTxs() [][]byte
-
-	// Clear should clear the TxSelector, nulling out all relevant fields.
-	Clear()
-
-	// SelectTxForProposal should attempt to select a transaction for inclusion in
-	// a proposal based on inclusion criteria defined by the TxSelector. It must
-	// return <true> if the caller should halt the transaction selection loop
-	// (typically over a mempool) or <false> otherwise.
-	SelectTxForProposal(maxTxBytes, maxBlockGas uint64, memTx sdk.Tx, txBz []byte) bool
-}
-
-type defaultTxSelector struct {
+// txSelector selects mempool transactions for a proposal while tracking the
+// total bytes and gas of the selected transactions.
+type txSelector struct {
 	totalTxBytes uint64
 	totalTxGas   uint64
 	selectedTxs  [][]byte
 }
 
-func NewDefaultTxSelector() TxSelector {
-	return &defaultTxSelector{}
-}
-
-func (ts *defaultTxSelector) SelectedTxs() [][]byte {
+func (ts *txSelector) SelectedTxs() [][]byte {
 	txs := make([][]byte, len(ts.selectedTxs))
 	copy(txs, ts.selectedTxs)
 	return txs
 }
 
-func (ts *defaultTxSelector) Clear() {
+func (ts *txSelector) Clear() {
 	ts.totalTxBytes = 0
 	ts.totalTxGas = 0
 	ts.selectedTxs = nil
 }
 
-func (ts *defaultTxSelector) SelectTxForProposal(maxTxBytes, maxBlockGas uint64, memTx sdk.Tx, txBz []byte) bool {
+func (ts *txSelector) SelectTxForProposal(maxTxBytes, maxBlockGas uint64, memTx sdk.Tx, txBz []byte) bool {
 	txSize := uint64(cmttypes.ComputeProtoSizeForTxs([]cmttypes.Tx{txBz}))
 
 	var txGasLimit uint64

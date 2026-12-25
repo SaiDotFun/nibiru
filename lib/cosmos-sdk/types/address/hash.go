@@ -1,10 +1,7 @@
 package address
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"fmt"
-	"sort"
 
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"
 
@@ -14,11 +11,6 @@ import (
 
 // Len is the length of base addresses
 const Len = sha256.Size
-
-// Addressable represents any type from which we can derive an address.
-type Addressable interface {
-	Address() []byte
-}
 
 // Hash creates a new address from address type and key.
 // The functions should only be used by new types defining their own address function
@@ -36,30 +28,6 @@ func Hash(typ string, key []byte) []byte {
 	_, err = hasher.Write(key)
 	sdkerrors.AssertNil(err)
 	return hasher.Sum(nil)
-}
-
-// Compose creates a new address based on sub addresses.
-func Compose(typ string, subAddresses []Addressable) ([]byte, error) {
-	as := make([][]byte, len(subAddresses))
-	totalLen := 0
-	var err error
-	for i := range subAddresses {
-		a := subAddresses[i].Address()
-		as[i], err = LengthPrefix(a)
-		if err != nil {
-			return nil, fmt.Errorf("not compatible sub-adddress=%v at index=%d [%w]", a, i, err)
-		}
-		totalLen += len(as[i])
-	}
-
-	sort.Slice(as, func(i, j int) bool { return bytes.Compare(as[i], as[j]) <= 0 })
-	key := make([]byte, totalLen)
-	offset := 0
-	for i := range as {
-		copy(key[offset:], as[i])
-		offset += len(as[i])
-	}
-	return Hash(typ, key), nil
 }
 
 // Module is a specialized version of a composed address for modules. Each module account

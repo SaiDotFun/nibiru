@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/spf13/viper"
-
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -168,16 +166,6 @@ type StateSyncConfig struct {
 	SnapshotKeepRecent uint32 `mapstructure:"snapshot-keep-recent"`
 }
 
-// MempoolConfig defines the configurations for the SDK built-in app-side mempool
-// implementations.
-type MempoolConfig struct {
-	// MaxTxs defines the behavior of the mempool. A negative value indicates
-	// the mempool is disabled entirely, zero indicates that the mempool is
-	// unbounded in how many txs it may contain, and a positive value indicates
-	// the maximum amount of txs it may contain.
-	MaxTxs int `mapstructure:"max-txs"`
-}
-
 type (
 	// StoreConfig defines application configuration for state streaming and other
 	// storage related operations.
@@ -221,7 +209,6 @@ type Config struct {
 	StateSync StateSyncConfig  `mapstructure:"state-sync"`
 	Store     StoreConfig      `mapstructure:"store"`
 	Streamers StreamersConfig  `mapstructure:"streamers"`
-	Mempool   MempoolConfig    `mapstructure:"mempool"`
 }
 
 // SetMinGasPrices sets the validator's minimum gas prices.
@@ -299,19 +286,7 @@ func DefaultConfig() *Config {
 				Fsync: false,
 			},
 		},
-		Mempool: MempoolConfig{
-			MaxTxs: 5_000,
-		},
 	}
-}
-
-// GetConfig returns a fully parsed Config object.
-func GetConfig(v *viper.Viper) (Config, error) {
-	conf := DefaultConfig()
-	if err := v.Unmarshal(conf); err != nil {
-		return Config{}, fmt.Errorf("error extracting app config: %w", err)
-	}
-	return *conf, nil
 }
 
 // ValidateBasic returns an error if min-gas-prices field is empty in BaseConfig. Otherwise, it returns nil.

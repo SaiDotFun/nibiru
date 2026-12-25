@@ -432,12 +432,6 @@ func TestBaseAppOptionSeal(t *testing.T) {
 		suite.baseApp.SetAnteHandler(nil)
 	})
 	require.Panics(t, func() {
-		suite.baseApp.SetAddrPeerFilter(nil)
-	})
-	require.Panics(t, func() {
-		suite.baseApp.SetIDPeerFilter(nil)
-	})
-	require.Panics(t, func() {
 		suite.baseApp.SetFauxMerkleMode()
 	})
 }

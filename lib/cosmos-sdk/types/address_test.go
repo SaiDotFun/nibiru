@@ -213,27 +213,15 @@ func (s *addressTestSuite) TestValAddr() {
 		res, err := sdk.ValAddressFromBech32(str)
 		s.Require().Nil(err)
 		s.Require().Equal(acc, res)
-
-		str = hex.EncodeToString(acc)
-		res, err = sdk.ValAddressFromHex(str)
-		s.Require().Nil(err)
-		s.Require().Equal(acc, res)
 	}
 
 	for _, str := range invalidStrs {
-		_, err := sdk.ValAddressFromHex(str)
-		s.Require().NotNil(err)
-
-		_, err = sdk.ValAddressFromBech32(str)
+		_, err := sdk.ValAddressFromBech32(str)
 		s.Require().NotNil(err)
 
 		err = (*sdk.ValAddress)(nil).UnmarshalJSON([]byte("\"" + str + "\""))
 		s.Require().NotNil(err)
 	}
-
-	// test empty string
-	_, err := sdk.ValAddressFromHex("")
-	s.Require().Equal(sdk.ErrEmptyHexAddress, err)
 }
 
 func (s *addressTestSuite) TestConsAddress() {
@@ -253,27 +241,15 @@ func (s *addressTestSuite) TestConsAddress() {
 		res, err := sdk.ConsAddressFromBech32(str)
 		s.Require().Nil(err)
 		s.Require().Equal(acc, res)
-
-		str = hex.EncodeToString(acc)
-		res, err = sdk.ConsAddressFromHex(str)
-		s.Require().Nil(err)
-		s.Require().Equal(acc, res)
 	}
 
 	for _, str := range invalidStrs {
-		_, err := sdk.ConsAddressFromHex(str)
-		s.Require().NotNil(err)
-
-		_, err = sdk.ConsAddressFromBech32(str)
+		_, err := sdk.ConsAddressFromBech32(str)
 		s.Require().NotNil(err)
 
 		err = (*sdk.ConsAddress)(nil).UnmarshalJSON([]byte("\"" + str + "\""))
 		s.Require().NotNil(err)
 	}
-
-	// test empty string
-	_, err := sdk.ConsAddressFromHex("")
-	s.Require().Equal(sdk.ErrEmptyHexAddress, err)
 }
 
 const letterBytes = "abcdefghijklmnopqrstuvwxyz"
@@ -306,7 +282,8 @@ func (s *addressTestSuite) TestConfiguredPrefix() {
 				acc.String(),
 				prefix+sdk.PrefixAccount), acc.String())
 
-			bech32Pub := legacybech32.MustMarshalPubKey(legacybech32.AccPK, pub)
+			bech32Pub, err := legacybech32.MarshalPubKey(legacybech32.AccPK, pub)
+			s.Require().NoError(err)
 			s.Require().True(strings.HasPrefix(
 				bech32Pub,
 				prefix+sdk.PrefixPublic))
@@ -320,7 +297,8 @@ func (s *addressTestSuite) TestConfiguredPrefix() {
 				val.String(),
 				prefix+sdk.PrefixValidator+sdk.PrefixAddress))
 
-			bech32ValPub := legacybech32.MustMarshalPubKey(legacybech32.ValPK, pub)
+			bech32ValPub, err := legacybech32.MarshalPubKey(legacybech32.ValPK, pub)
+			s.Require().NoError(err)
 			s.Require().True(strings.HasPrefix(
 				bech32ValPub,
 				prefix+sdk.PrefixValidator+sdk.PrefixPublic))
@@ -334,7 +312,8 @@ func (s *addressTestSuite) TestConfiguredPrefix() {
 				cons.String(),
 				prefix+sdk.PrefixConsensus+sdk.PrefixAddress))
 
-			bech32ConsPub := legacybech32.MustMarshalPubKey(legacybech32.ConsPK, pub)
+			bech32ConsPub, err := legacybech32.MarshalPubKey(legacybech32.ConsPK, pub)
+			s.Require().NoError(err)
 			s.Require().True(strings.HasPrefix(
 				bech32ConsPub,
 				prefix+sdk.PrefixConsensus+sdk.PrefixPublic))

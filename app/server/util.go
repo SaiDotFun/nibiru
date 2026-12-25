@@ -11,23 +11,11 @@ import (
 
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
 
 	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 )
-
-// AddCommands adds server commands
-func AddCommands(
-	rootCmd *cobra.Command,
-	opts StartOptions,
-	appExport types.AppExporter,
-	addStartFlags types.ModuleInitFlags,
-) {
-	rootCmd.AddCommand(NodeCommands(opts, appExport, addStartFlags)...)
-	rootCmd.AddCommand(version.NewVersionCommand())
-}
 
 // NodeCommands builds a fresh set of the commands for operating a node:
 // start, tendermint (alias bft), export, and rollback. Each call returns new

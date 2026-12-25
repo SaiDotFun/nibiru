@@ -57,6 +57,15 @@ func TestWiringGolden(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(want), string(bz))
 
+	// Pin the migration order independently so regenerating the golden cannot hide a change.
+	require.Equal(t, []string{
+		"08-wasm", "bank", "capability", "consensus",
+		"distribution", "epochs", "evidence", "evm", "genmsg",
+		"genutil", "gov", "ibc", "inflation", "interchainaccounts",
+		"params", "slashing", "staking", "sudo", "tokenfactory", "transfer",
+		"upgrade", "wasm", "auth",
+	}, got.OrderMigrations)
+
 	// The chain run is deterministic, so a second run gives the same hashes.
 	again := buildWiringReport(t)
 	require.Equal(t, got.AppHashes, again.AppHashes)
@@ -75,7 +84,7 @@ func buildWiringReport(t *testing.T) wiringReport {
 		OrderEndBlocker:   mm.OrderEndBlockers,
 		OrderInitGenesis:  mm.OrderInitGenesis,
 		OrderExport:       mm.OrderExportGenesis,
-		OrderMigrations:   mm.OrderMigrations,
+		OrderMigrations:   module.DefaultMigrationsOrder(mm.ModuleNames()),
 		ModuleAccPerms:    map[string][]string{},
 		Authorities: map[string]string{
 			"auth":         nibiru.AccountKeeper.GetAuthority(),
@@ -84,9 +93,6 @@ func buildWiringReport(t *testing.T) wiringReport {
 			"distribution": nibiru.DistrKeeper.GetAuthority(),
 		},
 		Interfaces: map[string][]string{},
-	}
-	if r.OrderMigrations == nil {
-		r.OrderMigrations = module.DefaultMigrationsOrder(mm.ModuleNames())
 	}
 	for name := range mm.Modules {
 		r.Modules = append(r.Modules, name)

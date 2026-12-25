@@ -30,16 +30,6 @@ func MarshalPubKey(pkt Bech32PubKeyType, pubkey cryptotypes.PubKey) (string, err
 	return bech32.ConvertAndEncode(bech32Prefix, legacy.Cdc.MustMarshal(pubkey))
 }
 
-// Deprecated: MustMarshalPubKey calls MarshalPubKey and panics on error.
-func MustMarshalPubKey(pkt Bech32PubKeyType, pubkey cryptotypes.PubKey) string {
-	res, err := MarshalPubKey(pkt, pubkey)
-	if err != nil {
-		panic(err)
-	}
-
-	return res
-}
-
 func getPrefix(pkt Bech32PubKeyType) string {
 	cfg := sdk.GetConfig()
 	switch pkt {
