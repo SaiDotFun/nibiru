@@ -1,3 +1,5 @@
+//go:build nibiru_flat_staged
+
 package flatshadow
 
 import (
@@ -13,18 +15,12 @@ import (
 
 	"github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
-	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 )
 
-// The copy shares a disk with the node, so it must never be what fills it.
-// shortcut: fixed sizes that fit a live state of about 1 GB, measure the need
-// from the source once live states are several times larger.
-const (
-	freeToImport = 10 << 30
-	freeToKeep   = 5 << 30
-)
+// A running copy gives up below this, so that it does not fill the node's disk.
+const freeToKeep = 5 << 30
 
 var (
 	// A commit waits this long for the journal. Then the node goes on and the
@@ -52,13 +48,7 @@ var (
 	remindEvery = 10 * time.Minute
 )
 
-var (
-	errLowDisk = errors.New("not enough free disk space for the flat copy")
-	errStopped = errors.New("the flat copy was stopped")
-)
-
-// openPebble is set in builds that support Pebble.
-var openPebble func(name, dir string, opts *pebble.Options) (dbm.DB, error)
+var errStopped = errors.New("the flat copy was stopped")
 
 // guard keeps the databases of a failing copy from stopping the node or making
 // it wait. Pebble reports a failed write through Logger.Fatalf and expects the
@@ -386,23 +376,6 @@ func copyEntry(e journal.Entry) (journal.Entry, int64, error) {
 // outOfSpace reports whether deleting the copy helps the node.
 func outOfSpace(err error) bool {
 	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, errLowDisk) || errors.Is(err, journal.ErrFull)
-}
-
-// checkFree fails if a disk that the copy writes to has less than need left.
-func (s *Shadow) checkFree(need uint64) error {
-	for _, dir := range []string{s.dataDir, s.path(flatName)} {
-		usage, err := vfs.Default.GetDiskUsage(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if usage.AvailBytes < need {
-			return fmt.Errorf("%w: %d MiB is free in %s and it needs %d MiB",
-				errLowDisk, usage.AvailBytes>>20, dir, need>>20)
-		}
-	}
-	return nil
 }
 
 // free deletes the files of a copy that was given up.

@@ -83,6 +83,21 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	if source != nil {
 		sourceID = source.CommitID()
 	}
+	replayBase := sourceID.Version
+	if source == nil {
+		// A join at S can lack block S. Keep the first locally executed
+		// block and its validators for a copy made at or after S+1.
+		joined, err := getHeight(s.db, RestoredKey())
+		if err != nil {
+			return err
+		}
+		if joined > tip {
+			return fmt.Errorf("snapshot height %d exceeds tip %d", joined, tip)
+		}
+		if joined > 0 {
+			replayBase = joined + 1
+		}
+	}
 	summaries, err := s.summariesAt(info, tip, sourceID.Version)
 	if err != nil {
 		return fmt.Errorf("load height %d: %w", version, err)
@@ -133,6 +148,7 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 		s.latest = reader
 	}
 	s.summaries, s.prepared, s.removed = summaries, nil, removed
+	s.replayBase = replayBase
 	s.source, s.tip, s.lastCommitInfo = sourceID, tip, info
 	return nil
 }

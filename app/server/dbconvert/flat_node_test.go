@@ -65,3 +65,14 @@ func markFlat(t *testing.T, home string) {
 	require.NoError(t, os.Mkdir(filepath.Join(data, "flat.db"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(data, "flat-store.used"), nil, 0o600))
 }
+
+func TestFlatStartWithInaccessibleHistory(t *testing.T) {
+	home, _ := newHome(t)
+	old := filepath.Join(home, "data", "application.db")
+	require.NoError(t, os.Rename(old, old+".saved"))
+	require.NoError(t, os.Symlink(old, old))
+	require.Error(t, BeforeStart(serverContext(home, false), true))
+	markFlat(t, home)
+	require.NoError(t, BeforeStart(serverContext(home, false), true))
+	require.Error(t, BeforeStart(serverContext(home, true), true))
+}

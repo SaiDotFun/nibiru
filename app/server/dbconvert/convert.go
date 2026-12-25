@@ -63,7 +63,7 @@ type database struct {
 func (d database) staging() string  { return d.path + stagingSuffix }
 func (d database) original() string { return d.path + originalSuffix }
 
-func (o Options) databases() ([]database, error) {
+func (o Options) databases(skipOld bool) ([]database, error) {
 	data := filepath.Join(o.Home, "data")
 	dbs := []database{
 		{path: filepath.Join(data, "application.db")},
@@ -79,6 +79,9 @@ func (o Options) databases() ([]database, error) {
 			dbs = append(dbs, database{path: filepath.Join(data, "blockstore.db"), bft: true})
 		}
 	}
+	if skipOld {
+		dbs = dbs[1:]
+	}
 	for i := range dbs {
 		name, err := filepath.Rel(o.Home, dbs[i].path)
 		if err != nil {
@@ -91,6 +94,9 @@ func (o Options) databases() ([]database, error) {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
+	}
+	if skipOld {
+		return dbs, nil
 	}
 	// On a node that runs on the flat store, application.db only answers heights
 	// before the switch. One that cannot be converted must not stop the others.
@@ -126,7 +132,7 @@ func Run(o Options) error {
 	if err := checkPebbleBuild(data); err != nil {
 		return err
 	}
-	dbs, err := o.databases()
+	dbs, err := o.databases(false)
 	if err != nil {
 		return err
 	}

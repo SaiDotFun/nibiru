@@ -58,15 +58,14 @@ func NodeCommands(
 	startCmd := StartCmd(opts)
 	addStartFlags(startCmd)
 
-	return []*cobra.Command{
+	return append([]*cobra.Command{
 		startCmd,
 		tendermintCmd,
 		RefuseFlatStore(sdkserver.ExportCmd(appExport, opts.DefaultNodeHome)),
 		rollbackCmd(opts),
 		dbconvert.Command(),
-		flatStatusCmd(),
 		flatRetirementCmd(),
-	}
+	}, stagedCommands()...)
 }
 
 func ConnectTmWS(tmRPCAddr, tmEndpoint string, logger tmlog.Logger) *rpcclient.WSClient {

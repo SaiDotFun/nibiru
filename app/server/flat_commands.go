@@ -12,8 +12,10 @@ import (
 	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	cmtos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 )
@@ -154,9 +156,57 @@ func rollbackTarget(cfg *cmtcfg.Config) (height int64, err error) {
 	return last - 1, nil
 }
 
+// Return a replacement candidate only if the flat commit is inconsistent
+// with consensus. A lagging store bound by its successor can replay normally.
+func consensusTip(cfg *cmtcfg.Config, chainID string, flatHeight int64, flatHash []byte) (height int64, hash []byte, err error) {
+	if !cmtos.FileExists(filepath.Join(cfg.DBDir(), "state.db")) {
+		return 0, nil, nil
+	}
+	db, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "state", Config: cfg})
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	state, err := sm.NewStore(db, sm.StoreOptions{}).Load()
+	if err != nil {
+		return 0, nil, err
+	}
+	if state.ChainID != chainID {
+		return 0, nil, fmt.Errorf("unexpected consensus chain %q", state.ChainID)
+	}
+	height = state.LastBlockHeight
+	if flatHeight > height || flatHeight == height && (len(flatHash) == 0 || bytes.Equal(flatHash, state.AppHash)) {
+		return 0, nil, nil
+	}
+
+	if !cmtos.FileExists(filepath.Join(cfg.DBDir(), "blockstore.db")) {
+		return 0, nil, fmt.Errorf("missing blocks at consensus height %d", height)
+	}
+	blockDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { err = errors.Join(err, blockDB.Close()) }()
+	blocks := store.NewBlockStore(blockDB)
+	if flatHeight < height && len(flatHash) > 0 {
+		next := blocks.LoadBlockMeta(flatHeight + 1)
+		if next != nil && next.Header.ChainID == chainID && next.Header.Height == flatHeight+1 && bytes.Equal(next.Header.AppHash, flatHash) {
+			return 0, nil, nil
+		}
+	}
+	if blocks.Height() != height {
+		next := blocks.LoadBlockMeta(height + 1)
+		if blocks.Height() != height+1 || next == nil || next.Header.ChainID != chainID || next.Header.Height != height+1 ||
+			!next.Header.LastBlockID.Equals(state.LastBlockID) || !bytes.Equal(next.Header.AppHash, state.AppHash) {
+			return 0, nil, fmt.Errorf("block store disagrees with consensus at %d", height)
+		}
+	}
+	return height, state.AppHash, nil
+}
+
 // checkFlatReplay verifies the local block range before isolating a damaged
 // active store. Consensus still verifies app hashes during the handshake.
-func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, stale []byte) (err error) {
+func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, stale []byte, parent func() (tmproto.Header, error)) (err error) {
 	if !cmtos.FileExists(filepath.Join(cfg.DBDir(), "state.db")) {
 		return fmt.Errorf("missing state for recovery at %d", first)
 	}
@@ -197,10 +247,29 @@ func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, st
 			return fmt.Errorf("missing replay block %d", h)
 		}
 	}
-	// A replacement replays the retained range against existing consensus.
-	// Never undo U if it already has a successor.
-	if before == nil {
+	if before == nil && stale != nil {
+		// An independently restored flat checkpoint must agree with
+		// the next block before the handshake executes that block.
+		meta := blocks.LoadBlockMeta(first)
+		if first <= 1 || blocks.Base() >= first || meta == nil || meta.Header.ChainID != chainID ||
+			meta.Header.Height != first || !bytes.Equal(meta.Header.AppHash, stale) {
+			return fmt.Errorf("repair hash or replay base disagrees with block %d", first)
+		}
 		return nil
+	}
+	if before == nil {
+		// Only the tip lacks a successor binding its result. If it touched
+		// a bad imported record, replay it through consensus to save the
+		// corrected result. A cut after this write leaves it pending already.
+		marked, err := flatshadow.ComparisonMarked(filepath.Join(cfg.RootDir, "data"))
+		if err != nil || !marked || state.LastBlockHeight != last {
+			return err
+		}
+		tip := blocks.LoadBlockMeta(last)
+		if tip == nil {
+			return fmt.Errorf("missing tip metadata at %d", last)
+		}
+		return restorePendingUpgrade(blocks, states, state, last, tip.Header.AppHash, state.AppHash, parent)
 	}
 	if stale == nil {
 		// The retained source ends before U. A saved successor binds
@@ -220,13 +289,13 @@ func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, st
 		// checks it against the real replay after rebuilding the store.
 		return nil
 	}
-	return restorePendingUpgrade(blocks, states, state, first, before, stale)
+	return restorePendingUpgrade(blocks, states, state, first, before, stale, parent)
 }
 
 // U carries the agreed U-1 root. If the predecessor saved the IAVL result
 // for U locally, restore the pending-block state without touching the block,
 // its commit or the signer. Never roll back across an agreed successor.
-func restorePendingUpgrade(blocks *store.BlockStore, states sm.Store, state sm.State, height int64, before, stale []byte) error {
+func restorePendingUpgrade(blocks *store.BlockStore, states sm.Store, state sm.State, height int64, before, stale []byte, parentHeader func() (tmproto.Header, error)) error {
 	if blocks.Height() != height || len(before) == 0 || len(stale) == 0 {
 		return fmt.Errorf("cannot restore pending upgrade %d with block tip %d", height, blocks.Height())
 	}
@@ -241,10 +310,17 @@ func restorePendingUpgrade(blocks *store.BlockStore, states sm.Store, state sm.S
 		return fmt.Errorf("consensus state does not match the IAVL result at %d", height)
 	}
 	parent := blocks.LoadBlockMeta(height - 1)
+	if parent == nil && parentHeader != nil {
+		// A node that joined from a snapshot at U-1 never stored that block.
+		var err error
+		if parent, err = retainedParent(meta, parentHeader); err != nil {
+			return fmt.Errorf("missing parent for upgrade %d: %w", height, err)
+		}
+	}
 	if parent == nil || !parent.BlockID.Equals(meta.Header.LastBlockID) {
 		return fmt.Errorf("missing matching parent for upgrade %d", height)
 	}
-	h, hash, err := sm.Rollback(blocks, states, false)
+	h, hash, err := sm.Rollback(withParent{blocks, parent}, states, false)
 	if err != nil {
 		return err
 	}
@@ -252,4 +328,35 @@ func restorePendingUpgrade(blocks *store.BlockStore, states sm.Store, state sm.S
 		return fmt.Errorf("unexpected replay base for upgrade %d", height)
 	}
 	return nil
+}
+
+// retainedParent builds the metadata that a rollback needs of the block before
+// child. The block ID in child covers every field of the header.
+func retainedParent(child *cmttypes.BlockMeta, read func() (tmproto.Header, error)) (*cmttypes.BlockMeta, error) {
+	raw, err := read()
+	if err != nil {
+		return nil, err
+	}
+	header, err := cmttypes.HeaderFromProto(&raw)
+	if err != nil {
+		return nil, err
+	}
+	id := child.Header.LastBlockID
+	if !id.IsComplete() || header.Height != child.Header.Height-1 || !bytes.Equal(header.Hash(), id.Hash) {
+		return nil, fmt.Errorf("retained header at %d does not match the parent of upgrade block %d", header.Height, child.Header.Height)
+	}
+	return &cmttypes.BlockMeta{BlockID: id, Header: header}, nil
+}
+
+// withParent serves a verified parent that the block store may lack.
+type withParent struct {
+	*store.BlockStore
+	parent *cmttypes.BlockMeta
+}
+
+func (b withParent) LoadBlockMeta(height int64) *cmttypes.BlockMeta {
+	if height == b.parent.Header.Height {
+		return b.parent
+	}
+	return b.BlockStore.LoadBlockMeta(height)
 }

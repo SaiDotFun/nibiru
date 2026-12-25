@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import localnet4 as lab
@@ -65,8 +66,10 @@ def run(nets, args):
         else:
             handoff.write_bytes([None, b"", b"{", b'{"name":"other","height":1}'][i])
         net.nibid = str(args.successor.resolve())
-        net.start_node(f"--unsafe-skip-upgrades={height}", "--flat-shadow",
-                       "--flat-store", f"--flat-switch-height={height+3}")
+        # Only a staged build has the flat flags, and there they must not matter.
+        usage = subprocess.run([net.nibid, "start", "--help"], capture_output=True, text=True, check=True).stdout
+        leftover = ["--flat-shadow", "--flat-store", f"--flat-switch-height={height+3}"]
+        net.start_node(f"--unsafe-skip-upgrades={height}", *(leftover if "--flat-shadow" in usage else []))
     verify(nets, history, True)
     top = max(net.height() for net in nets)
     for net in nets:

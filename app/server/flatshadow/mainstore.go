@@ -35,27 +35,87 @@ const OldHeightsFlag = "flat-old-heights"
 // usedFile exists once a node has opened the flat database as its state.
 const usedFile = "flat-store.used"
 
+// joinFile exists while a new node creates an empty flat database to join by
+// state sync. It is written before the database and removed once usedFile is.
+const joinFile = "flat-store.joining"
+
 // OpenStore opens the flat database as the application's own. It must hold an
 // adopted import, because an empty one would start a new chain. Only a node
 // that joins by state sync may start empty; if it already has blocks, the
 // handshake with consensus fails.
 func OpenStore(dataDir string, stateSync bool, logger log.Logger) (dbm.DB, error) {
 	s := &Shadow{dataDir: dataDir, logger: logger}
-	if _, err := os.Stat(s.path(flatName)); err != nil && (!stateSync || !errors.Is(err, os.ErrNotExist)) {
-		return nil, fmt.Errorf("--%s: no imported state: %w", StoreFlag, err)
+	if _, err := os.Stat(s.path(flatName)); err != nil {
+		if !stateSync || !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("--%s: no imported state: %w", StoreFlag, err)
+		}
+		if err := os.MkdirAll(dataDir, 0o755); err != nil { // as Pebble does
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, joinFile), nil, 0o600); err != nil {
+			return nil, err
+		}
+		if err := syncDir(dataDir); err != nil {
+			return nil, err
+		}
+		atStep("joining")
 	}
-	db, raw, err := s.openFlat()
+	if openPebble == nil {
+		return nil, errors.New("this build cannot open Pebble databases (build tag pebbledb)")
+	}
+	w := newHistoryWorker(dataDir)
+	opts := &pebble.Options{}
+	if logger != nil {
+		opts.Logger = activeLogger(logger)
+	}
+	opts.AddEventListener(pebble.EventListener{BackgroundError: func(err error) {
+		if pebble.IsCorruptionError(err) {
+			w.reject(fmt.Errorf("%w: background storage error: %w", live.ErrCopyCorrupt, err))
+		} else if logger != nil {
+			logger.Error("flat background error", "err", err)
+		}
+	}})
+	db, err := openPebble(flatName, dataDir, opts)
 	if err != nil {
 		return nil, err
 	}
+	raw := db.(pebbleBacked).DB()
 	if err := s.checkStore(db, raw, stateSync); err != nil {
 		return nil, errors.Join(fmt.Errorf("--%s: %s: %w", StoreFlag, s.path(flatName), err), db.Close())
+	}
+	active, err := db.Has(multi.ActiveKey())
+	if err == nil && !active {
+		active, err = db.Has(multi.RestoredKey())
+	}
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
 	}
 	if err := own(dataDir); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	return db, nil
+	if active {
+		w.startLiveCheck(raw, logger)
+	}
+	return activeStore{db, w}, nil
 }
+
+var activeLogger func(log.Logger) pebble.Logger
+
+// Keep the signer gate even if there is no frozen database to attach.
+type activeStore struct {
+	database
+	worker *historyWorker
+}
+
+func (db activeStore) Close() error {
+	if db.worker.stopLive != nil {
+		db.worker.stopLive()
+		<-db.worker.liveDone
+	}
+	return db.database.Close()
+}
+
+func (db activeStore) DB() *pebble.DB { return db.database.(pebbleBacked).DB() }
 
 // own records that the flat database is the node's state from here on. A crash
 // between the steps leaves neither mark, which is right: no block has run, and
@@ -71,7 +131,65 @@ func own(dataDir string) error {
 	if err := os.WriteFile(filepath.Join(dataDir, usedFile), nil, 0o600); err != nil {
 		return err
 	}
-	return syncDir(dataDir)
+	if err := syncDir(dataDir); err != nil {
+		return err
+	}
+	atStep("used")
+	// usedFile decides from here on, also if a crash brings joinFile back.
+	if err := os.Remove(filepath.Join(dataDir, joinFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// interruptedJoin reports whether flat.db is what OpenStore leaves when a new
+// node stops before own. Nothing writes a record until then, so a database that
+// has one, or that an import owns, came from somewhere else.
+func interruptedJoin(dataDir string) (bool, error) {
+	if started, err := exists(filepath.Join(dataDir, joinFile)); err != nil || !started {
+		return false, err
+	}
+	s := &Shadow{dataDir: dataDir}
+	if owned, err := s.owned(); err != nil {
+		return false, err
+	} else if owned {
+		return false, fmt.Errorf("cannot continue state sync over the import in %s", s.path(flatName))
+	}
+	if openPebble == nil {
+		return false, errors.New("state sync needs Pebble")
+	}
+	db, err := openPebble(flatName, dataDir, &pebble.Options{ReadOnly: true})
+	if errors.Is(err, pebble.ErrDBDoesNotExist) {
+		// Before CURRENT exists, Pebble cannot tell an interrupted
+		// creation from a store whose manifest pointer was lost.
+		entries, err := os.ReadDir(s.path(flatName))
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.Type().IsRegular() || !(name == "LOCK" || strings.HasPrefix(name, "MANIFEST-") ||
+				(strings.HasPrefix(name, "CURRENT.") || strings.HasPrefix(name, "temporary.")) && strings.HasSuffix(name, ".dbtmp")) {
+				return false, fmt.Errorf("cannot continue state sync over %s", filepath.Join(s.path(flatName), name))
+			}
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	records, err := db.Iterator(nil, nil)
+	if err != nil {
+		return false, errors.Join(err, db.Close())
+	}
+	empty := !records.Valid()
+	if err := errors.Join(records.Error(), records.Close(), db.Close()); err != nil {
+		return false, err
+	}
+	if !empty {
+		return false, fmt.Errorf("cannot continue state sync over the records in %s", s.path(flatName))
+	}
+	return true, nil
 }
 
 // RequireLocalnet refuses flag unless the genesis file is a localnet's. It is
@@ -307,6 +425,9 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 		return nil, fmt.Errorf("--%s needs Pebble, not %T", StoreFlag, db)
 	}
 	store := multi.NewStore(backed.DB(), logger)
+	if _, ok := db.(withFrozen); !ok && store.RetainReplayBlocks() {
+		logger.Error("frozen IAVL unavailable during comparison, retaining flat history and replay blocks until the source returns")
+	}
 	if old, ok := db.(withFrozen); ok {
 		routed, err := router.NewStore(store, old.raw, old.frozen, logger)
 		if err != nil && old.optionalHistory {
@@ -325,9 +446,22 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 			if active != nil {
 				indexed.start()
 			}
-			return func(app *baseapp.BaseApp) { app.SetCMS(indexed) }, nil
+			return func(app *baseapp.BaseApp) {
+				indexed.app = app
+				app.SetCMS(indexed)
+			}, nil
 		}
 		return func(app *baseapp.BaseApp) { app.SetCMS(routed) }, nil
+	}
+	if active, ok := db.(activeStore); ok {
+		joined, err := db.Has(multi.RestoredKey())
+		if err != nil {
+			return nil, err
+		}
+		if joined || store.LatestVersion() == 0 {
+			peer := &joinedStore{Store: store, db: active, logger: logger}
+			return func(app *baseapp.BaseApp) { app.SetCMS(peer) }, nil
+		}
 	}
 	return func(app *baseapp.BaseApp) { app.SetCMS(store) }, nil
 }

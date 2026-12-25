@@ -17,7 +17,10 @@ import (
 // OpenFrozen opens the application.db that the node used before it moved to the
 // flat store, for router.NewStore. It is read-only, so nothing can add a block to
 // it. The error is os.ErrNotExist if the node no longer has one.
-func OpenFrozen(dataDir string) (dbm.DB, error) {
+func OpenFrozen(dataDir string) (dbm.DB, error) { return openOld(dataDir, true) }
+
+// openOld also opens it for the cleanup, which only deletes.
+func openOld(dataDir string, readOnly bool) (dbm.DB, error) {
 	path := filepath.Join(dataDir, "application.db")
 	engine, err := dbdetect.DetectEngine(path)
 	if err != nil {
@@ -32,10 +35,10 @@ func OpenFrozen(dataDir string) (dbm.DB, error) {
 		return nil, fmt.Errorf("%w in %s", dbdetect.ErrUnrecognized, path)
 	case dbdetect.GoLevelDB:
 		db, err = dbm.NewGoLevelDBWithOpts("application", dataDir,
-			&opt.Options{ReadOnly: true, ErrorIfMissing: true})
+			&opt.Options{ReadOnly: readOnly, ErrorIfMissing: true})
 	case dbdetect.PebbleDB:
 		db, err = dbm.NewPebbleDBWithOpts("application", dataDir,
-			&pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
+			&pebble.Options{ReadOnly: readOnly, ErrorIfNotExists: true})
 	default:
 		return nil, fmt.Errorf("open %s: unsupported engine %q", path, engine)
 	}

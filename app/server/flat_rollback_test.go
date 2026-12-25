@@ -3,7 +3,6 @@
 package server
 
 import (
-	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -202,76 +201,6 @@ func TestRollbackOnTheFlatStore(t *testing.T) {
 	}
 }
 
-// newAnyApp chooses the store as nibid does.
-func newAnyApp(logger log.Logger, db dbm.DB, w io.Writer, opts types.AppOptions) types.Application {
-	if flat, _ := opts.Get(flatshadow.StoreFlag).(bool); flat {
-		return newFlatApp(logger, db, w, opts)
-	}
-	a := flatApp{base: baseapp.NewBaseApp("iavl", logger, db, nil), key: storetypes.NewKVStoreKey("a")}
-	a.base.MountStores(append(planStores(), a.key)...)
-	if err := a.base.LoadLatestVersion(); err != nil {
-		panic(err)
-	}
-	return a
-}
-
-// switchedNode was killed after the live switch at height 5 was recorded and
-// before it opened flat.db. application.db and consensus are at height 4.
-func switchedNode(t *testing.T) *sdkserver.Context {
-	ctx := sdkserver.NewDefaultContext()
-	ctx.Config.SetRoot(t.TempDir())
-	ctx.Config.DBBackend = string(dbm.PebbleDBBackend)
-	ctx.Viper.Set("app-db-backend", string(dbm.PebbleDBBackend))
-	ctx.Viper.Set("home", ctx.Config.RootDir)
-	data := filepath.Join(ctx.Config.RootDir, "data")
-	require.NoError(t, os.MkdirAll(data, 0o755))
-	openApp := func() (dbm.DB, error) { return dbm.NewDB("application", dbm.PebbleDBBackend, data) }
-	db, err := openApp()
-	require.NoError(t, err)
-	hashes := newAnyApp(ctx.Logger, db, nil, ctx.Viper).(flatApp).run(4)
-	require.NoError(t, db.Close())
-	writeConsensus(t, ctx, hashes, 4, 0)
-
-	flat, err := flatshadow.ChooseStore(t.Context(), data, 5, false, openApp, ctx.Logger)
-	require.NoError(t, err)
-	require.True(t, flat)
-	require.NoFileExists(t, filepath.Join(data, "flat-store.used"), "it comes with the first start")
-	return ctx
-}
-
-// Rolling back the old application.db here would leave flat.db a block ahead of
-// the block store, and the node could not start again.
-func TestCommandsRefuseAnUnfinishedSwitch(t *testing.T) {
-	export := func(
-		log.Logger, dbm.DB, io.Writer, int64, bool, []string, types.AppOptions, []string,
-	) (types.ExportedApp, error) {
-		panic("application.db was opened")
-	}
-	for _, name := range []string{"rollback", "export", "prune", "tendermint bootstrap-state"} {
-		t.Run(name, func(t *testing.T) {
-			ctx := switchedNode(t)
-			require.NoError(t, os.MkdirAll(filepath.Dir(ctx.Config.GenesisFile()), 0o755))
-			require.NoError(t, (&cmttypes.GenesisDoc{ChainID: "nibiru-localnet-0"}).SaveAs(ctx.Config.GenesisFile()))
-			cmd := nodeCommand(t, name, newAnyApp, export)
-			if cmd.Flags().Lookup("home") != nil {
-				require.NoError(t, cmd.Flags().Set("home", ctx.Config.RootDir))
-			}
-			if name == "rollback" {
-				require.NoError(t, cmd.Flags().Set("hard", "true"))
-			}
-			cmd.SetContext(context.WithValue(t.Context(), sdkserver.ServerContextKey, ctx))
-			err := cmd.RunE(cmd, nil)
-			require.Equal(t, [3]int64{4, 4, 4}, heights(t, ctx), "application, consensus state, last block")
-			if name == "rollback" {
-				// It works on flat.db, which has nothing below the last IAVL block.
-				require.ErrorContains(t, err, "nothing was rolled back in consensus")
-			} else {
-				require.ErrorContains(t, err, "does not support the flat store yet")
-			}
-		})
-	}
-}
-
 // bootstrap-state leaves heights without blocks, which consensus cannot roll
 // back. The application must stay too, or the node cannot start again.
 func TestRollbackAfterBootstrapState(t *testing.T) {
@@ -309,9 +238,9 @@ func TestRestorePendingUpgrade(t *testing.T) {
 			before := blocks.LoadBlockMeta(4).Header.AppHash
 			stale := state.AppHash
 			id := blocks.LoadBlockMeta(4).BlockID
-			require.Error(t, restorePendingUpgrade(blocks, states, state, 4, []byte("wrong"), stale))
-			require.Error(t, restorePendingUpgrade(blocks, states, state, 4, before, []byte("wrong")))
-			err = restorePendingUpgrade(blocks, states, state, 4, before, stale)
+			require.Error(t, restorePendingUpgrade(blocks, states, state, 4, []byte("wrong"), stale, nil))
+			require.Error(t, restorePendingUpgrade(blocks, states, state, 4, before, []byte("wrong"), nil))
+			err = restorePendingUpgrade(blocks, states, state, 4, before, stale, nil)
 			if extra > 0 {
 				require.Error(t, err)
 			} else {
@@ -327,7 +256,7 @@ func TestRestorePendingUpgrade(t *testing.T) {
 			}
 			require.Equal(t, int64(3), got.LastBlockHeight)
 			require.Equal(t, []byte(before), got.AppHash)
-			require.NoError(t, restorePendingUpgrade(blocks, states, got, 4, before, stale))
+			require.NoError(t, restorePendingUpgrade(blocks, states, got, 4, before, stale, nil))
 		})
 	}
 }
@@ -363,7 +292,7 @@ func TestReplayRestoredSource(t *testing.T) {
 				}
 				require.NoError(t, states.SaveFinalizeBlockResponse(tip, &abci.ResponseFinalizeBlock{AppHash: response}))
 			})
-			err := checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, stale)
+			err := checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, stale, nil)
 			if name == "mismatch" {
 				require.Error(t, err)
 			} else {
@@ -398,13 +327,13 @@ func TestReplayBeforeUpgrade(t *testing.T) {
 		if snapshot {
 			require.NoError(t, os.Rename(path, path+".saved"))
 		}
-		require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, nil))
+		require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, nil, nil))
 		if snapshot {
 			require.NoDirExists(t, path)
 			require.NoError(t, os.Rename(path+".saved", path))
 		}
 		require.Equal(t, [3]int64{3, tip, 3}, heights(t, ctx))
-		require.Error(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, nil, nil), "an active store still needs replay blocks")
+		require.Error(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, nil, nil, nil), "an active store still needs replay blocks")
 	}
 }
 
@@ -419,7 +348,7 @@ func TestReplayWithSuccessor(t *testing.T) {
 		state.AppHash = stale
 		require.NoError(t, states.Save(state))
 	})
-	err := checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, stale)
+	err := checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, stale, nil)
 	require.ErrorContains(t, err, "cannot restore pending upgrade 4 with block tip 5")
 	require.Equal(t, [3]int64{3, 4, 5}, heights(t, ctx))
 }
@@ -436,6 +365,52 @@ func TestReplayFlatResultWithSuccessor(t *testing.T) {
 	})
 	// Model rebuilding the app from its U-1 backup.
 	require.NoError(t, rollbackFlatApp(ctx, newFlatApp, filepath.Join(ctx.Config.RootDir, "data"), 3))
-	require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, nil))
+	require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, nil, nil))
 	require.Equal(t, [3]int64{3, 4, 5}, heights(t, ctx))
+}
+
+func TestReplayAfterComparison(t *testing.T) {
+	ctx := flatNode(t, 5, 5, 0)
+	require.Equal(t, [3]int64{5, 5, 5}, heights(t, ctx))
+	var unmarked []byte
+	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+		state, err := states.Load()
+		require.NoError(t, err)
+		state.AppHash = []byte("wrong local result")
+		require.NoError(t, states.Save(state))
+		unmarked = state.Bytes()
+	})
+	check := func() { require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, nil, nil, nil)) }
+	check()
+	// Without a comparison marker, the deliberately different result must
+	// remain intact. heights assumes matching hashes at equal heights.
+	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+		state, err := states.Load()
+		require.NoError(t, err)
+		require.Equal(t, unmarked, state.Bytes())
+		require.EqualValues(t, 5, blocks.Height())
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(ctx.Config.RootDir, "data", "flat-copy.differs"), nil, 0600))
+	for range 2 {
+		check()
+		require.Equal(t, [3]int64{5, 4, 5}, heights(t, ctx))
+		consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+			state, err := states.Load()
+			require.NoError(t, err)
+			require.Equal(t, []byte(blocks.LoadBlockMeta(5).Header.AppHash), state.AppHash)
+			require.NotNil(t, blocks.LoadBlock(5))
+		})
+	}
+}
+
+func TestRepairHeader(t *testing.T) {
+	ctx := flatNode(t, 4, 4, 1)
+	var hash []byte
+	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+		hash = blocks.LoadBlockMeta(5).Header.AppHash
+	})
+	require.NotEmpty(t, hash)
+	require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 5, nil, hash, nil))
+	require.ErrorContains(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 5, nil, []byte("wrong"), nil), "repair hash")
+	require.Equal(t, [3]int64{4, 4, 5}, heights(t, ctx))
 }

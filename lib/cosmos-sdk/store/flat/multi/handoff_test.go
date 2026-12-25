@@ -210,6 +210,7 @@ func TestHandoffAfterFollowing(t *testing.T) {
 
 	first := n.block("4")
 	n.restart(first, 4)
+	require.EqualValues(t, 3, n.ReplayBaseHeight())
 	require.NoError(t, n.LoadVersion(2), "replaying a block that IAVL committed")
 	set(n.Store, "bank", "a", "3")
 	require.Equal(t, last, n.Commit())

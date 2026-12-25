@@ -22,6 +22,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
@@ -47,12 +48,14 @@ func TestScheduledReplay(t *testing.T) {
 	n.schedule(plan)
 	n.blocks(2)
 	prep := time.Now()
-	shadow := n.start()
-	n.blocks(1)
-	n.waitFor(shadow)
-	n.blocks(switchAt - 6)
-	n.waitFor(shadow)
-	require.NoError(t, shadow.Stop())
+	// Without a copy beside the node, only an interrupted import leaves one.
+	modes, importedAt := []string{"iavl", "direct", "resumed"}, int64(switchAt-1)
+	if copyBeside != nil {
+		modes, importedAt = []string{"iavl", "direct", "staged", "resumed", "missing-journal"}, 5
+		copyBeside(n, switchAt-5)
+	} else {
+		n.blocks(switchAt - 5)
+	}
 	t.Logf("preparation through height %d including three blocks=%s", n.height, time.Since(prep))
 	last := n.app.LastCommitID()
 	raw, err := json.Marshal(plan)
@@ -63,7 +66,7 @@ func TestScheduledReplay(t *testing.T) {
 	var results [2]*abci.ResponseFinalizeBlock
 	var roots [2][]byte
 	var flatRoots [2][]byte
-	for _, mode := range []string{"iavl", "direct", "staged", "resumed", "missing-journal"} {
+	for _, mode := range modes {
 		r := n.in(t.TempDir())
 		if mode == "iavl" || mode == "direct" {
 			require.NoError(t, os.CopyFS(filepath.Join(r.dir, "application.db"), os.DirFS(filepath.Join(n.dir, "application.db"))))
@@ -76,17 +79,11 @@ func TestScheduledReplay(t *testing.T) {
 			require.NoError(t, os.Rename(filepath.Join(r.dir, journalDir), filepath.Join(r.dir, "held-journal")))
 		}
 		if mode == "resumed" {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			atStep = func(step string) {
-				if step == "comparing" {
-					cancel()
-				}
+			if copyBeside == nil {
+				r.interruptReplay("holding")
+			} else {
+				r.interruptReplay("comparing")
 			}
-			flat, err := r.chooseReplay(ctx)
-			atStep = originalStep
-			require.ErrorIs(t, err, context.Canceled)
-			require.False(t, flat)
 		}
 		var imported, compared bool
 		atStep = func(step string) {
@@ -100,7 +97,13 @@ func TestScheduledReplay(t *testing.T) {
 		closeStore := r.openReplay(mode != "iavl")
 		atStep = originalStep
 		require.Equal(t, mode == "direct" || mode == "missing-journal", imported)
-		require.Equal(t, mode != "iavl", compared)
+		deferred := imported || (mode == "resumed" && copyBeside == nil)
+		require.Equal(t, mode != "iavl" && !deferred, compared)
+		if deferred {
+			pending, err := prune.PendingComparison(r.db.(pebbleBacked).DB())
+			require.NoError(t, err)
+			require.EqualValues(t, switchAt-1, pending)
+		}
 		require.Equal(t, last, r.app.LastCommitID())
 		var scan time.Duration
 		for i := range 2 {
@@ -158,12 +161,18 @@ func TestScheduledReplay(t *testing.T) {
 			}
 			scan += time.Since(end)
 		}
+		if mode != "iavl" {
+			require.Eventually(t, func() bool {
+				passed, err := prune.ComparisonPassed(r.db.(pebbleBacked).DB(), switchAt-1, last.Hash)
+				return passed && err == nil
+			}, 10*time.Second, 10*time.Millisecond)
+		}
 		final := r.app.LastCommitID()
 		closeStore()
 		if mode == "direct" || mode == "missing-journal" {
 			require.EqualValues(t, switchAt-1, r.importedAt())
 		} else if mode != "iavl" {
-			require.EqualValues(t, 5, r.importedAt())
+			require.Equal(t, importedAt, r.importedAt())
 		}
 		if mode != "iavl" {
 			closeAgain := r.openReplay(true)
@@ -175,6 +184,22 @@ func TestScheduledReplay(t *testing.T) {
 
 func (n *node) chooseReplay(ctx context.Context) (bool, error) {
 	return ChooseScheduled(ctx, n.dir, false, nil, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger())
+}
+
+// interruptReplay stops the scheduled switch in an orderly way at step.
+func (n *node) interruptReplay(step string) {
+	ctx, cancel := context.WithCancel(n.t.Context())
+	defer cancel()
+	original := atStep
+	defer func() { atStep = original }()
+	atStep = func(now string) {
+		if now == step {
+			cancel()
+		}
+	}
+	flat, err := n.chooseReplay(ctx)
+	require.ErrorIs(n.t, err, context.Canceled)
+	require.False(n.t, flat)
 }
 
 // ordinarySuccessor models the IAVL control binary built with only the
@@ -204,6 +229,9 @@ func (n *node) openReplay(useFlat bool) func() {
 	require.True(t, flat)
 	db, err := OpenStore(n.dir, false, logger)
 	require.NoError(t, err)
+	db, err = WithRetainedHistory(db, n.dir)
+	require.NoError(t, err)
+	n.db = db
 	option, err := StoreOption(db, logger)
 	require.NoError(t, err)
 	n.app = app.NewNibiruApp(logger, db, nil, true, sims.EmptyAppOptions{}, option)

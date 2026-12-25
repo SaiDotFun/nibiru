@@ -969,6 +969,10 @@ func (app *BaseApp) GetBlockRetentionHeight(commitHeight int64) int64 {
 		return 0
 	}
 
+	if replay, ok := app.cms.(interface{ RetainReplayBlocks() bool }); ok && replay.RetainReplayBlocks() {
+		return 0
+	}
+
 	minNonZero := func(x, y int64) int64 {
 		switch {
 		case x == 0:
@@ -1012,6 +1016,11 @@ func (app *BaseApp) GetBlockRetentionHeight(commitHeight int64) int64 {
 		return 0
 	}
 
+	// A finished comparison still leaves the imported state as the
+	// repair source. Keep its validator set and every later block.
+	if replay, ok := app.cms.(interface{ ReplayBaseHeight() int64 }); ok {
+		retentionHeight = minNonZero(retentionHeight, replay.ReplayBaseHeight())
+	}
 	return retentionHeight
 }
 

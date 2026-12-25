@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
@@ -41,20 +42,14 @@ func (n *node) stateAt(height int64) (out []string) {
 // before, and nothing writes to it.
 func TestOldHeightsAfterTheSwitch(t *testing.T) {
 	n := newNode(t)
-	n.blocks(4)
-	s := n.start() // so flat has no height below 4
-	require.NoError(t, AttachGate(n.app, switchAt, func() {}))
-	n.blocks(switchAt - 1 - 4)
-	n.stopCaughtUp(s)
+	n.blocks(switchAt - 1)
 	want := make(map[int64][]string)
 	for height := int64(1); height < switchAt; height++ {
 		want[height] = n.stateAt(height)
 	}
 	require.NotEqual(t, want[1], want[switchAt-1])
 	require.NoError(t, n.db.Close())
-	flat, err := choose(n.dir, switchAt)
-	require.NoError(t, err)
-	require.True(t, flat)
+	n.switchDirect()
 	files := func() string {
 		tables, err := filepath.Glob(filepath.Join(n.dir, "application.db", "*"))
 		require.NoError(t, err)
@@ -81,7 +76,7 @@ func TestOldHeightsAfterTheSwitch(t *testing.T) {
 	}
 
 	stop := open(false)
-	_, err = n.app.CreateQueryContext(1, false)
+	_, err := n.app.CreateQueryContext(1, false)
 	require.Error(t, err, "flat alone does not have it")
 	stop()
 
@@ -126,4 +121,44 @@ func TestOpenFrozenRejectsUnknown(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(path, "unknown"), nil, 0600))
 	_, err := OpenFrozen(dir)
 	require.ErrorContains(t, err, "unrecognized database files")
+}
+
+// A Pebble checksum error reading s/latest is different from a malformed
+// value returned by a healthy table. Neither may prevent flat startup.
+func TestFlatWithUnreadableFrozenTable(t *testing.T) {
+	n := newNode(t)
+	n.blocks(switchAt - 1)
+	want := n.app.LastCommitID()
+	require.NoError(t, n.db.Close())
+	n.switchDirect()
+	dir := filepath.Join(n.dir, "application.db")
+	require.NoError(t, os.Rename(dir, dir+".saved"))
+	n.openDB()
+	require.NoError(t, n.db.SetSync([]byte("s/latest"), []byte{8, switchAt - 1}))
+	require.NoError(t, n.db.(pebbleBacked).DB().Flush())
+	require.NoError(t, n.db.Close())
+	files, err := filepath.Glob(filepath.Join(dir, "*.sst"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	data, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	data[0] ^= 1
+	require.NoError(t, os.WriteFile(files[0], data, 0600))
+	logger := log.NewNopLogger()
+	for range 3 {
+		db, err := OpenStore(n.dir, false, logger)
+		require.NoError(t, err)
+		routed, err := WithRetainedHistory(db, n.dir)
+		require.NoError(t, err)
+		_, err = routed.(withFrozen).worker.source.Get([]byte("s/latest"))
+		require.True(t, pebble.IsCorruptionError(err), "expected table corruption, got %v", err)
+		option, err := StoreOption(routed, logger)
+		require.NoError(t, err)
+		a := app.NewNibiruApp(logger, routed, nil, true, sims.EmptyAppOptions{}, option)
+		require.Equal(t, want, a.LastCommitID())
+		closeStore, err := CloseStore(a)
+		require.NoError(t, err)
+		require.NoError(t, closeStore())
+		require.NoError(t, routed.Close())
+	}
 }

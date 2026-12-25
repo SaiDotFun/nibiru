@@ -16,6 +16,7 @@ import (
 const scheduledName = "e2e-x-upgrade-next"
 
 func init() {
+	trialHistoryMode = func() string { return os.Getenv("NIBIRU_BACKFILL_MODE") }
 	if step := os.Getenv("NIBIRU_UPGRADE_INTERRUPT"); step != "" {
 		atStep = func(now string) {
 			if step == now {
@@ -35,5 +36,5 @@ func authorize(dir string, source stoppedApp, _ []int) (int64, error) {
 }
 
 func ChooseScheduled(ctx context.Context, dataDir string, stateSync bool, _ []int, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
-	return ChooseActivation(ctx, dataDir, "nibiru-localnet-0", stateSync, openApp, logger, nil)
+	return ChooseActivation(ctx, dataDir, "nibiru-localnet-0", stateSync, nil, openApp, logger, nil)
 }

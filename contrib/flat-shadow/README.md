@@ -46,11 +46,13 @@ is then compared again. The exit code is 0 without a difference and 1 otherwise.
 
 Two scripts move a localnet from IAVL to the flat store. The app hash changes
 at the switch, so `nibid start --flat-store` accepts `nibiru-localnet-` chain
-IDs only.
+IDs only. The `--flat-*` flags and `flat-status` need the build tag
+`nibiru_flat_staged`. Without it a node switches only at a committed plan that
+its binary contains.
 
 ```sh
-go build -tags pebbledb -o /tmp/bin/nibid ./x/cli
-go build -tags "pebbledb nibiru_upgrade_e2e_next" -o /tmp/bin/nibid-next ./x/cli
+go build -tags "pebbledb nibiru_flat_staged" -o /tmp/bin/nibid ./x/cli
+go build -tags "pebbledb nibiru_upgrade_e2e_next nibiru_flat_staged" -o /tmp/bin/nibid-next ./x/cli
 go build -tags pebbledb -o /tmp/bin/flat-import \
   ./lib/cosmos-sdk/store/flat/migrate/live/flat-import
 contrib/flat-shadow/localnet.py --nibid /tmp/bin/nibid \

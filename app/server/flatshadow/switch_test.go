@@ -1,4 +1,4 @@
-//go:build pebbledb
+//go:build pebbledb && nibiru_flat_staged
 
 package flatshadow
 
@@ -6,11 +6,9 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -23,53 +21,20 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 )
 
-const (
-	switchAt   = 8
-	killDirEnv = "FLATSWITCH_TEST_DIR"
-	killAtEnv  = "FLATSWITCH_TEST_KILL_AT"
-)
-
-// TestMain also serves as the child process that killAt kills.
-func TestMain(m *testing.M) {
+func init() {
 	// A busy machine must not give a copy up. Tests of the limit lower it.
 	commitLimit = time.Minute
-	dir := os.Getenv(killDirEnv)
-	if dir == "" {
-		// EmptyAppOptions puts mapped Wasm modules under the working directory.
-		// Give each test process its own cache, including during parallel CI runs.
-		work, err := os.MkdirTemp("", "flatshadow-*")
-		if err != nil {
-			panic(err)
-		}
-		if err := os.Chdir(work); err != nil {
-			panic(err)
-		}
-		code := m.Run()
-		if err := os.RemoveAll(work); err != nil {
-			panic(err)
-		}
-		os.Exit(code)
+	childChoose = func(dir string) (bool, error) { return choose(dir, switchAt) }
+	copyBeside = func(n *node, count int) {
+		s := n.start()
+		n.blocks(1)
+		n.waitFor(s)
+		n.blocks(count - 1)
+		n.stopCaughtUp(s)
 	}
-	atStep = func(step string) {
-		if step == os.Getenv(killAtEnv) {
-			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
-			select {}
-		}
-	}
-	flat, err := choose(dir, switchAt)
-	if err == nil && flat {
-		var db dbm.DB
-		if db, err = OpenStore(dir, false, log.NewNopLogger()); err == nil {
-			err = db.Close()
-		}
-	}
-	fmt.Println("not killed:", flat, err)
-	os.Exit(3)
 }
 
 func choose(dir string, height int64) (bool, error) { return chooseWith(dir, height, false) }
@@ -78,67 +43,6 @@ func chooseWith(dir string, height int64, compare bool) (bool, error) {
 	return ChooseStore(context.Background(), dir, height, compare, func() (dbm.DB, error) {
 		return dbm.NewDB("application", engine, dir)
 	}, log.NewNopLogger())
-}
-
-func killAt(t *testing.T, dir, step string) {
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), killDirEnv+"="+dir, killAtEnv+"="+step)
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	require.ErrorAs(t, err, &exit, "%s", out)
-	require.Equal(t, syscall.SIGKILL, exit.Sys().(syscall.WaitStatus).Signal(), "%s", out)
-}
-
-// state lists every record of every persistent store.
-func (n *node) state() []string {
-	var out []string
-	cms := n.app.CommitMultiStore()
-	for _, key := range n.app.GetStoreKeys() {
-		if _, ok := key.(*types.KVStoreKey); !ok {
-			continue
-		}
-		it := cms.GetKVStore(key).Iterator(nil, nil)
-		for ; it.Valid(); it.Next() {
-			out = append(out, fmt.Sprintf("%s/%X=%X", key.Name(), it.Key(), it.Value()))
-		}
-		require.NoError(n.t, it.Close())
-	}
-	slices.Sort(out)
-	return out
-}
-
-// in returns the same node on the files in dir.
-func (n *node) in(dir string) *node {
-	other := *n
-	other.dir = dir
-	return &other
-}
-
-// importedAt is the height that the copy was imported at.
-func (n *node) importedAt() int64 {
-	db, err := dbm.NewDB(flatName, dbm.PebbleDBBackend, n.dir)
-	require.NoError(n.t, err)
-	defer db.Close()
-	imported, err := live.Completed(db)
-	require.NoError(n.t, err)
-	require.NotNil(n.t, imported)
-	return imported.Height
-}
-
-// runFlat runs one block on the flat store and closes it.
-func (n *node) runFlat() []string {
-	db, err := OpenStore(n.dir, false, log.NewNopLogger())
-	require.NoError(n.t, err)
-	option, err := StoreOption(db, log.NewNopLogger())
-	require.NoError(n.t, err)
-	n.app = app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{}, option)
-	closeStore, err := CloseStore(n.app)
-	require.NoError(n.t, err)
-	n.blocks(1)
-	state := n.state()
-	require.NoError(n.t, closeStore())
-	require.NoError(n.t, db.Close())
-	return state
 }
 
 // A copy that was imported at the last IAVL block is complete by itself. The

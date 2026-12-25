@@ -8,7 +8,8 @@ blocks with all four signatures. Then:
 
 1. Governance passes a software upgrade without store changes. Every node halts at
    that height and goes on with --next-nibid, which has the handler. Build it with
-   -tags "pebbledb nibiru_upgrade_e2e_next".
+   -tags "pebbledb nibiru_upgrade_e2e_next nibiru_flat_staged", and --nibid with
+   the same tags except nibiru_upgrade_e2e_next.
 2. One node rolls its last block back, without and with --hard, and gets it again.
 
 With --kills, before that, one node gets SIGKILL and must catch up, and then all
@@ -22,7 +23,8 @@ supervisor. --two-behind checks that this also helps two nodes that are behind.
 
 With --scheduled control --paired-flat BIN, each node upgrades on IAVL first,
 then starts BIN on a separate copy of the same stopped home. Build BIN with
--tags "pebbledb nibiru_upgrade_e2e_next nibiru_flat_upgrade". The --single
+-tags "pebbledb nibiru_upgrade_e2e_next nibiru_flat_upgrade", which is ordinary
+startup code with the example upgrade. That run needs no staged tag. The --single
 variant uses one validator. --mixed uses two GoLevelDB application stores.
 After a four-validator paired run, --delayed-from DIR tests delayed installation
 from those stopped checkpoints, on the same loopback addresses.

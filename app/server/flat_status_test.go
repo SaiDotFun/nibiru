@@ -1,4 +1,4 @@
-//go:build pebbledb
+//go:build pebbledb && nibiru_flat_staged
 
 package server
 

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
-	"strings"
 	"syscall"
 	"time"
 
@@ -47,9 +46,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	"github.com/NibiruChain/nibiru/v2/bft/rpc/client/local"
-	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta"
 	crgserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta/lib/server"
@@ -183,11 +182,23 @@ which accepts a path for the resulting pprof file.
 
 			// amino is needed here for backwards compatibility of REST routes
 			err = startInProcess(serverCtx, clientCtx, opts, buildErr)
-			if errCode, ok := err.(sdkserver.ErrorCode); ok {
-				serverCtx.Logger.Debug(fmt.Sprintf("received quit signal: %d", errCode.Code))
-				cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			if flatshadow.CanRepair(err) {
+				// All services, including the signer, and their databases have
+				// closed. Run normal startup again against the durable marker.
+				serverCtx.Logger.Error("restarting to rebuild flat state", "err", err)
+				exe, pathErr := os.Executable()
+				if pathErr != nil {
+					return errors.Join(err, pathErr)
+				}
+				return errors.Join(err, syscall.Exec(exe, os.Args, os.Environ()))
 			}
-			return exitError(err)
+			errCode, ok := err.(sdkserver.ErrorCode)
+			if !ok {
+				return err
+			}
+
+			serverCtx.Logger.Debug(fmt.Sprintf("received quit signal: %d", errCode.Code))
+			return stagedExit(cmd, errCode)
 		},
 	}
 
@@ -254,57 +265,17 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
-// checkFlatChain refuses the flat flags on chains that they would harm. The
-// store has another app hash than the chain, so only a localnet may use it or
-// switch to it. The copy changes nothing for the node, but it is untested at
-// the size of mainnet and testnet. Remove it with the upgrade that activates
-// the flat store.
-func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
-	if ctx.Viper.GetInt64(flatshadow.SwitchFlag) != 0 {
-		return flatshadow.RequireLocalnet(flatshadow.SwitchFlag, ctx.Config.GenesisFile())
-	}
-	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
-		return flatshadow.RequireLocalnet(flatshadow.StoreFlag, ctx.Config.GenesisFile())
-	}
-	if !ctx.Viper.GetBool(flatshadow.Flag) {
-		return nil
-	}
-	chainID := ctx.Viper.GetString(flags.FlagChainID)
-	if embedded {
-		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
-		if err != nil {
-			return fmt.Errorf("--%s: read chain ID from genesis: %w", flatshadow.Flag, err)
-		}
-		chainID = genesis.ChainID
-	}
-	if chainID == cmttypes.NibiruMainnetChainID || strings.HasPrefix(chainID, "nibiru-testnet-") {
-		return fmt.Errorf("--%s cannot be used on %s yet", flatshadow.Flag, chainID)
-	}
-	return nil
-}
-
-// chooseStore finishes a switch to the flat store that is due, and selects that
-// store for this run if the node has switched, whatever the flags say.
+// chooseStore finishes a scheduled switch to the flat store that is due, and
+// selects that store for this run if the node has switched. The committed plan
+// and the switch record decide, never a local setting.
 func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 	chainID := ctx.Viper.GetString(flags.FlagChainID)
 	activation, err := upgrades.FlatUpgrade(chainID)
 	if err != nil {
 		return err
 	}
-	if flatshadow.ScheduledEnabled() {
-		if ctx.Viper.GetInt64(flatshadow.SwitchFlag) != 0 || ctx.Viper.GetBool(flatshadow.Flag) || ctx.Viper.GetBool(flatshadow.StoreFlag) {
-			ctx.Logger.Info("ignoring local flat flags on the scheduled successor", "chain_id", chainID)
-		}
-		ctx.Viper.Set(flatshadow.SwitchFlag, int64(0))
-		ctx.Viper.Set(flatshadow.Flag, false)
-		ctx.Viper.Set(flatshadow.StoreFlag, false)
-	}
-	height := ctx.Viper.GetInt64(flatshadow.SwitchFlag)
-	if height != 0 && ctx.Viper.GetBool(flatshadow.StoreFlag) {
-		return fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.SwitchFlag)
-	}
-	if height != 0 && (height < 2 || !embedded) {
-		return fmt.Errorf("--%s needs a height above 1 and --%s", flatshadow.SwitchFlag, WithTendermint)
+	if activation != nil && !embedded {
+		return fmt.Errorf("scheduled flat upgrade requires embedded consensus")
 	}
 	dataDir := filepath.Join(ctx.Viper.GetString(flags.FlagHome), "data")
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -312,30 +283,22 @@ func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 	openApp := func() (dbm.DB, error) {
 		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
 	}
-	var flat bool
-	if activation != nil {
-		if !embedded {
-			return fmt.Errorf("scheduled flat upgrade requires embedded consensus")
-		}
-		flat, err = flatshadow.ChooseActivation(stopCtx, dataDir, chainID, ctx.Config.StateSync.Enable, openApp, ctx.Logger, func(first int64, before, stale []byte) error {
-			return checkFlatReplay(ctx.Config, chainID, first, before, stale)
-		})
-		if flat && err == nil {
-			ctx.Viper.Set(flatshadow.OldHeightsFlag, true)
-		}
-	} else {
-		flat, err = flatshadow.ChooseStore(stopCtx, dataDir, height, ctx.Viper.GetBool(flatshadow.CompareFlag), openApp, ctx.Logger)
+	if done, err := chooseStaged(stopCtx, ctx, embedded, dataDir, openApp); done || err != nil {
+		return err
 	}
+	flat, err := flatshadow.ChooseActivation(stopCtx, dataDir, chainID, ctx.Config.StateSync.Enable, func(flatHeight int64, flatHash []byte) (int64, []byte, error) {
+		return consensusTip(ctx.Config, chainID, flatHeight, flatHash)
+	}, openApp, ctx.Logger, func(first int64, before, stale []byte, parent func() (tmproto.Header, error)) error {
+		return checkFlatReplay(ctx.Config, chainID, first, before, stale, parent)
+	})
 	if err != nil {
 		return err
 	}
 	if flat {
 		ctx.Logger.Info("this node has switched to the flat store")
-		ctx.Viper.Set(flatshadow.StoreFlag, true)
-		ctx.Viper.Set(flatshadow.Flag, false)
-	} else if height != 0 && !ctx.Viper.GetBool(flatshadow.Flag) {
-		return fmt.Errorf("--%s needs --%s", flatshadow.SwitchFlag, flatshadow.Flag)
 	}
+	ctx.Viper.Set(flatshadow.StoreFlag, flat)
+	ctx.Viper.Set(flatshadow.OldHeightsFlag, flat && activation != nil)
 	return nil
 }
 
@@ -353,24 +316,25 @@ func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 		}
 		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
 	}
-	if ctx.Viper.GetBool(flatshadow.Flag) {
-		return nil, fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.Flag)
-	}
 	db, err := flatshadow.OpenStore(dataDir, ctx.Config.StateSync.Enable, ctx.Logger)
-	if err != nil || !ctx.Viper.GetBool(flatshadow.OldHeightsFlag) {
-		return db, err
+	if err != nil {
+		return nil, err
 	}
-	attach := flatshadow.WithOldHeights
-	if flatshadow.ScheduledEnabled() {
-		attach = flatshadow.WithRetainedHistory
+	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := flatshadow.WaitForLiveCheck(stopCtx, db); err != nil {
+		return nil, errors.Join(err, db.Close())
 	}
-	both, err := attach(db, dataDir)
-	if err != nil && flatshadow.ScheduledEnabled() {
-		ctx.Logger.Error("retained IAVL history unavailable, using flat state only", "err", err)
+	if !ctx.Viper.GetBool(flatshadow.OldHeightsFlag) {
 		return db, nil
 	}
+	if both, done, err := stagedOldHeights(db, dataDir); done {
+		return both, err
+	}
+	both, err := flatshadow.WithHistoryRate(db, dataDir, ctx.Viper.GetInt("flat-history-rate"))
 	if err != nil {
-		return nil, errors.Join(err, db.Close())
+		ctx.Logger.Error("retained IAVL history unavailable, using flat state only", "err", err)
+		return db, nil
 	}
 	return both, nil
 }
@@ -475,8 +439,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	home := cfg.RootDir
 	logger := ctx.Logger
 
-	// Closed after the last IAVL block, which can be before startup has finished.
-	switchDue := make(chan struct{})
+	trial := newStagedTrial()
 
 	// Registered first, so it runs after every database has closed.
 	committedBlock := false
@@ -553,30 +516,11 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	} else {
 		logger.Info("starting node with ABCI Tendermint in-process")
 
-		if ctx.Viper.GetBool(flatshadow.Flag) {
-			switchAt := ctx.Viper.GetInt64(flatshadow.SwitchFlag)
-			shadow, err := flatshadow.Start(app, db, filepath.Join(home, "data"), switchAt, logger)
-			if err != nil {
-				return err
-			}
-			defer func() {
-				if err := shadow.Stop(); err != nil {
-					logger.Error("failed to close the flat copy", "error", err.Error())
-				}
-			}()
-			if switchAt != 0 {
-				// After the capture, so that the copy has the last block.
-				if err := flatshadow.AttachGate(app, switchAt, func() {
-					logger.Info("stopping to switch to the flat store; start the node again if no supervisor does", "height", switchAt, "exit_code", flatshadow.SwitchExitCode)
-					if note := shadow.Note(); note != "" {
-						logger.Error(note, "height", switchAt)
-					}
-					stopForSwitch(switchDue, switchStopLimit, os.Exit, logger)
-				}); err != nil {
-					return err
-				}
-			}
+		stopTrial, err := trial.start(ctx, app, db, filepath.Join(home, "data"))
+		if err != nil {
+			return err
 		}
+		defer stopTrial()
 
 		tmNode, err = node.NewNodeWithBuildCheck(
 			ctx.Viper.GetString(flags.FlagChainID), buildErr,
@@ -592,19 +536,26 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			ctx.Logger.With("server", "node"),
 			node.WithRPCMetrics(recorder),
 			node.WithCommitObserver(blocks.observe),
+			node.WithConsensusSigner(flatshadow.GuardSigner(db, logger)),
 			node.WithSnapshotHeader(flatshadow.SnapshotHeader(app.CommitMultiStore())),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
-			return orSwitch(switchDue, err)
+			return trial.orSwitch(err)
 		}
 
 		startHeight := tmNode.BlockStore().Height()
 		defer func() { committedBlock = tmNode.BlockStore().Height() > startHeight }()
 
+		// A replay during the handshake can start the comparison.
+		select {
+		case failure := <-flatshadow.ComparisonFailure(db):
+			return failure
+		default:
+		}
 		if err := tmNode.Start(); err != nil {
 			logger.Error("failed start tendermint server", "error", err.Error())
-			return orSwitch(switchDue, err)
+			return trial.orSwitch(err)
 		}
 
 		defer func() {
@@ -848,56 +799,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
 	}
-	return waitForStop(switchDue)
-}
-
-// exitError is what the process exits with. After a signal that is 0.
-func exitError(err error) error {
-	if code, ok := err.(sdkserver.ErrorCode); ok && code.Code != flatshadow.SwitchExitCode {
-		return nil
-	}
-	return err
-}
-
-// switchStopLimit is longer than an orderly stop takes: its servers and the flat
-// copy have limits of their own, about 55 s in all.
-const switchStopLimit = 2 * time.Minute
-
-// stopForSwitch asks the start command to stop the node, and ends the process if
-// it still runs after limit. Otherwise a node whose stop hangs would stay up
-// without making blocks. The switch survives a kill at any point.
-func stopForSwitch(switchDue chan<- struct{}, limit time.Duration, exit func(int), logger log.Logger) {
-	close(switchDue)
-	time.AfterFunc(limit, func() {
-		logger.Error("the node did not stop for the switch in time; ending the process", "limit", limit.String())
-		exit(flatshadow.SwitchExitCode)
-	})
-}
-
-// orSwitch replaces an error of a node that has reached the switch height while
-// it started. The handshake replays blocks, and it drops the type of the error
-// with which the application refuses the switch height.
-func orSwitch(switchDue <-chan struct{}, err error) error {
-	select {
-	case <-switchDue:
-		return sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}
-	default:
-		return err
-	}
-}
-
-// waitForStop waits for SIGINT, SIGTERM or the switch to the flat store, which
-// is a clean stop with an exit code of its own.
-func waitForStop(switchDue <-chan struct{}) sdkserver.ErrorCode {
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigs)
-	select {
-	case s := <-sigs:
-		return sdkserver.ErrorCode{Code: int(s.(syscall.Signal)) + 128}
-	case <-switchDue:
-		return sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}
-	}
+	return trial.waitForStop(flatshadow.ComparisonFailure(db))
 }
 
 // OpenIndexerDB opens the custom eth indexer db, using the same db backend as the main app

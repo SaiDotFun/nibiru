@@ -17,8 +17,10 @@
 package prune
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -51,6 +53,110 @@ const defaultFullSpeedLag = 1_000
 const maxSleep = 50 * time.Millisecond
 
 var cutoffKey = flat.MetaKey("prune/cutoff")
+var comparisonKey = flat.MetaKey("switch/compare")
+
+// HoldComparison pins the last IAVL height before handoff. Unlike a live
+// reader, this pin must survive a restart in the middle of the comparison.
+func HoldComparison(db *pebble.DB, height int64) error {
+	if height < 1 {
+		return fmt.Errorf("invalid comparison height %d", height)
+	}
+	return db.Set(comparisonKey, binary.BigEndian.AppendUint64(nil, uint64(height)), pebble.Sync)
+}
+
+// PendingComparison returns zero when no comparison is outstanding.
+func PendingComparison(r pebble.Reader) (int64, error) {
+	value, closer, err := r.Get(comparisonKey)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer closer.Close()
+	if len(value) != 8 || int64(binary.BigEndian.Uint64(value)) <= 0 {
+		return 0, fmt.Errorf("%w: invalid comparison height", flat.ErrCorrupt)
+	}
+	return int64(binary.BigEndian.Uint64(value)), nil
+}
+
+type comparisonReceipt struct {
+	Height  int64
+	Hash    []byte
+	Records map[string]int64
+}
+
+var passedKey = flat.MetaKey("switch/compared")
+var incompleteKey = flat.MetaKey("switch/incomplete")
+
+// RecordIncomplete releases the replay hold after loss of the source.
+// This is never a pass and cannot authorize any deletion from IAVL.
+func RecordIncomplete(db *pebble.DB, height int64, cause error) error {
+	pending, err := PendingComparison(db)
+	if err != nil {
+		return err
+	}
+	if height <= 0 || pending != height || cause == nil {
+		return fmt.Errorf("invalid incomplete comparison at %d", height)
+	}
+	b := db.NewBatch()
+	defer b.Close()
+	if err := b.Set(incompleteKey, fmt.Appendf(nil, "height %d: %v", height, cause), nil); err != nil {
+		return err
+	}
+	if err := b.Delete(passedKey, nil); err != nil {
+		return err
+	}
+	if err := b.Delete(comparisonKey, nil); err != nil {
+		return err
+	}
+	return b.Commit(pebble.Sync)
+}
+
+// FinishComparison publishes the store counts and releases the hold atomically.
+func FinishComparison(db *pebble.DB, height int64, hash []byte, counts map[string]int64) error {
+	pending, err := PendingComparison(db)
+	if err != nil {
+		return err
+	}
+	if pending != height || height <= 0 || len(hash) == 0 || len(counts) == 0 {
+		return fmt.Errorf("incomplete comparison at %d (pending %d)", height, pending)
+	}
+	raw, err := json.Marshal(comparisonReceipt{height, hash, counts})
+	if err != nil {
+		return err
+	}
+	b := db.NewBatch()
+	defer b.Close()
+	if err := b.Set(passedKey, raw, nil); err != nil {
+		return err
+	}
+	if err := b.Delete(comparisonKey, nil); err != nil {
+		return err
+	}
+	return b.Commit(pebble.Sync)
+}
+
+// ComparisonPassed requires positive evidence for this specific IAVL root.
+func ComparisonPassed(r pebble.Reader, height int64, hash []byte) (bool, error) {
+	pending, err := PendingComparison(r)
+	if err != nil || pending != 0 {
+		return false, err
+	}
+	raw, closer, err := r.Get(passedKey)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer closer.Close()
+	var receipt comparisonReceipt
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		return false, err
+	}
+	return receipt.Height == height && bytes.Equal(receipt.Hash, hash) && len(receipt.Records) > 0, nil
+}
 
 // Cutoff returns the persisted cutoff: the oldest height pruning has left
 // readable, or 0 if nothing was ever pruned. Pass the reader's own database
@@ -265,12 +371,19 @@ func (p *Pruner) prune(
 // advance raises the cutoff as far as the settings, pins and snapshots allow
 // and persists it before any record it covers is deleted.
 func (p *Pruner) advance(tip int64) (int64, error) {
+	pending, err := PendingComparison(p.db)
+	if err != nil {
+		return 0, err
+	}
 	p.mu.Lock()
 	if p.err != nil {
 		defer p.mu.Unlock()
 		return 0, p.err
 	}
 	next := oldestKept(p.opts, tip)
+	if pending > 0 {
+		next = min(next, pending)
+	}
 	for height := range p.pins {
 		next = min(next, height)
 	}

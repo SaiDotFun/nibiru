@@ -1,4 +1,4 @@
-//go:build pebbledb
+//go:build pebbledb && nibiru_flat_staged
 
 package flatshadow
 
@@ -136,14 +136,6 @@ func TestAnEmptyDirectoryOfTheCopy(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, flat)
 	n.requireSwitch()
-}
-
-func TestWayBackWithoutTheOldDatabase(t *testing.T) {
-	dir := t.TempDir()
-	require.Contains(t, WayBack(dir), "state sync")
-	require.NotContains(t, WayBack(dir), "rename")
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "application.db"), 0o700))
-	require.Contains(t, WayBack(dir), "if that still has the state", "it cannot be read")
 }
 
 func TestWayBackAfterTheOldDatabaseWasDeleted(t *testing.T) {

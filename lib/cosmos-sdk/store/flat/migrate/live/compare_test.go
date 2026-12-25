@@ -4,6 +4,7 @@ package live
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -324,6 +325,24 @@ func TestCompareOtherErrors(t *testing.T) {
 	require.ErrorIs(t, err, flat.ErrCorrupt)
 }
 
+func TestAuditLimitsItsReads(t *testing.T) {
+	f := newFollower(t, 3, pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+	h := &hooked{Source: f.db, hook: func(int64) error { return nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	src := LimitReads(ctx, h, rate.NewLimiter(2000, 1))
+	begun := time.Now()
+	_, _, err := Audit(ctx, src, f.flat, 3)
+	require.NoError(t, err)
+	reads := h.reads.Load()
+	require.Greater(t, reads, int64(1))
+	require.GreaterOrEqual(t, time.Since(begun), time.Duration(reads-1)*time.Second/2000)
+	cancel()
+	_, _, err = Audit(ctx, src, f.flat, 3)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, reads, h.reads.Load())
+}
+
 func TestCompareLimitsItsReads(t *testing.T) {
 	f := newFollower(t, 3, pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
 	h := &hooked{Source: f.db, hook: func(int64) error { return nil }}
@@ -402,4 +421,125 @@ func BenchmarkCompare(b *testing.B) {
 			b.ReportMetric(float64(max(peak.Load(), before.HeapAlloc)-before.HeapAlloc)/(1<<20), "peak-MiB")
 		})
 	}
+}
+
+func TestAuditReadsImportedRecords(t *testing.T) {
+	for _, fault := range []string{"missing", "extra", "changed", "clean"} {
+		t.Run(fault, func(t *testing.T) {
+			f := newFollower(t, 3, pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+			var key string
+			for k := range f.states[3]["wasm"] {
+				key = k
+				break
+			}
+			physical := flat.LiveKey("wasm", []byte(key))
+			switch fault {
+			case "missing":
+				require.NoError(t, f.flat.Delete(physical, pebble.Sync))
+			case "extra":
+				require.NoError(t, f.flat.Set(flat.LiveKey("empty", []byte("extra")), nil, pebble.Sync))
+			case "changed":
+				require.NoError(t, f.flat.Set(physical, []byte("tampered"), pebble.Sync))
+			case "clean":
+				f.block(write{store: "wasm", key: key}, write{store: "empty", key: "new", value: []byte("later")})
+			}
+			// Saved summaries alone cannot distinguish these cases.
+			require.NoError(t, f.compare(f.db, 3))
+			hash, counts, err := Audit(t.Context(), f.db, f.flat, 3)
+			if fault != "clean" {
+				var diff *Difference
+				require.ErrorAs(t, err, &diff)
+				require.Len(t, diff.Stores[0].Keys, 1)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, f.hashes[3], hash)
+			require.Len(t, counts, len(f.states[3]))
+			for store, records := range f.states[3] {
+				require.Contains(t, counts, store)
+				require.EqualValues(t, len(records), counts[store])
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, _, err = Audit(ctx, f.db, f.flat, 3)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+func TestAuditDamagedIAVL(t *testing.T) {
+	f := newFollower(t, 3, pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+	branches, leaves := liveNodes(t, f.db, []string{"wasm"}, 3)
+	counts := countReads(f.db)
+	_, err := Import(t.Context(), counts, dbm.NewMemDB(), Options{Height: 3})
+	require.NoError(t, err)
+	// Choose a leaf whose index entry independently proved its contents.
+	var leaf string
+	for k := range leaves {
+		if counts.reads[k] == 0 {
+			leaf = k
+			break
+		}
+	}
+	require.NotEmpty(t, leaf)
+	require.NoError(t, f.db.Delete([]byte(leaf)))
+	require.Error(t, f.compare(f.db, 3))
+	hash, _, err := Audit(t.Context(), f.db, f.flat, 3)
+	require.NoError(t, err)
+	require.Equal(t, f.hashes[3], hash)
+	// An unavailable branch has no such substitute. This cannot indict flat.
+	for key := range branches {
+		require.NoError(t, f.db.Delete([]byte(key)))
+		break
+	}
+	_, _, err = Audit(t.Context(), f.db, f.flat, 3)
+	require.ErrorIs(t, err, ErrIncomplete)
+	require.ErrorIs(t, err, ErrSourceDamage)
+	require.NotErrorIs(t, err, ErrCopyCorrupt)
+	var diff *Difference
+	require.False(t, errors.As(err, &diff))
+}
+
+func TestAuditConfirmsStoreDamage(t *testing.T) {
+	a := copyRead("bank", fmt.Errorf("first table: %w", flat.ErrCorrupt))
+	b := copyRead("bank", fmt.Errorf("another table: %w", flat.ErrCorrupt))
+	require.ErrorIs(t, a, ErrCopyCorrupt)
+	require.True(t, SameDamage(a, b))
+	require.False(t, SameDamage(a, copyRead("wasm", flat.ErrCorrupt)))
+	require.False(t, SameDamage(a, context.Canceled))
+}
+
+func TestAuditContinuesPastSourceDamage(t *testing.T) {
+	f := newFollower(t, 3, pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+	branches, _ := liveNodes(t, f.db, []string{"bank"}, 3)
+	for key := range branches {
+		require.NoError(t, f.db.Delete([]byte(key)))
+		break
+	}
+	_, counts, err := Audit(t.Context(), f.db, f.flat, 3)
+	require.ErrorIs(t, err, ErrIncomplete)
+	require.ErrorIs(t, err, ErrSourceDamage)
+	require.NotContains(t, counts, "bank")
+	for _, store := range []string{"empty", "wasm", "bank2"} {
+		require.Contains(t, counts, store)
+	}
+	require.ErrorContains(t, err, "bank:")
+	require.NoError(t, f.flat.Set(flat.LiveKey("wasm", []byte("extra")), []byte("planted"), pebble.Sync))
+	_, _, err = Audit(t.Context(), f.db, f.flat, 3)
+	var diff *Difference
+	require.ErrorAs(t, err, &diff)
+	require.Equal(t, "wasm", diff.Stores[0].Store)
+	require.NotErrorIs(t, err, ErrSourceDamage)
+}
+
+func TestAuditMissingRoot(t *testing.T) {
+	f := newFollower(t, 3, pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+	key := binary.BigEndian.AppendUint64([]byte("s/k:wasm/r"), 3)
+	require.NoError(t, f.db.Delete(key))
+	_, counts, err := Audit(t.Context(), f.db, f.flat, 3)
+	require.ErrorIs(t, err, ErrSourceDamage)
+	require.ErrorIs(t, err, ErrIncomplete)
+	require.NotErrorIs(t, err, ErrCopyCorrupt)
+	require.NotContains(t, counts, "wasm")
+	require.Contains(t, counts, "bank")
 }

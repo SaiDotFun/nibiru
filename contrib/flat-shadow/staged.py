@@ -1,4 +1,7 @@
-"""Run one local validator through ordinary, direct and staged scheduled replay."""
+"""Run one local validator through ordinary, direct and staged scheduled replay.
+
+Build the predecessor with -tags "pebbledb nibiru_flat_staged".
+"""
 import argparse
 import os
 from pathlib import Path

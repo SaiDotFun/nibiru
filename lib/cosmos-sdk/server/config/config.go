@@ -87,6 +87,9 @@ type BaseConfig struct {
 	// IavlCacheSize set the size of the iavl tree cache.
 	IAVLCacheSize uint64 `mapstructure:"iavl-cache-size"`
 
+	// FlatHistoryRate limits source reads and reverse records per second.
+	FlatHistoryRate int `mapstructure:"flat-history-rate"`
+
 	// IAVLDisableFastNode enables or disables the fast sync node.
 	IAVLDisableFastNode bool `mapstructure:"iavl-disable-fastnode"`
 
@@ -289,6 +292,7 @@ func DefaultConfig() *Config {
 			MinRetainBlocks:     0,
 			IndexEvents:         make([]string, 0),
 			IAVLCacheSize:       781250,
+			FlatHistoryRate:     500,
 			IAVLDisableFastNode: false,
 			IAVLLazyLoading:     false,
 			AppDBBackend:        "",

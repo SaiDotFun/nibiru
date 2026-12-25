@@ -1777,3 +1777,22 @@ func TestABCI_Proposal_Reset_State_Between_Calls(t *testing.T) {
 		Header: tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1},
 	})
 }
+
+type replayStore struct {
+	sdk.CommitMultiStore
+	base int64
+}
+
+func (s *replayStore) ReplayBaseHeight() int64 { return s.base }
+
+func TestReplayBlockRetention(t *testing.T) {
+	app := baseapp.NewBaseApp(t.Name(), defaultLogger(), dbm.NewMemDB(), nil, baseapp.SetMinRetainBlocks(10))
+	store := &replayStore{CommitMultiStore: app.CommitMultiStore(), base: 100}
+	app.SetCMS(store)
+	app.InitChain(abci.RequestInitChain{})
+	require.EqualValues(t, 0, app.GetBlockRetentionHeight(9))
+	require.EqualValues(t, 95, app.GetBlockRetentionHeight(105))
+	require.EqualValues(t, 100, app.GetBlockRetentionHeight(200))
+	store.base = 0
+	require.EqualValues(t, 190, app.GetBlockRetentionHeight(200))
+}

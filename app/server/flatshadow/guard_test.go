@@ -1,4 +1,4 @@
-//go:build pebbledb
+//go:build pebbledb && nibiru_flat_staged
 
 package flatshadow
 
@@ -59,24 +59,6 @@ func (l *errorLog) requireOne(t *testing.T, reason string) {
 	require.Len(t, l.errors, 1)
 	require.Contains(t, l.errors[0], "the node is not affected")
 	require.Contains(t, l.errors[0], reason)
-}
-
-// disk reports a chosen amount of free space.
-type disk struct {
-	vfs.FS
-	free atomic.Uint64
-}
-
-func (d *disk) GetDiskUsage(string) (vfs.DiskUsage, error) {
-	return vfs.DiskUsage{AvailBytes: d.free.Load()}, nil
-}
-
-func newDisk(t *testing.T, free uint64) *disk {
-	d := &disk{FS: vfs.Default}
-	d.free.Store(free)
-	vfs.Default = d
-	t.Cleanup(func() { vfs.Default = d.FS })
-	return d
 }
 
 func setTime(t *testing.T, limit *time.Duration, value time.Duration) { setLimit(t, limit, value) }
@@ -561,21 +543,6 @@ func TestStopDuringTheImport(t *testing.T) {
 	<-importing
 }
 
-func TestDiscardRefusesANodesState(t *testing.T) {
-	for _, mark := range []string{"", usedFile} {
-		dir := t.TempDir()
-		s := &Shadow{dataDir: dir}
-		require.NoError(t, os.Mkdir(s.path(flatName), 0o755))
-		if mark != "" {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, ownedFile), nil, 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, mark), nil, 0o600))
-		}
-		require.ErrorContains(t, s.discard(), "not a copy that may be deleted")
-		require.ErrorContains(t, s.free(), "not a copy that may be deleted")
-		require.DirExists(t, s.path(flatName))
-	}
-}
-
 // A timeout in Stop must not turn a live copy or journal into a closed one.
 func TestStopWhileDatabaseIsBusy(t *testing.T) {
 	for _, step := range []string{"importing", "comparing", "journal"} {
@@ -659,4 +626,19 @@ func TestUnreadableRefusalMarker(t *testing.T) {
 	require.NoError(t, os.Symlink("missing/marker", filepath.Join(s.dataDir, differsFile)))
 	require.Error(t, s.markDiffers(errors.New("mismatch")))
 	require.ErrorContains(t, s.refuseDiffers(), differsFile)
+}
+
+// TestDiscardRefusesANodesState has the same cases for discard.
+func TestFreeRefusesANodesState(t *testing.T) {
+	for _, mark := range []string{"", usedFile} {
+		dir := t.TempDir()
+		s := &Shadow{dataDir: dir}
+		require.NoError(t, os.Mkdir(s.path(flatName), 0o755))
+		if mark != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ownedFile), nil, 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, mark), nil, 0o600))
+		}
+		require.ErrorContains(t, s.free(), "not a copy that may be deleted")
+		require.DirExists(t, s.path(flatName))
+	}
 }

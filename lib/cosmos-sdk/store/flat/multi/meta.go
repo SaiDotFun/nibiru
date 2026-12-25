@@ -76,3 +76,19 @@ func readCommitInfo(db pebble.Reader, key []byte) (*types.CommitInfo, error) {
 	}
 	return info, nil
 }
+
+// CommittedValue reads the latest committed state before mounted stores
+// have loaded. A pending IAVL handoff cannot authorize a later upgrade.
+func (s *Store) CommittedValue(store string, key []byte) ([]byte, error) {
+	active, err := getHeight(s.db, ActiveKey())
+	if err != nil {
+		return nil, err
+	}
+	if active == 0 {
+		restored, err := getHeight(s.db, RestoredKey())
+		if err != nil || restored == 0 {
+			return nil, err
+		}
+	}
+	return get(s.db, flat.LiveKey(store, key))
+}

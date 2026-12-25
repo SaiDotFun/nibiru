@@ -668,3 +668,62 @@ func TestRestCountsHeightsOnce(t *testing.T) {
 	require.Greater(t, calls, 1)
 	require.LessOrEqual(t, total, int64(40))
 }
+
+func TestComparisonPinSurvivesRestart(t *testing.T) {
+	fs := vfs.NewMem()
+	db := openDB(t, fs)
+	c := newChain(db, 1)
+	for range 8 {
+		c.commit(t)
+	}
+	require.NoError(t, HoldComparison(db, 3))
+	require.NoError(t, db.Close())
+	db = openDB(t, fs)
+	defer db.Close()
+	p := newPruner(t, db, custom(2, 10), 0)
+	pass := func() int64 {
+		t.Helper()
+		_, err := p.Prune(t.Context(), c.tip())
+		require.NoError(t, err)
+		cutoff, err := Cutoff(db)
+		require.NoError(t, err)
+		return cutoff
+	}
+	require.EqualValues(t, 3, pass())
+	c.requireReadable(t, db, 3, c.tip())
+	hash := []byte("root")
+	ok, err := ComparisonPassed(db, 3, hash)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.NoError(t, FinishComparison(db, 3, hash, map[string]int64{"bank": 2, "empty": 0}))
+	ok, err = ComparisonPassed(db, 3, hash)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = ComparisonPassed(db, 3, []byte("other"))
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Greater(t, pass(), int64(3))
+	require.NoError(t, db.Set(comparisonKey, []byte{1}, pebble.Sync))
+	_, err = p.Prune(t.Context(), c.tip())
+	require.ErrorIs(t, err, flat.ErrCorrupt)
+}
+
+func TestComparisonIncompleteIsNotAPass(t *testing.T) {
+	fs := vfs.NewMem()
+	db := openDB(t, fs)
+	require.NoError(t, HoldComparison(db, 3))
+	require.NoError(t, RecordIncomplete(db, 3, flat.ErrCorrupt))
+	require.NoError(t, db.Close())
+	db = openDB(t, fs)
+	defer db.Close()
+	pending, err := PendingComparison(db)
+	require.NoError(t, err)
+	require.Zero(t, pending)
+	passed, err := ComparisonPassed(db, 3, []byte("root"))
+	require.NoError(t, err)
+	require.False(t, passed)
+	raw, closer, err := db.Get(incompleteKey)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "height 3")
+	require.NoError(t, closer.Close())
+}

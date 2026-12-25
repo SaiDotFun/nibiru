@@ -14,17 +14,18 @@ import (
 
 func init() {
 	openLoggedPebble = func(name, dir string, logger log.Logger) (dbm.DB, error) {
-		return dbm.NewPebbleDBWithOpts(name, dir, &pebble.Options{Logger: pebbleLogger{logger}})
+		return dbm.NewPebbleDBWithOpts(name, dir, &pebble.Options{Logger: PebbleLogger{logger}})
 	}
 }
 
-type pebbleLogger struct{ log.Logger }
+// PebbleLogger sends Pebble diagnostics to the daemon log.
+type PebbleLogger struct{ log.Logger }
 
-func (logger pebbleLogger) Infof(format string, args ...any) {
+func (logger PebbleLogger) Infof(format string, args ...any) {
 	logger.Info(fmt.Sprintf(format, args...))
 }
 
-func (logger pebbleLogger) Fatalf(format string, args ...any) {
+func (logger PebbleLogger) Fatalf(format string, args ...any) {
 	logger.Error(fmt.Sprintf(format, args...))
 	os.Exit(1)
 }

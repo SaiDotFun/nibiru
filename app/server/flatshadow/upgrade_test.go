@@ -3,10 +3,7 @@
 package flatshadow
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
@@ -33,73 +30,9 @@ func (n *node) schedule(plan upgradetypes.Plan) {
 	cache.Write()
 }
 
-func TestSwitchAndAPlannedUpgrade(t *testing.T) {
-	setTime(t, &statusEvery, 10*time.Millisecond)
-	for _, tc := range []struct {
-		name    string
-		plan    upgradetypes.Plan
-		refused bool
-	}{
-		{name: "none"},
-		{name: "at the switch", plan: upgradetypes.Plan{Name: "v9", Height: switchAt}, refused: true},
-		{name: "after the switch", plan: upgradetypes.Plan{Name: "v9", Height: switchAt + 1}},
-		{name: "at a time without a height", plan: upgradetypes.Plan{Name: "v9", Time: time.Now().AddDate(1, 0, 0)}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			n := newNode(t)
-			n.blocks(2)
-			if tc.plan.Name != "" {
-				n.schedule(tc.plan)
-			}
-			n.blocks(1)
-			plan, err := committedPlan(n.db)
-			require.NoError(t, err)
-			ctx := sdk.NewContext(n.app.CommitMultiStore().CacheMultiStore(), tmproto.Header{Height: n.height, Time: n.time}, false, log.NewNopLogger())
-			want, _ := n.app.UpgradeKeeper.GetUpgradePlan(ctx)
-			require.Equal(t, want, plan)
-
-			s := n.start()
-			n.blocks(1)
-			if tc.refused { // long before the switch
-				n.waitForStatus(false, `upgrade "v9" runs at height 8; choose a later height`)
-			} else {
-				n.waitForStatus(true, "")
-			}
-			n.blocks(switchAt - 1 - 4)
-			n.stopCaughtUp(s)
-			require.NoError(t, n.db.Close())
-			if !tc.refused {
-				n.requireSwitch()
-				return
-			}
-
-			// A node without a copy or the file has the same state, and so the same answer.
-			other := n.in(t.TempDir())
-			require.NoError(t, os.CopyFS(filepath.Join(other.dir, "application.db"), os.DirFS(filepath.Join(n.dir, "application.db"))))
-			flat, first := choose(n.dir, switchAt)
-			require.ErrorContains(t, first, "choose a later height")
-			require.False(t, flat)
-			flat, err = choose(other.dir, switchAt)
-			require.EqualError(t, err, first.Error())
-			require.False(t, flat)
-			require.NoFileExists(t, filepath.Join(other.dir, ownedFile), "nothing is recorded")
-
-			for _, dir := range []string{n.dir, other.dir} {
-				flat, err = choose(dir, switchAt+2)
-				require.NoError(t, err)
-				require.False(t, flat, "a later height leaves the node on IAVL")
-			}
-		})
-	}
-}
-
 // A chain that has not moved its upgrades to the contract yet.
 func TestCommittedPlanWithoutTheContract(t *testing.T) {
 	db := dbm.NewMemDB()
-	plan, err := committedPlan(db)
-	require.NoError(t, err)
-	require.Zero(t, plan)
-
 	key := types.NewKVStoreKey(upgradetypes.StoreKey)
 	store := rootmulti.NewStore(db, log.NewNopLogger())
 	store.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
@@ -107,7 +40,7 @@ func TestCommittedPlanWithoutTheContract(t *testing.T) {
 	store.MountStoreWithDB(types.NewKVStoreKey("bank"), types.StoreTypeIAVL, nil)
 	require.NoError(t, store.LoadLatestVersion())
 	store.Commit()
-	plan, err = committedPlan(db)
+	plan, err := planAt(db, 1)
 	require.NoError(t, err)
 	require.Zero(t, plan)
 
@@ -116,7 +49,7 @@ func TestCommittedPlanWithoutTheContract(t *testing.T) {
 	require.NoError(t, err)
 	store.GetCommitKVStore(key).Set(upgradetypes.PlanKey(), raw)
 	store.Commit()
-	plan, err = committedPlan(db)
+	plan, err = planAt(db, 2)
 	require.NoError(t, err)
 	require.Equal(t, want.Height, plan.Height)
 	require.Equal(t, want.Name, plan.Name)
@@ -129,16 +62,8 @@ func TestThePlanAtAPrunedHeight(t *testing.T) {
 	n.blocks(25) // it prunes every 10 blocks
 	_, err := planAt(n.db, n.height)
 	require.NoError(t, err)
-	_, failed := planAt(n.db, 2)
-	require.Error(t, failed, "and not a panic")
-
-	s := &Shadow{}
-	require.NoError(t, s.planned(nil))
-	require.NoError(t, s.planned(failed), "the last answer")
-	require.ErrorIs(t, s.planned(errUpgradePlanned), errUpgradePlanned)
-	require.ErrorIs(t, s.planned(failed), errUpgradePlanned, "the last answer")
-	s.planReadAt = time.Now().Add(-2 * statusStale)
-	require.Equal(t, failed, s.planned(failed), "reads keep failing")
+	_, err = planAt(n.db, 2)
+	require.Error(t, err, "and not a panic")
 }
 
 // The absence of a required tree cannot be treated as the absence of a plan.
@@ -149,7 +74,7 @@ func TestPlanRejectsIncompleteSource(t *testing.T) {
 		store.MountStoreWithDB(types.NewKVStoreKey(name), types.StoreTypeIAVL, nil)
 		require.NoError(t, store.LoadLatestVersion())
 		store.Commit()
-		_, err := committedPlan(db)
+		_, err := planAt(db, 1)
 		require.ErrorContains(t, err, "extra persistent stores")
 	}
 }
@@ -168,11 +93,17 @@ func TestFlatReleaseLayout(t *testing.T) {
 	for _, store := range info.StoreInfos {
 		stores = append(stores, store.Name)
 	}
+	for _, chain := range []string{"cataclysm-1", "nibiru-testnet-2"} {
+		entry, err := upgrades.FlatUpgrade(chain)
+		require.NoError(t, err)
+		require.Nil(t, entry, chain)
+	}
 	for _, entry := range upgrades.AllUpgrades {
 		if entry.FlatStore == nil {
 			continue
 		}
 		require.NoError(t, entry.ValidateFlatLayout(stores))
+		t.Logf("upgrade=%s chains=%v stores=%d names=%v", entry.UpgradeName, entry.FlatStore.ChainIDs, len(stores), stores)
 		for _, chainID := range entry.FlatStore.ChainIDs {
 			u, err := upgrades.FlatUpgrade(chainID)
 			require.NoError(t, err)

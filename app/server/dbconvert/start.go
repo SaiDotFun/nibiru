@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 )
@@ -30,7 +31,11 @@ func BeforeStart(ctx *sdkserver.Context, withBFT bool) error {
 	if withBFT {
 		o.BFTDir = ctx.Config.DBDir()
 	}
-	dbs, err := o.databases()
+	// Ordinary flat startup opens the frozen database with its own
+	// detected engine. Its path need not even be accessible. Explicit
+	// conversions still inspect it and preserve their recovery journal.
+	flat, _ := flatshadow.OwnsStore(filepath.Join(o.Home, "data"))
+	dbs, err := o.databases(flat && !ctx.Viper.GetBool(FlagConvert))
 	if err != nil {
 		return err
 	}

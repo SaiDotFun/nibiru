@@ -192,3 +192,17 @@ func TestAppConfig(t *testing.T) {
 	require.NoError(t, v.Unmarshal(appCfg))
 	require.EqualValues(t, appCfg, defAppConfig)
 }
+
+func TestFlatHistoryRate(t *testing.T) {
+	cfg := DefaultConfig()
+	require.Equal(t, 500, cfg.FlatHistoryRate)
+	cfg.FlatHistoryRate = 2400
+	path := filepath.Join(t.TempDir(), "app.toml")
+	WriteConfigFile(path, cfg)
+	v := viper.New()
+	v.SetConfigFile(path)
+	require.NoError(t, v.ReadInConfig())
+	got, err := ParseConfig(v)
+	require.NoError(t, err)
+	require.Equal(t, 2400, got.FlatHistoryRate)
+}

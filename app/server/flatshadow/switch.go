@@ -14,18 +14,19 @@ import (
 	"time"
 
 	"github.com/cockroachdb/pebble"
-	"github.com/cockroachdb/pebble/sstable"
 	"github.com/cockroachdb/pebble/vfs"
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash/verify"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -52,30 +53,49 @@ func ScheduledEnabled() bool {
 	return false
 }
 
+// ConsensusTip returns the saved commit if flat needs a different source.
+type ConsensusTip func(flatHeight int64, flatHash []byte) (height int64, hash []byte, err error)
+
 // ReplayCheck checks retained blocks for a damaged active store. For a
 // predecessor that executed U on IAVL it also receives the two IAVL hashes,
-// but only after the switch has been verified and recorded.
-type ReplayCheck func(first int64, before, stale []byte) error
+// but only after the switch has been verified and recorded. parent then reads
+// the unverified header of block first-1 from retained IAVL. For a flat
+// recovery copy before and parent are nil and stale is the hash to check at first.
+type ReplayCheck func(first int64, before, stale []byte, parent func() (tmproto.Header, error)) error
 
-func ChooseActivation(ctx context.Context, dataDir, chainID string, stateSync bool, openApp func() (dbm.DB, error), logger log.Logger, checkReplay ReplayCheck) (bool, error) {
+func ChooseActivation(ctx context.Context, dataDir, chainID string, stateSync bool, tip ConsensusTip, openApp func() (dbm.DB, error), logger log.Logger, checkReplay ReplayCheck) (bool, error) {
 	u, err := upgrades.FlatUpgrade(chainID)
 	if err != nil {
 		return false, err
 	}
 	if u == nil {
-		return false, nil
+		// A finished switch still selects the store.
+		return newChooser(dataDir, logger).chooseStore(ctx, 0, openApp, nil, nil)
+	}
+	s := newChooser(dataDir, logger)
+	s.tip = tip
+	if backup, err := exists(s.path(rescueName)); err != nil {
+		return false, err
+	} else if backup {
+		if used, err := exists(filepath.Join(dataDir, usedFile)); err != nil {
+			return false, err
+		} else if used {
+			return s.chooseStore(ctx, 0, openApp, u, checkReplay)
+		}
 	}
 	if join, err := snapshotJoin(dataDir, stateSync); join || err != nil {
 		return join, err
 	}
-	return chooseStore(ctx, dataDir, 0, true, openApp, logger, u, checkReplay)
+	return s.chooseStore(ctx, 0, openApp, u, checkReplay)
 }
 
 // A new state-sync peer has no IAVL upgrade to execute. Never mistake a
 // partial import, a missing disk or an old validator home for a fresh peer.
 func snapshotJoin(dir string, enabled bool) (bool, error) {
-	if found, err := exists(filepath.Join(dir, "application.db")); err != nil || found {
-		return false, err
+	// Only a definitely absent old store permits a fresh join. An
+	// inaccessible one must not preempt the durable flat switch below.
+	if _, err := os.Lstat(filepath.Join(dir, "application.db")); !errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
 	used, err := exists(filepath.Join(dir, usedFile))
 	if err != nil {
@@ -85,7 +105,13 @@ func snapshotJoin(dir string, enabled bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !found && !used && enabled {
+	fresh := !found && !used
+	if found && !used && enabled {
+		if fresh, err = interruptedJoin(dir); err != nil {
+			return false, err
+		}
+	}
+	if fresh && enabled {
 		for _, file := range []string{"state.db", "blockstore.db", damagedName + ".db"} {
 			if present, err := exists(filepath.Join(dir, file)); present || err != nil {
 				return false, fmt.Errorf("cannot start empty state sync over %s", file)
@@ -117,22 +143,17 @@ func snapshotJoin(dir string, enabled bool) (bool, error) {
 	return true, nil
 }
 
-// ChooseStore decides which store the node starts on and finishes a switch that
-// is due. Call it at every start, before the application opens its database.
-// height is the configured switch height or 0. With compare, the copy is compared
-// with IAVL once more before the switch. openApp opens application.db.
-//
-// The record that flatswitch.Finish writes last is what decides. After a crash
-// anywhere before it the node belongs to IAVL, and the next call starts over.
-func ChooseStore(
-	ctx context.Context, dataDir string, height int64, compare bool,
-	openApp func() (dbm.DB, error), logger log.Logger,
-) (flat bool, err error) {
-	return chooseStore(ctx, dataDir, height, compare, openApp, logger, nil, nil)
+func newChooser(dataDir string, logger log.Logger) *Shadow {
+	return &Shadow{dataDir: dataDir, logger: logger.With("module", "flatswitch")}
 }
 
-func chooseStore(ctx context.Context, dataDir string, height int64, compare bool, openApp func() (dbm.DB, error), logger log.Logger, activation *upgrades.Upgrade, checkReplay ReplayCheck) (flat bool, err error) {
-	s := &Shadow{dataDir: dataDir, logger: logger.With("module", "flatswitch")}
+// chooseStore decides which store the node starts on and finishes a switch that
+// is due. The record that flatswitch.Finish writes last is what decides. After a
+// crash anywhere before it the node belongs to IAVL, and the next call starts
+// over. An activation takes height from its committed plan. Only the staged
+// trials pass one.
+func (s *Shadow) chooseStore(ctx context.Context, height int64, openApp func() (dbm.DB, error), activation *upgrades.Upgrade, checkReplay ReplayCheck) (flat bool, err error) {
+	dataDir := s.dataDir
 	if err := os.RemoveAll(s.path(discardedName)); err != nil {
 		return false, err
 	}
@@ -145,6 +166,7 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 			err = errors.Join(err, s.keepDamaged())
 		}
 	}()
+	var imported types.CommitInfo
 	recorded, err := s.recorded()
 	if activation != nil {
 		used, statErr := exists(filepath.Join(dataDir, usedFile))
@@ -152,7 +174,44 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 			return false, statErr
 		}
 		// A missing mount or a temporary open error is not corruption.
-		if s.damagedCopy(err) {
+		failed, statErr := ComparisonMarked(dataDir)
+		if statErr != nil {
+			return false, statErr
+		}
+		// On restart the switch record can be intact while a data block
+		// is unreadable. Check even if both repair sources are unavailable.
+		// A temporary read failure is not damage.
+		backup, backupErr := exists(s.path(rescueName))
+		if backupErr != nil {
+			return false, backupErr
+		}
+		if err == nil && recorded != 0 && !failed {
+			err = s.checkTables(ctx, true)
+		}
+		if used && backup && err == nil && recorded == 0 && !failed {
+			// A completed snapshot join has no switch record.
+			var joined bool
+			joined, err = snapshotJoin(dataDir, false)
+			if err == nil && joined {
+				err = s.checkTables(ctx, true)
+				if err == nil {
+					return true, nil
+				}
+			}
+		}
+		missing := used && backup && err == nil && recorded == 0
+		if missing || s.damagedCopy(err) || (used && recorded != 0 && failed) {
+			if used && backup {
+				restoreErr := s.restoreRepairState(ctx, checkReplay)
+				if restoreErr == nil {
+					return true, nil
+				}
+				err = errors.Join(err, restoreErr)
+				if ctx.Err() != nil || checkReplay == nil {
+					return false, errors.Join(err, ctx.Err())
+				}
+				s.logger.Error("checking retained IAVL after flat restore failed", "err", restoreErr)
+			}
 			if recoverErr := s.recoverUnreadable(used, activation, checkReplay); recoverErr != nil {
 				return false, errors.Join(err, recoverErr)
 			}
@@ -174,14 +233,33 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 	} else if used && recorded == 0 {
 		return false, fmt.Errorf("--%s: this node already runs on %s", SwitchFlag, s.path(flatName))
 	}
+	var tip int64
+	var hash []byte
+	var active []byte
 	if activation != nil && recorded != 0 {
-		// After the first durable commit neither the old plan nor the handoff
-		// file is authoritative. They may even belong to different upgrades.
 		db, err := openPebble(flatName, dataDir, &pebble.Options{ReadOnly: true})
 		if err != nil {
 			return false, err
 		}
-		active, err := db.Get(multi.ActiveKey())
+		active, err = db.Get(multi.ActiveKey())
+		if err == nil && active == nil {
+			var raw []byte
+			raw, err = db.Get(multi.SourceKey())
+			if err == nil {
+				err = imported.Unmarshal(raw)
+			}
+		}
+		if err == nil && s.tip != nil {
+			// A record without an active block proves only the old IAVL
+			// root. Its successor can agree even if that plan was skipped.
+			id := types.CommitID{Version: imported.Version}
+			if active != nil {
+				id, err = flatTip(db)
+			}
+			if err == nil {
+				tip, hash, err = s.tip(id.Version, id.Hash)
+			}
+		}
 		if err = errors.Join(err, db.Close()); err != nil {
 			return false, err
 		}
@@ -189,7 +267,9 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 			if len(active) != 8 || binary.BigEndian.Uint64(active) != uint64(recorded) {
 				return false, errors.New("flat activation and switch heights differ")
 			}
-			return true, nil
+			if tip == 0 {
+				return true, nil
+			}
 		}
 	}
 	// Opening a missing application.db creates a new empty one. After a
@@ -209,18 +289,53 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 		openApp = func() (dbm.DB, error) { return OpenFrozen(dataDir) }
 	}
 	appDB, err := openApp()
+	if active != nil && errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}
 	defer func() { err = errors.Join(err, appDB.Close()) }()
-	source, err := openSource(appDB, logger)
+	if activation != nil && recorded > 1 {
+		// The switch was saved but U has not committed. If only s/latest
+		// was lost, the import still identifies the exact predecessor.
+		last, readErr := rootmulti.ReadLatestVersion(appDB)
+		if active != nil {
+			if readErr != nil {
+				return false, readErr
+			}
+			if last != tip {
+				return true, nil
+			}
+		}
+		if readErr != nil || last == 0 {
+			appDB = retainedSource{DB: appDB, height: recorded - 1}
+		}
+	}
+	source, err := openSource(appDB, s.logger)
 	if err != nil {
 		return false, err
 	}
 	if activation != nil {
+		replace := recorded > 0 && tip >= recorded && source.last.Version == tip
+		if replace && (len(hash) == 0 || !bytes.Equal(hash, source.last.Hash)) {
+			return false, fmt.Errorf("IAVL commit at %d differs from consensus", tip)
+		}
 		height, err = authorizeActivation(dataDir, source, activation)
 		if err != nil {
 			return false, err
+		}
+		if replace && height == tip+1 {
+			// Consensus still names the IAVL root immediately before this
+			// plan. Retain the older switch and import the agreed state.
+			used, err := exists(filepath.Join(dataDir, usedFile))
+			if err != nil {
+				return false, err
+			}
+			if err := s.preserveCopy(used); err != nil {
+				return false, err
+			}
+			recorded = 0
 		}
 		if recorded != 0 && recorded != height {
 			return false, fmt.Errorf("unfinished switch at %d lacks a matching scheduled upgrade", recorded)
@@ -238,13 +353,19 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 			stale = source.last.Hash
 			source.last = info.CommitID()
 		}
+		if recorded > 1 && (imported.Version != recorded-1 || source.last.Version != imported.Version ||
+			!bytes.Equal(source.last.Hash, imported.Hash())) {
+			return false, errors.New("frozen commit differs from the recorded import")
+		}
 		if height != 0 {
 			// A restored application.db can end at U-1 even though
 			// consensus already saved U. Check after the verified switch.
 			if checkReplay != nil && (!recovering || stale != nil) {
 				defer func() {
 					if flat && err == nil {
-						if replayErr := checkReplay(height, source.last.Hash, stale); replayErr != nil {
+						if replayErr := checkReplay(height, source.last.Hash, stale, func() (tmproto.Header, error) {
+							return headerAt(appDB, height-1)
+						}); replayErr != nil {
 							flat, err = false, replayErr
 						}
 					}
@@ -268,17 +389,14 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 	}
 
 	if activation == nil {
-		if err := s.refuseUpgrade(appDB, height); err != nil {
-			return false, err
-		}
+		return s.switchCopy(ctx, appDB, source, height)
 	}
-	s.compareAtSwitch = compare
 	s.logger.Info("switching to the flat store", "height", height)
 	err = s.refuseDiffers()
 	if err == nil {
-		err = s.finish(ctx, source, height)
+		err = s.finish(ctx, source, height, !recovering)
 	}
-	if err != nil && activation != nil {
+	if err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
@@ -291,35 +409,69 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 			return false, statErr
 		}
 		resume := false
-		if owned, _ := s.owned(); found && owned && errors.Is(err, flatswitch.ErrNotReady) {
-			resume, _ = s.importing(source.last)
+		if found && errors.Is(err, flatswitch.ErrNotReady) && !s.damagedCopy(err) {
+			owned, ownErr := s.owned()
+			if ownErr != nil {
+				return false, ownErr
+			}
+			if owned {
+				var readErr error
+				resume, readErr = s.importing(source.last)
+				if readErr != nil && !s.damagedCopy(readErr) && !errors.Is(readErr, pebble.ErrDBDoesNotExist) {
+					return false, readErr
+				}
+			}
+		}
+		isolate := func() error {
+			if err := s.preserveCopy(false); err != nil {
+				return err
+			}
+			return s.claim()
 		}
 		if !resume && (found || s.refuseDiffers() != nil) {
-			if keepErr := s.preserveCopy(false); keepErr != nil {
+			if keepErr := isolate(); keepErr != nil {
 				return false, errors.Join(err, keepErr)
 			}
-			if claimErr := s.claim(); claimErr != nil {
-				return false, claimErr
-			}
 		}
-	}
-	if errors.Is(err, flatswitch.ErrNotReady) || activation != nil && err != nil {
 		s.logger.Error("importing the stopped application again", "reason", err.Error())
-		if err = s.rebuild(ctx, appDB, source); err == nil {
-			s.rebuilt = true
-			err = s.finish(ctx, source, height)
+		err = s.rebuild(ctx, appDB, source, !recovering)
+		// A failed marker or read-back belongs to the destination. Retry
+		// once from empty, never for a source error or interrupted write.
+		if errors.Is(err, live.ErrCopyCorrupt) && ctx.Err() == nil {
+			if keepErr := isolate(); keepErr != nil {
+				return false, errors.Join(err, keepErr)
+			}
+			s.logger.Error("replacing damaged partial import", "reason", err)
+			err = s.rebuild(ctx, appDB, source, !recovering)
 		}
-	}
-	if err != nil && activation != nil {
-		return false, fmt.Errorf("mandatory upgrade at %d failed verification after rebuild: %w", height, err)
-	}
-	if err != nil {
-		return false, fmt.Errorf("the switch to the flat store did not finish. Nothing is lost: the state is in "+
-			"application.db at height %d. Remove the cause and start the node again with the same flags: %w",
-			source.last.Version, err)
+		if err == nil {
+			err = s.finish(ctx, source, height, !recovering)
+		}
+		if err != nil {
+			if errors.Is(err, errLowDisk) || errors.Is(err, syscall.ENOSPC) {
+				return false, fmt.Errorf("free disk space for mandatory upgrade at %d: %w", height, err)
+			}
+			return false, fmt.Errorf("mandatory upgrade at %d failed verification after rebuild: %w", height, err)
+		}
 	}
 	atStep("finished")
 	return true, nil
+}
+
+func flatTip(db dbm.DB) (types.CommitID, error) {
+	height, err := latestHeight(db)
+	if err != nil {
+		return types.CommitID{}, err
+	}
+	store := multi.NewStore(db.(pebbleBacked).DB(), log.NewNopLogger())
+	info, err := store.GetCommitInfo(height)
+	if err != nil {
+		return types.CommitID{}, err
+	}
+	if info.Version != height || height <= 0 {
+		return types.CommitID{}, errors.New("flat commit height mismatch")
+	}
+	return info.CommitID(), nil
 }
 
 // recorded is the height of a finished switch, or 0.
@@ -348,7 +500,14 @@ func (s *Shadow) recorded() (height int64, err error) {
 		// so: that is the empty mount point of a disk that is not mounted.
 		used, usedErr := exists(filepath.Join(s.dataDir, usedFile))
 		asked, askedErr := s.replacementAsked()
-		if usedErr == nil && askedErr == nil && (!used || asked) {
+		if usedErr == nil && !used && s.lostCurrent() {
+			// State sync may have been turned off after creating the
+			// first manifest. A never-adopted join has no switch record.
+			if fresh, joinErr := interruptedJoin(s.dataDir); joinErr != nil || fresh {
+				return 0, joinErr
+			}
+		}
+		if usedErr == nil && askedErr == nil && (!used || asked) && !s.lostCurrent() {
 			return 0, nil
 		}
 	}
@@ -369,8 +528,17 @@ type stoppedApp struct {
 func (a stoppedApp) LastCommitID() types.CommitID { return a.last }
 
 func openSource(db dbm.DB, logger log.Logger) (stoppedApp, error) {
+	if started, err := db.Has([]byte(deletesKey)); err != nil {
+		return stoppedApp{}, err
+	} else if started {
+		return stoppedApp{}, errors.New("application.db has released heights after flat.db passed its comparison, " +
+			"so flat.db cannot be built from it: " + joinAgain)
+	}
 	a := stoppedApp{Store: rootmulti.NewStore(db, logger), db: db}
-	height := rootmulti.GetLatestVersion(db)
+	height, err := rootmulti.ReadLatestVersion(db)
+	if err != nil {
+		return a, fmt.Errorf("application height: %w", err)
+	}
 	if height == 0 {
 		return a, nil
 	}
@@ -384,6 +552,26 @@ func openSource(db dbm.DB, logger log.Logger) (stoppedApp, error) {
 
 func notReady(err error) error { return fmt.Errorf("%w: %w", flatswitch.ErrNotReady, err) }
 
+// Never mistake an empty mount point for a damaged database. A regular
+// manifest is evidence that Pebble already initialized this directory.
+func (s *Shadow) lostCurrent() bool {
+	dir := s.path(flatName)
+	file, err := os.Lstat(filepath.Join(dir, "CURRENT"))
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || !file.Mode().IsRegular() || file.Size() != 0) {
+		return false
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), "MANIFEST-") && file.Type().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
 // Pebble v1.1.5 checkConsistency formats table errors into one string,
 // losing the error type. Match only its missing and wrong-size diagnostics.
 // With our default format CURRENT distinguishes a missing file inside
@@ -394,6 +582,9 @@ func (s *Shadow) damagedCopy(err error) bool {
 	}
 	if pebble.IsCorruptionError(err) {
 		return true
+	}
+	if errors.Is(err, pebble.ErrDBDoesNotExist) || strings.Contains(err.Error(), "pebble: CURRENT file for DB ") && strings.Contains(err.Error(), " is empty") {
+		return s.lostCurrent()
 	}
 	msg := err.Error()
 	missing := errors.Is(err, os.ErrNotExist) || strings.Contains(msg, "(type 2) unknown to the objstorage provider: file does not exist")
@@ -406,7 +597,7 @@ func (s *Shadow) damagedCopy(err error) bool {
 	return statErr == nil && current.Mode().IsRegular()
 }
 
-func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (err error) {
+func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64, allowDirect bool) (err error) {
 	if err := s.claim(); err != nil {
 		return err
 	}
@@ -415,7 +606,7 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 	} else if !ok {
 		return notReady(errors.New("there is no copy"))
 	}
-	if err := s.checkTables(ctx); s.damagedCopy(err) || errors.Is(err, pebble.ErrDBDoesNotExist) {
+	if err := s.checkTables(ctx, false); s.damagedCopy(err) || errors.Is(err, pebble.ErrDBDoesNotExist) {
 		return notReady(err)
 	} else if err != nil {
 		return fmt.Errorf("%w. If the disk cannot read the copy, move %s away and the next start imports again",
@@ -459,20 +650,38 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 		DB: raw, Store: store, Journal: j, Keys: s.keys,
 		Imported: types.CommitID{Version: imported.Height, Hash: imported.AppHash},
 		Check: func(ctx context.Context, height int64) error {
+			if done, err := s.comparedBefore(ctx, source.db, raw, imported.Height, height); err != nil {
+				return err
+			} else if done {
+				atStep("verified")
+				return nil
+			}
 			// checkStopped scans every record unless a saved mark lets it
 			// advance incrementally. Recheck the live records in that case.
-			if s.compareAtSwitch {
-				if _, err := verify.Load(raw); err == nil {
-					s.logger.Info("scanning all flat records despite a saved verification mark", "height", height)
-					if _, err := verify.Check(ctx, raw, runtime.GOMAXPROCS(0)); err != nil {
-						return err
-					}
-				} else if !errors.Is(err, verify.ErrNoMark) {
+			if _, err := verify.Load(raw); err == nil {
+				s.logger.Info("scanning all flat records despite a saved verification mark", "height", height)
+				if _, err := verify.Check(ctx, raw, runtime.GOMAXPROCS(0)); err != nil {
 					return err
 				}
+			} else if !errors.Is(err, verify.ErrNoMark) {
+				return err
+			}
+			// The importer publishes Direct with the verified summaries. After
+			// a restart the full flat scan above still precedes this hold.
+			// Older copies, staged imports and repairs compare while stopped.
+			if allowDirect && imported.Direct && imported.Height == height {
+				atStep("holding")
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := prune.HoldComparison(raw, height); err != nil {
+					return err
+				}
+				atStep("verified")
+				return ctx.Err()
 			}
 			s.logger.Info("comparing flat and IAVL store summaries", "height", height, "elapsed", time.Since(started))
-			if err := s.compareStopped(ctx, source.db, raw, imported.Height, height); err != nil {
+			if err := s.compareWhole(ctx, source.db, raw, source.last); err != nil {
 				return err
 			}
 			s.logger.Info("flat comparison complete", "height", height, "elapsed", time.Since(started))
@@ -486,71 +695,20 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 // importAfter lets a damaged table of the copy lead to a new import. A difference
 // must not, also if it carries a failed read of the keys that differ.
 func importAfter(err error) error {
-	if !differs(err) && pebble.IsCorruptionError(err) {
+	if !differs(err) && (pebble.IsCorruptionError(err) || errors.Is(err, live.ErrCopyCorrupt)) {
 		return notReady(err)
 	}
 	return err
 }
 
-// checkTables reads every block of the copy's tables and checks its checksum.
-// Finish reads only the records that changed since the last flatswitch.Check, so
-// it misses damage to older ones, and after the switch there is no way back.
-// shortcut: one table at a time, use several workers when a switch takes too long.
-func (s *Shadow) checkTables(ctx context.Context) (err error) {
-	begin := time.Now()
-	// Read-only, so that no compaction removes a table meanwhile.
-	db, err := openPebble(flatName, s.dataDir, &pebble.Options{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, db.Close()) }()
-	levels, err := db.(pebbleBacked).DB().SSTables()
-	if err != nil {
-		return err
-	}
-	tables := make(map[string]bool)
-	for _, level := range levels {
-		for _, table := range level {
-			tables[table.BackingSSTNum.String()+".sst"] = true
-		}
-	}
-	for name := range tables {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := checkTable(filepath.Join(s.path(flatName), name)); err != nil {
-			return fmt.Errorf("table %s of the copy: %w", name, err)
-		}
-	}
-	s.logger.Info("checked the tables of the flat copy", "tables", len(tables), "elapsed", time.Since(begin).String())
-	return nil
-}
-
-func checkTable(path string) error {
-	file, err := vfs.Default.Open(path)
-	if err != nil {
-		return err
-	}
-	readable, err := sstable.NewSimpleReadable(file)
-	if err != nil {
-		return errors.Join(err, file.Close())
-	}
-	reader, err := sstable.NewReader(readable, sstable.ReaderOptions{})
-	if err != nil {
-		return err // NewReader has closed the file
-	}
-	defer reader.Close()
-	return reader.ValidateBlockChecksums()
-}
-
 // rebuild replaces the copy by an import of the stopped application. An import
 // of the same height that a crash interrupted continues.
-func (s *Shadow) rebuild(ctx context.Context, appDB dbm.DB, source stoppedApp) (err error) {
+func (s *Shadow) rebuild(ctx context.Context, appDB dbm.DB, source stoppedApp, direct bool) (err error) {
 	resume, err := s.importing(source.last)
 	if err != nil {
 		return err
 	}
-	if err := s.checkFree(freeToImport); err != nil && !resume {
+	if err := s.checkFree(importReserve); err != nil {
 		return err
 	}
 	if !resume {
@@ -571,14 +729,28 @@ func (s *Shadow) rebuild(ctx context.Context, appDB dbm.DB, source stoppedApp) (
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	started := time.Now()
-	if _, err := live.Import(ctx, appDB, db, live.Options{Height: info.Version, Progress: func(p live.Progress) {
+	var phase string
+	var started time.Time
+	if _, err := live.Import(ctx, appDB, db, live.Options{Height: info.Version, Direct: direct, BeforeWrite: func(n int64) error {
+		return s.checkFree(importReserve + uint64(n))
+	}, Progress: func(p live.Progress) {
 		atStep("import " + p.Phase)
+		if phase != p.Phase || started.IsZero() {
+			phase = p.Phase
+			started = time.Now()
+		}
+		elapsed := time.Since(started)
+		eta := "estimating"
+		if p.Done == p.Total && p.Total > 0 {
+			eta = "0s"
+		} else if p.Done > 0 && p.Total > p.Done && elapsed >= time.Second {
+			eta = time.Duration(float64(elapsed) * float64(p.Total-p.Done) / float64(p.Done)).Round(time.Second).String()
+		}
 		percent := float64(0)
 		if p.Total > 0 {
 			percent = 100 * float64(p.Done) / float64(p.Total)
 		}
-		s.logger.Info("flat import", "phase", p.Phase, "records", p.Done, "total", p.Total, "percent", percent, "elapsed", time.Since(started))
+		s.logger.Info("flat import", "phase", p.Phase, "source_bytes", p.Bytes, "records", p.Done, "total", p.Total, "percent", percent, "elapsed", elapsed, "phase_eta", eta)
 	}}); err != nil {
 		return err
 	}
@@ -610,22 +782,6 @@ func (s *Shadow) importing(commit types.CommitID) (resume bool, err error) {
 	}
 	var info types.CommitInfo
 	return info.Unmarshal(raw) == nil && info.Version == commit.Version && bytes.Equal(info.Hash(), commit.Hash), nil
-}
-
-// SwitchExitCode is the exit code of a node that stops for the switch. It is
-// EX_TEMPFAIL of sysexits.h, so that supervisors which restart only after a
-// failure, such as systemd with Restart=on-failure, start the node again.
-const SwitchExitCode = 75
-
-// AttachGate keeps app from running the switch height on IAVL and calls stop
-// when the block before it has committed. stop must not wait for the app.
-func AttachGate(app any, height int64, stop func()) error {
-	a, ok := app.(App)
-	if !ok {
-		return fmt.Errorf("--%s: unsupported application %T", SwitchFlag, app)
-	}
-	flatswitch.AttachGate(a.GetBaseApp(), height, stop)
-	return nil
 }
 
 // A crash may have left flat-rejected empty and the first copy in a
@@ -752,7 +908,9 @@ func (s *Shadow) recoverUnreadable(active bool, activation *upgrades.Upgrade, ch
 		return errors.New("no verified pre-upgrade state for flat recovery")
 	}
 	if active && checkReplay != nil {
-		if err := checkReplay(height, nil, nil); err != nil {
+		if err := checkReplay(height, nil, nil, func() (tmproto.Header, error) {
+			return headerAt(db, height-1)
+		}); err != nil {
 			return err
 		}
 	}

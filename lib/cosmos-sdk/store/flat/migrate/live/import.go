@@ -1,13 +1,13 @@
 // Package live copies the live records of an IAVL application database at one
 // height into a flat database.
 //
-// The work is cut into subtrees of about 65,000 records. Each subtree is copied
-// from the source, then checked in a second pass that walks the source tree,
-// verifies every node hash up to the store root in the commit info, and
-// compares each record with the one read back from the flat database. The
-// store summaries come from that second read. An import that completes is
-// therefore equal to the state behind the source's app hash. A subtree that
-// differs is dropped and copied again through the source tree.
+// The work is cut into subtrees of about 65,000 records. Import walks each one
+// once. The walk checks every node hash up to the store root in the commit
+// info, and only then writes the record, counts it and adds it to the subtree's
+// summary. After all are written, a second phase reads the flat database back
+// and requires the same count, bytes and summary. It does not touch the source.
+// An import that completes is therefore equal to the state behind the source's
+// app hash. A subtree that reads back differently is dropped and walked again.
 //
 // Each subtree's records and its progress marker are written so that the marker
 // is never durable without the records. After a kill, calling Import again
@@ -38,7 +38,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlnode"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -59,19 +58,26 @@ const (
 type Options struct {
 	// Height to import. Zero means the latest, or the height already started.
 	Height int64
+	// Direct marks a mandatory import at the switch, excluding repairs.
+	Direct bool
 	// Workers is the number of subtrees handled at once.
 	Workers int
 	// Progress, if set, is called after each subtree, one call at a time.
 	Progress func(Progress)
+	// BeforeWrite checks available space for the next batch of live
+	// records. It can be called by several workers at once.
+	BeforeWrite func(bytes int64) error
 
 	shardRecords int64 // for tests
 }
 
-// Progress counts the records finished in a phase, "copy" or "verify",
-// including those finished before a restart.
+// Progress counts the records finished in a phase, including those finished
+// before a restart. "copy" walks the source tree and is most of the work.
+// "verify" reads the flat database back.
 type Progress struct {
 	Phase       string
 	Done, Total int64
+	Bytes       int64 // key and value bytes completed in this phase
 }
 
 // StoreResult describes one imported store.
@@ -79,8 +85,8 @@ type StoreResult struct {
 	Name    string `json:"name"`
 	Records int64  `json:"records"`
 	Bytes   int64  `json:"bytes"` // keys and values
-	// Recopied counts subtrees whose first copy did not match the source tree.
-	// Above zero, the source's fast index is probably damaged.
+	// Recopied counts subtrees that the flat database did not return as written.
+	// Above zero, suspect the disk under it.
 	Recopied int64 `json:"recopied,omitempty"`
 }
 
@@ -88,6 +94,7 @@ type StoreResult struct {
 // Height, which the header at Height+1 carries. Compare them before trusting a
 // source that came from elsewhere.
 type Result struct {
+	Direct    bool          `json:"direct,omitempty"`
 	Height    int64         `json:"height"`
 	AppHash   []byte        `json:"app_hash"`
 	Timestamp time.Time     `json:"timestamp"` // block time recorded by the source
@@ -135,17 +142,22 @@ func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result,
 		if err != nil {
 			return nil, err
 		}
-		shards, err := t.shards(im.opts.shardRecords)
+		shards, left, err := t.shards(im.opts.shardRecords)
 		if err != nil {
 			return nil, err
 		}
 		for _, s := range shards {
 			j := &job{shard: s}
 			if err := j.load(dst); err != nil {
-				return nil, err
+				return nil, copyRead(j.store, err)
 			}
 			im.jobs = append(im.jobs, j)
 			im.total += s.size
+			left -= s.size
+		}
+		if left != 0 {
+			return nil, fmt.Errorf("%w: the root of store %q commits to %d more records than its subtrees",
+				flat.ErrCorrupt, store.Name, left)
 		}
 	}
 	if err := im.run(ctx, "copy", stateCopied, im.copy); err != nil {
@@ -157,15 +169,15 @@ func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result,
 	return im.publish(info, appHash)
 }
 
-// begin returns the commit info being imported. The first call for a flat
-// database records it there, so a restart continues with the same height even if
-// the source has moved on.
 // VerifySource checks the recorded IAVL commit without starting a new import.
 func VerifySource(src Source, dst dbm.DB) error {
 	_, err := loadSource(src, dst, 0, false)
 	return err
 }
 
+// loadSource returns the commit info being imported. The first call for a flat
+// database records it there, so a restart continues with the same height even if
+// the source has moved on.
 func loadSource(src Source, dst dbm.DB, height int64, allowNew bool) (*storetypes.CommitInfo, error) {
 	started, err := dst.Get(flat.MetaKey(metaSource))
 	if err != nil {
@@ -238,11 +250,14 @@ func loadSource(src Source, dst dbm.DB, height int64, allowNew bool) (*storetype
 	return info, nil
 }
 
-// Shard states, in order.
+// Shard states, in order. The old two are only read. Binaries that wrote them
+// copied records from the fast index first and proved them in the verify phase.
 const (
 	stateNew byte = iota
-	stateCopied
-	stateVerified
+	stateOldCopied
+	stateOldVerified
+	stateCopied   // proven against the tree and written
+	stateVerified // and read back
 )
 
 // job is one subtree and its persisted progress.
@@ -271,7 +286,17 @@ func (j *job) load(dst dbm.DB) error {
 	if len(raw) != 10+lthash.Size {
 		return fmt.Errorf("%w: import progress of store %q", flat.ErrCorrupt, j.store)
 	}
-	j.state, j.recopied = raw[0], raw[1] == 1
+	switch j.state = raw[0]; j.state {
+	case stateOldCopied:
+		j.state = stateNew
+		return nil
+	case stateOldVerified:
+		j.state = stateVerified
+	case stateCopied, stateVerified:
+	default:
+		return fmt.Errorf("%w: import progress of store %q has state %d", flat.ErrCorrupt, j.store, j.state)
+	}
+	j.recopied = raw[1] == 1
 	j.bytes = int64(binary.BigEndian.Uint64(raw[2:]))
 	copy(j.summary[:], raw[10:])
 	return nil
@@ -295,6 +320,17 @@ func (j *job) liveRange() (start, end []byte) {
 	return flat.LiveKey(j.store, j.start), end
 }
 
+// markerRange returns the bounds of all markers for parts of the subtree,
+// including those of a binary that cuts stores differently.
+func (j *job) markerRange() (start, end []byte) {
+	if j.end != nil {
+		return j.markerKey(), append(flat.AppendEscaped(flat.MetaKey(metaShard), []byte(j.store)), j.end...)
+	}
+	end = flat.AppendEscaped(flat.MetaKey(metaShard), []byte(j.store))
+	end[len(end)-1]++ // the escaped name ends in 0x01
+	return j.markerKey(), end
+}
+
 type importer struct {
 	dst   dbm.DB
 	opts  Options
@@ -305,20 +341,21 @@ type importer struct {
 // run brings every job to the wanted state.
 func (im *importer) run(ctx context.Context, phase string, want byte, do func(context.Context, *job) error) error {
 	var mu sync.Mutex
-	var done int64
-	report := func(n int64) {
+	var done, size int64
+	report := func(j *job) {
 		mu.Lock()
 		defer mu.Unlock()
-		done += n
+		done += j.size
+		size += j.bytes
 		if im.opts.Progress != nil {
-			im.opts.Progress(Progress{Phase: phase, Done: done, Total: im.total})
+			im.opts.Progress(Progress{Phase: phase, Done: done, Total: im.total, Bytes: size})
 		}
 	}
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(im.opts.Workers)
 	for _, j := range im.jobs {
 		if j.state >= want {
-			report(j.size)
+			report(j)
 			continue
 		}
 		group.Go(func() error {
@@ -328,7 +365,7 @@ func (im *importer) run(ctx context.Context, phase string, want byte, do func(co
 			if err := do(ctx, j); err != nil {
 				return err
 			}
-			report(j.size)
+			report(j)
 			return nil
 		})
 	}
@@ -340,35 +377,73 @@ func (im *importer) run(ctx context.Context, phase string, want byte, do func(co
 var ErrIncomplete = errors.New("the source does not have the complete height; " +
 	"import a newer one into an empty database, from a checkpoint or snapshot if the node runs")
 
-// errMismatch means that copied records are not the source tree's.
-var errMismatch = fmt.Errorf("%w: records differ from the source tree", flat.ErrCorrupt)
+// errMismatch means that the flat database did not return what was written.
+var errMismatch = fmt.Errorf("%w: records changed on readback", flat.ErrCorrupt)
 
-// copy writes a subtree's records by the quickest route. Redoing a partly
-// written one is harmless, because the source height does not change.
+// copy walks a subtree and writes the records it proves. What an interrupted
+// import, or one by an older binary, left in the subtree's range goes first.
+// Its markers go before its records, so a kill in between restarts the subtree.
 func (im *importer) copy(ctx context.Context, j *job) error {
-	err := im.copyFrom(ctx, j, j.scan)
-	if errors.Is(err, flat.ErrCorrupt) {
-		return im.recopy(ctx, j)
+	for _, bounds := range []func() (start, end []byte){j.markerRange, j.liveRange} {
+		if err := deleteRange(im.dst, bounds); err != nil {
+			return copyRead(j.store, err)
+		}
 	}
-	return err
-}
-
-// recopy drops a subtree's flat records and copies them through the tree. The
-// marker goes first, so a kill in between restarts the subtree.
-func (im *importer) recopy(ctx context.Context, j *job) error {
-	if err := im.dst.Delete(j.markerKey()); err != nil {
+	batch := im.dst.NewBatch()
+	defer func() { _ = batch.Close() }()
+	var summary lthash.Summary
+	var count, size, pending int64
+	write := func() error {
+		if im.opts.BeforeWrite != nil {
+			if err := im.opts.BeforeWrite(pending); err != nil {
+				return err
+			}
+		}
+		pending = 0
+		return batch.Write()
+	}
+	var last []byte
+	err := j.walkProven(ctx, func(key, value []byte) error {
+		// No hash covers the keys that a branch holds, which set the bounds.
+		if count > 0 && bytes.Compare(key, last) <= 0 ||
+			bytes.Compare(key, j.start) < 0 || j.end != nil && bytes.Compare(key, j.end) >= 0 {
+			return fmt.Errorf("%w: store %q key %X is out of order or outside its subtree", flat.ErrCorrupt, j.store, key)
+		}
+		last = append(last[:0], key...)
+		count++
+		summary.Add(j.store, key, value)
+		if err := batch.Set(flat.LiveKey(j.store, key), value); err != nil {
+			return err
+		}
+		n := int64(len(key) + len(value))
+		size += n
+		if pending += n; pending < batchBytes {
+			return nil
+		}
+		if err := write(); err != nil {
+			return err
+		}
+		batch = im.dst.NewBatch()
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	start, end := j.liveRange()
-	if err := deleteRange(im.dst, start, end); err != nil {
+	if count != j.size {
+		return fmt.Errorf("%w: store %q has %d records from %X, its tree has %d",
+			flat.ErrCorrupt, j.store, count, j.start, j.size)
+	}
+	// The marker is in the last batch. Batches reach the log in order, so a
+	// marker that survives a crash implies that its records did.
+	j.state, j.bytes, j.summary = stateCopied, size, summary
+	if err := batch.Set(j.markerKey(), j.marker()); err != nil {
 		return err
 	}
-	j.recopied = true
-	return im.copyFrom(ctx, j, j.walk)
+	return write()
 }
 
-func deleteRange(db dbm.DB, start, end []byte) error {
-	it, err := db.Iterator(start, end)
+func deleteRange(db dbm.DB, bounds func() (start, end []byte)) error {
+	it, err := db.Iterator(bounds())
 	if err != nil {
 		return err
 	}
@@ -386,135 +461,49 @@ func deleteRange(db dbm.DB, start, end []byte) error {
 	return batch.Write()
 }
 
-func (im *importer) copyFrom(
-	ctx context.Context, j *job, read func(ctx context.Context, visit func(key, value []byte) error) error,
-) error {
-	batch := im.dst.NewBatch()
-	defer func() { _ = batch.Close() }()
-	var summary lthash.Summary
-	var count, size, pending int64
-	err := read(ctx, func(key, value []byte) error {
-		count++
-		summary.Add(j.store, key, value)
-		if err := batch.Set(flat.LiveKey(j.store, key), value); err != nil {
-			return err
-		}
-		n := int64(len(key) + len(value))
-		size += n
-		if pending += n; pending < batchBytes {
-			return nil
-		}
-		pending = 0
-		if err := batch.Write(); err != nil {
-			return err
-		}
-		batch = im.dst.NewBatch()
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if count != j.size {
-		return fmt.Errorf("%w: store %q has %d records from %X, its tree has %d",
-			errMismatch, j.store, count, j.start, j.size)
-	}
-	// The marker is in the last batch. Batches reach the log in order, so a
-	// marker that survives a crash implies that its records did.
-	j.state, j.bytes, j.summary = stateCopied, size, summary
-	if err := batch.Set(j.markerKey(), j.marker()); err != nil {
-		return err
-	}
-	return batch.Write()
-}
-
-// verify checks a copied subtree and gives one that differs a second chance.
+// verify reads a subtree back and gives one that differs a second chance.
 func (im *importer) verify(ctx context.Context, j *job) error {
-	err := im.check(ctx, j)
+	err := im.readBack(ctx, j)
 	if errors.Is(err, errMismatch) {
-		if err := im.recopy(ctx, j); err != nil {
+		j.recopied = true
+		if err := im.copy(ctx, j); err != nil {
 			return err
 		}
-		err = im.check(ctx, j)
+		err = im.readBack(ctx, j)
 	}
 	if err != nil {
-		return err
+		return copyRead(j.store, err)
 	}
 	j.state = stateVerified
 	return im.dst.Set(j.markerKey(), j.marker())
 }
 
-// check compares the flat records with the source tree and recomputes the
-// summary from what the flat database returns.
-//
-// Reading each leaf by its hash is most of the work. The fast index gives the
-// one field a leaf's hash needs beyond the flat record, its version. If the hash
-// of the two equals the one in the parent, the record is proven without reading
-// the leaf. A wrong version cannot pass, so the index needs no trust here.
-func (im *importer) check(ctx context.Context, j *job) error {
+// readBack requires the flat database to return the records that copy proved
+// and nothing else. The summary covers every byte of each key and value.
+func (im *importer) readBack(ctx context.Context, j *job) error {
 	it, err := im.dst.Iterator(j.liveRange())
 	if err != nil {
 		return err
 	}
 	defer it.Close()
 	prefix := flat.LiveKey(j.store, nil)
-	mismatch := func(key []byte) error {
-		return fmt.Errorf("%w: store %q at key %X", errMismatch, j.store, key)
-	}
-	fast, err := j.fastIndex()
-	if err != nil {
-		return err
-	}
-	if fast != nil {
-		defer fast.Close()
-	}
 	var summary lthash.Summary
-	proven := func(hash []byte) (bool, error) {
-		if err := ctx.Err(); err != nil || fast == nil || !it.Valid() {
-			return false, err
+	var count, size int64
+	for ; it.Valid(); it.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		key, value := it.Key()[len(prefix):], it.Value()
-		for ; fast.Valid(); fast.Next() {
-			fastKey, version, _, ok := j.fastEntry(fast)
-			if order := bytes.Compare(fastKey, key); ok && order < 0 {
-				continue // the tree supplied this record
-			} else if !ok || order > 0 {
-				return false, nil
-			}
-			if sum := iavlnode.LeafHash(version, key, value); !bytes.Equal(sum[:], hash) {
-				return false, nil
-			}
-			summary.Add(j.store, key, value)
-			it.Next()
-			return true, nil
-		}
-		return false, fast.Error()
-	}
-	err = j.walkUnless(ctx, proven, func(key, value []byte) error {
-		if !it.Valid() {
-			if err := it.Error(); err != nil {
-				return err
-			}
-			return mismatch(key)
-		}
-		gotKey, gotValue := it.Key()[len(prefix):], it.Value()
-		if !bytes.Equal(gotKey, key) || !bytes.Equal(gotValue, value) {
-			return mismatch(key)
-		}
-		summary.Add(j.store, gotKey, gotValue)
-		it.Next()
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if it.Valid() {
-		return mismatch(it.Key()[len(prefix):])
+		count++
+		size += int64(len(key) + len(value))
+		summary.Add(j.store, key, value)
 	}
 	if err := it.Error(); err != nil {
 		return err
 	}
-	if summary != j.summary {
-		return fmt.Errorf("%w: store %q summary changed on readback", errMismatch, j.store)
+	if count != j.size || size != j.bytes || summary != j.summary {
+		return fmt.Errorf("%w: store %q from %X returned %d records of %d bytes, not %d of %d, or other contents",
+			errMismatch, j.store, j.start, count, size, j.size, j.bytes)
 	}
 	return nil
 }
@@ -522,7 +511,7 @@ func (im *importer) check(ctx context.Context, j *job) error {
 // publish writes the summaries, the served height and the result, and removes
 // the progress markers, in one synced batch.
 func (im *importer) publish(info *storetypes.CommitInfo, appHash []byte) (*Result, error) {
-	res := &Result{Height: info.Version, AppHash: appHash, Timestamp: info.Timestamp}
+	res := &Result{Direct: im.opts.Direct, Height: info.Version, AppHash: appHash, Timestamp: info.Timestamp}
 	batch := im.dst.NewBatch()
 	defer func() { _ = batch.Close() }()
 	jobs := im.jobs
