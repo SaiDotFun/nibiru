@@ -30,6 +30,8 @@ when it is ready to publish.
 
 ## Utility Contracts
 
-- **lockup**: Smart contract that enables users to lock or bond tokens for arbitrary durations. This contract can be used as a building block in combination with a contract like `incentives` to implement liquidity mining incentives or other yield mechanisms.
+These are reference building blocks. Nibiru does not deploy or operate them.
 
-- **incentives**: Smart contract for funding lockups based with tokens.
+- **lockup**: Smart contract that enables users to lock or bond tokens for arbitrary durations. This contract can be used as a building block in combination with a contract like `incentives` to implement liquidity mining incentives or other yield mechanisms. Only the account that created a lock can start unlocking it and withdraw its funds.
+
+- **incentives**: Smart contract for funding lockups based with tokens. A withdrawn lock still counts for the epochs it qualified for, so users can claim those rewards before or after they withdraw the lock.

@@ -61,6 +61,29 @@ impl Lock {
             _ => LockState::Unlocking,
         }
     }
+
+    /// At epoch end, a later unlock cannot extend the qualifying duration.
+    pub fn is_locked_between(&self, epoch_end: u64, height: u64) -> bool {
+        self.end_block
+            .min(epoch_end.saturating_add(self.duration_blocks))
+            > height
+    }
+
+    /// Whether the funds stay locked past block `height`, even if the owner
+    /// starts unlocking a not yet unlocking lock right now.
+    ///
+    /// A withdrawn lock still counts for heights before its end block, because
+    /// funds can leave only at or after that block. Rewards earned in past
+    /// epochs therefore stay claimable after the withdrawal.
+    pub fn is_locked_past(&self, current_block: u64, height: u64) -> bool {
+        let end_block = match self.end_block {
+            NOT_UNLOCKING_BLOCK_IDENTIFIER => {
+                current_block.saturating_add(self.duration_blocks)
+            }
+            end_block => end_block,
+        };
+        end_block > height
+    }
 }
 
 pub struct LockIndexes<'a> {
