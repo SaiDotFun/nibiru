@@ -8,7 +8,6 @@ import (
 
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -91,12 +90,20 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	// Leave retired stores unmounted. The next commit excludes their roots
 	// without scanning historical keys. Only the scheduled v2.27 plan permits this
 	// transition. The old physical trees remain until a clean restore.
-	ms := app.CommitMultiStore().(*rootmulti.Store)
+	ms, ok := app.CommitMultiStore().(interface {
+		LastCommitID() storetypes.CommitID
+		GetCommitInfo(int64) (*storetypes.CommitInfo, error)
+		StoreKeysByName() map[string]storetypes.StoreKey
+	})
+	if !ok {
+		panic(fmt.Sprintf("cannot verify the store layout of %T", app.CommitMultiStore()))
+	}
+	mounted := ms.StoreKeysByName()
 	// Keep the retired prefixes reserved on subsequent restarts, even
 	// when a different upgrade is scheduled.
 	retired := upgrades.Handler_v2_27{}.RetiredStoreNames()
 	for _, name := range retired {
-		if ms.StoreKeysByName()[name] != nil {
+		if mounted[name] != nil {
 			panic(fmt.Sprintf("retired store %s is still mounted", name))
 		}
 	}
@@ -110,7 +117,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	}
 	detached := 0
 	for _, store := range info.StoreInfos {
-		if ms.StoreKeysByName()[store.Name] != nil {
+		if mounted[store.Name] != nil {
 			continue
 		}
 		if !retiringInertStores || upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) || !slices.Contains(retired, store.Name) {
