@@ -22,6 +22,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/rpc"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
+	cryptocodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/codec"
 )
 
 // Cosmovisor parses stdout and stderr together after the old binary exits.
@@ -65,6 +66,14 @@ func TestStatusOffline(t *testing.T) {
 			require.Error(t, err)
 			require.Contains(t, string(out), "read offline block store")
 			require.NotContains(t, string(out), "panic:")
+
+			db, err = dbm.NewDB("blockstore", engine, dir)
+			require.NoError(t, err)
+			require.NoError(t, db.DeleteSync([]byte("blockStore")))
+			require.NoError(t, db.Close())
+			out, err = run()
+			require.Error(t, err)
+			require.Contains(t, string(out), "invalid offline block store range")
 		})
 	}
 }
@@ -79,10 +88,12 @@ func (c statusClient) Status(context.Context) (*coretypes.ResultStatus, error) {
 }
 
 func TestStatusRPC(t *testing.T) {
+	amino := codec.NewLegacyAmino()
+	cryptocodec.RegisterCrypto(amino)
 	run := func(cmd *cobra.Command, rpcErr error) (string, error) {
 		var out bytes.Buffer
 		cmd.SetOut(&out)
-		ctx := client.Context{}.WithClient(statusClient{err: rpcErr}).WithLegacyAmino(codec.NewLegacyAmino())
+		ctx := client.Context{}.WithClient(statusClient{err: rpcErr}).WithLegacyAmino(amino)
 		cmd.SetContext(context.WithValue(context.Background(), client.ClientContextKey, &ctx))
 		err := cmd.RunE(cmd, nil)
 		return out.String(), err
