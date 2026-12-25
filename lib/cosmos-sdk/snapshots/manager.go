@@ -441,7 +441,7 @@ func (m *Manager) doRestoreSnapshot(
 	}
 
 	// Only a VerifiedSnapshotter can start over with another snapshot.
-	var errContent error = types.ErrInvalidSnapshot
+	errContent := types.ErrInvalidSnapshot
 	if !isVerified {
 		errContent = sdkerrors.Wrap(sdkerrors.ErrLogic, "restart state sync with a fresh application database")
 	}
