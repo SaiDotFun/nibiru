@@ -435,6 +435,12 @@ func SimulateMsgCancelUnbondingDelegate(ak types.AccountKeeper, bk types.BankKee
 			}
 		}
 
+		// A zero-height export resets creation heights to 0, and ValidateBasic
+		// rejects a cancellation at height 0.
+		if creationHeight <= 0 {
+			return simtypes.NoOpMsg(types.ModuleName, types.TypeMsgCancelUnbondingDelegation, "unbonding delegation was imported at height zero"), nil, nil
+		}
+
 		if unbondingDelegationEntry.CompletionTime.Before(ctx.BlockTime()) {
 			return simtypes.NoOpMsg(types.ModuleName, types.TypeMsgCancelUnbondingDelegation, "unbonding delegation is already processed"), nil, nil
 		}
