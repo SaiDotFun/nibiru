@@ -348,9 +348,14 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 		return err
 	}
 
+	m.abandonRestoreLocked()
 	err := m.beginLocked(opRestore)
 	if err != nil {
 		return err
+	}
+
+	if err := m.store.deleteUnlisted(); err != nil {
+		m.logger.Error("failed to delete the chunks of an earlier restore", "err", err)
 	}
 
 	// Start an asynchronous snapshot restoration, passing chunks and completion status via channels.
@@ -359,6 +364,7 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 
 	dir := m.store.pathSnapshot(snapshot.Height, snapshot.Format)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
+		m.endLocked()
 		return sdkerrors.Wrapf(err, "failed to create snapshot directory %q", dir)
 	}
 
@@ -378,6 +384,20 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 	m.restoreSnapshot = &snapshot
 	m.restoreChunkIndex = 0
 	return nil
+}
+
+// abandonRestoreLocked ends a restore that still waits for chunks. State sync offers another
+// snapshot without notice when it gives up on one, for example after a chunk timeout. Only a
+// VerifiedSnapshotter can start over, because it installs nothing before the last chunk.
+func (m *Manager) abandonRestoreLocked() {
+	if _, ok := m.multistore.(types.VerifiedSnapshotter); !ok || m.operation != opRestore {
+		return
+	}
+	close(m.chRestore)
+	m.chRestore = nil
+	done := <-m.chRestoreDone
+	m.logger.Info("abandoned snapshot restore", "height", m.restoreSnapshot.Height, "err", done.err)
+	m.endLocked()
 }
 
 // checkAppHash rejects a restore that a VerifiedSnapshotter could not verify.
@@ -428,8 +448,10 @@ func (m *Manager) doRestoreSnapshot(
 	// payloadReader reads an extension payload for extension snapshotter, it returns `io.EOF` at extension boundaries.
 	payloadReader := func() ([]byte, error) {
 		nextItem.Reset()
-		if err := streamReader.ReadMsg(&nextItem); err != nil {
+		if err := streamReader.ReadMsg(&nextItem); err == io.EOF {
 			return nil, err
+		} else if err != nil {
+			return nil, fmt.Errorf("%w: %w", types.ErrInvalidSnapshot, err)
 		}
 		payload := nextItem.GetExtensionPayload()
 		if payload == nil {
@@ -438,6 +460,17 @@ func (m *Manager) doRestoreSnapshot(
 		return payload.Payload, nil
 	}
 
+	// IAVL imports one store at a time and loads it before the extensions.
+	// A restart must not expose that state until every extension succeeds.
+	guard, guarded := m.multistore.(interface {
+		BeginRestore() error
+		FinishRestore() error
+	})
+	if guarded {
+		if err := guard.BeginRestore(); err != nil {
+			return err
+		}
+	}
 	verified, isVerified := m.multistore.(types.VerifiedSnapshotter)
 	if isVerified {
 		staging := filepath.Join(m.store.dir, "restore")
@@ -449,38 +482,56 @@ func (m *Manager) doRestoreSnapshot(
 		return sdkerrors.Wrap(err, "multistore restore")
 	}
 
+	// Only a VerifiedSnapshotter can start over with another snapshot.
+	errContent := types.ErrInvalidSnapshot
+	if !isVerified {
+		errContent = sdkerrors.Wrap(sdkerrors.ErrLogic, "restart state sync with a fresh application database")
+	}
 	restored := make(map[string]bool, len(m.extensions))
 	for nextItem.Item != nil {
 		metadata := nextItem.GetExtension()
 		if metadata == nil {
-			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "unknown snapshot item %T", nextItem.Item)
+			return sdkerrors.Wrapf(errContent, "unknown snapshot item %T", nextItem.Item)
 		}
 		extension, ok := m.extensions[metadata.Name]
 		if !ok {
-			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "unknown extension snapshotter %s", metadata.Name)
+			return sdkerrors.Wrapf(errContent, "unknown extension snapshotter %s", metadata.Name)
+		}
+		if restored[metadata.Name] {
+			return sdkerrors.Wrapf(errContent, "duplicate extension %s", metadata.Name)
 		}
 		if !IsFormatSupported(extension, metadata.Format) {
-			return sdkerrors.Wrapf(types.ErrUnknownFormat, "format %v for extension %s", metadata.Format, metadata.Name)
+			return sdkerrors.Wrapf(errContent, "unknown format %v for extension %s", metadata.Format, metadata.Name)
 		}
 
 		if err := extension.RestoreExtension(snapshot.Height, metadata.Format, payloadReader); err != nil {
+			if !isVerified && errors.Is(err, types.ErrInvalidSnapshot) {
+				return sdkerrors.Wrapf(errContent, "extension %s restore: %v", metadata.Name, err)
+			}
 			return sdkerrors.Wrapf(err, "extension %s restore", metadata.Name)
 		}
 
 		if nextItem.GetExtensionPayload() != nil {
-			return sdkerrors.Wrapf(sdkerrors.ErrLogic, "extension %s don't exhausted payload stream", metadata.Name)
+			return sdkerrors.Wrapf(errContent, "extension %s left unread payloads", metadata.Name)
 		}
 		restored[metadata.Name] = true
 	}
-	if !isVerified {
-		return nil
-	}
 	for _, name := range m.sortedExtensionNames() {
 		if !restored[name] {
-			return sdkerrors.Wrapf(types.ErrInvalidSnapshot, "no extension %s", name)
+			return sdkerrors.Wrapf(errContent, "missing extension %s", name)
 		}
 	}
-	return verified.FinishRestore()
+	// The compressed stream can end while the offer still lists more chunks.
+	if opened := streamReader.chunkReader.opened; opened != snapshot.Chunks {
+		return sdkerrors.Wrapf(errContent, "stream ended after %d of %d chunks", opened, snapshot.Chunks)
+	}
+	if isVerified {
+		return verified.FinishRestore()
+	}
+	if guarded {
+		return guard.FinishRestore()
+	}
+	return nil
 }
 
 // RestoreChunk adds a chunk to an active snapshot restoration, mirroring ABCI ApplySnapshotChunk.
@@ -548,18 +599,9 @@ func (m *Manager) RestoreChunk(chunk []byte) (bool, error) {
 }
 
 // RestoreLocalSnapshot restores app state from a local snapshot. It fails for a
-// VerifiedSnapshotter, which needs RestoreLocalSnapshotWithAppHash.
+// VerifiedSnapshotter, because a local snapshot comes without a trusted app hash.
 func (m *Manager) RestoreLocalSnapshot(height uint64, format uint32) error {
-	return m.RestoreLocalSnapshotWithAppHash(height, format, nil)
-}
-
-// RestoreLocalSnapshotWithAppHash is RestoreLocalSnapshot with the trusted app hash for the
-// height, which is the app hash in the header of the next block.
-func (m *Manager) RestoreLocalSnapshotWithAppHash(height uint64, format uint32, appHash []byte) error {
-	if format != m.format() {
-		return sdkerrors.Wrapf(types.ErrUnknownFormat, "snapshot format %v", format)
-	}
-	if err := m.checkAppHash(appHash); err != nil {
+	if err := m.checkAppHash(nil); err != nil {
 		return err
 	}
 	snapshot, ch, err := m.store.Load(height, format)
@@ -580,7 +622,7 @@ func (m *Manager) RestoreLocalSnapshotWithAppHash(height uint64, format uint32, 
 	}
 	defer m.endLocked()
 
-	return m.doRestoreSnapshot(*snapshot, appHash, ch)
+	return m.doRestoreSnapshot(*snapshot, nil, ch)
 }
 
 // sortedExtensionNames sort extension names for deterministic iteration.

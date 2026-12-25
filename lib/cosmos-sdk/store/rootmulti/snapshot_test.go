@@ -313,3 +313,11 @@ func BenchmarkMultistoreSnapshotRestore100K(b *testing.B) {
 func BenchmarkMultistoreSnapshotRestore1M(b *testing.B) {
 	benchmarkMultistoreSnapshotRestore(b, 10, 100000)
 }
+
+func TestSnapshotRestoreRefusesCommittedState(t *testing.T) {
+	store := newMultiStoreWithGeneratedData(dbm.NewMemDB(), 1, 1)
+	id := store.LastCommitID()
+	require.ErrorContains(t, store.BeginRestore(), "committed application database")
+	require.NoError(t, store.LoadLatestVersion())
+	require.Equal(t, id, store.LastCommitID())
+}

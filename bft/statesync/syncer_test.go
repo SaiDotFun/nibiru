@@ -90,6 +90,13 @@ func TestSyncer_SyncAny(t *testing.T) {
 
 	cfg := config.DefaultStateSyncConfig()
 	syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider)
+	headerReady := false
+	syncer.onHeader = func(height int64, hash []byte, stamp time.Time) {
+		require.Equal(t, state.LastBlockHeight, height)
+		require.Equal(t, state.AppHash, hash)
+		require.Equal(t, state.LastBlockTime, stamp)
+		headerReady = true
+	}
 
 	// Adding a chunk should error when no sync is in progress
 	_, err := syncer.AddChunk(&chunk{Height: 1, Format: 1, Index: 0, Chunk: []byte{1}})
@@ -198,7 +205,10 @@ func TestSyncer_SyncAny(t *testing.T) {
 
 	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
 		Index: 0, Chunk: []byte{1, 1, 0},
-	}).Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
+	}).Times(2).Run(func(mock.Arguments) {
+		require.True(t, headerReady)
+		headerReady = false
+	}).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
 	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
 		Index: 1, Chunk: []byte{1, 1, 1},
 	}).Times(2).Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)

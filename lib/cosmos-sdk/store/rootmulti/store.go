@@ -1,12 +1,14 @@
 package rootmulti
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"math"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	protoio "github.com/cosmos/gogoproto/io"
@@ -33,8 +35,9 @@ import (
 )
 
 const (
-	latestVersionKey = "s/latest"
-	commitInfoKeyFmt = "s/%d" // s/<version>
+	latestVersionKey  = "s/latest"
+	restorePendingKey = "s/restore-pending"
+	commitInfoKeyFmt  = "s/%d" // s/<version>
 )
 
 const iavlDisablefastNodeDefault = false
@@ -74,6 +77,13 @@ type Store struct {
 	interBlockCache     types.MultiStorePersistentCache
 	listeners           map[types.StoreKey][]types.WriteListener
 	commitHeader        cmtproto.Header
+	snapshotHeader      *snapshotHeader
+}
+
+type snapshotHeader struct {
+	height    int64
+	hash      []byte
+	timestamp time.Time
 }
 
 var (
@@ -207,6 +217,17 @@ func (rs *Store) LoadVersion(ver int64) error {
 }
 
 func (rs *Store) loadVersion(ver int64, upgrades *types.StoreUpgrades) error {
+	pending, err := rs.db.Has([]byte(restorePendingKey))
+	if err != nil {
+		return err
+	}
+	if pending {
+		return fmt.Errorf("incomplete snapshot restore: restart state sync with a fresh application database")
+	}
+	return rs.loadStores(ver, upgrades)
+}
+
+func (rs *Store) loadStores(ver int64, upgrades *types.StoreUpgrades) error {
 	infos := make(map[string]types.StoreInfo)
 
 	rs.logger.Debug("loadVersion", "ver", ver)
@@ -889,6 +910,25 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 	return nil
 }
 
+// SetSnapshotHeader receives the verified time of block H and the app hash
+// from H+1. State sync calls it before supplying any chunks.
+func (rs *Store) SetSnapshotHeader(height int64, hash []byte, stamp time.Time) {
+	rs.snapshotHeader = &snapshotHeader{height, bytes.Clone(hash), stamp.UTC()}
+}
+
+// BeginRestore records an unfinished import outside the committed stores.
+func (rs *Store) BeginRestore() error {
+	if GetLatestVersion(rs.db) != 0 {
+		return fmt.Errorf("cannot restore over a committed application database")
+	}
+	return rs.db.SetSync([]byte(restorePendingKey), []byte{1})
+}
+
+// FinishRestore makes this database loadable after the extensions succeed.
+func (rs *Store) FinishRestore() error {
+	return rs.db.DeleteSync([]byte(restorePendingKey))
+}
+
 // Restore implements snapshottypes.Snapshotter.
 // returns next snapshot item and error.
 func (rs *Store) Restore(
@@ -971,8 +1011,16 @@ loop:
 		importer.Close()
 	}
 
-	rs.flushMetadata(rs.db, int64(height), rs.buildCommitInfo(int64(height)))
-	return snapshotItem, rs.LoadLatestVersion()
+	info := rs.buildCommitInfo(int64(height))
+	if header := rs.snapshotHeader; header != nil {
+		if header.height != info.Version || !bytes.Equal(header.hash, info.Hash()) || header.timestamp.UnixNano() <= 0 {
+			return snapshottypes.SnapshotItem{}, fmt.Errorf("inconsistent verified header at snapshot height %d", height)
+		}
+		info.Timestamp = header.timestamp
+	}
+	rs.flushMetadata(rs.db, int64(height), info)
+	// The extension readers need access while the restore marker is still set.
+	return snapshotItem, rs.loadStores(int64(height), nil)
 }
 
 func (rs *Store) loadCommitStoreFromParams(key types.StoreKey, id types.CommitID, params storeParams) (types.CommitKVStore, error) {

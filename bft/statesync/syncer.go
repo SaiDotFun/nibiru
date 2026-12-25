@@ -59,6 +59,7 @@ type syncer struct {
 	tempDir       string
 	chunkFetchers int32
 	retryTimeout  time.Duration
+	onHeader      func(int64, []byte, time.Time)
 
 	mtx    cmtsync.RWMutex
 	chunks *chunkQueue
@@ -304,7 +305,10 @@ func (s *syncer) Sync(snapshot *snapshot, chunks *chunkQueue) (sm.State, *types.
 		return sm.State{}, nil, errRejectSnapshot
 	}
 
-	// Restore snapshot
+	// The snapshot itself does not authenticate the block time.
+	if s.onHeader != nil {
+		s.onHeader(state.LastBlockHeight, state.AppHash, state.LastBlockTime)
+	}
 	err = s.applyChunks(chunks)
 	if err != nil {
 		return sm.State{}, nil, err
