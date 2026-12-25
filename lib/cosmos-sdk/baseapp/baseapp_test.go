@@ -223,15 +223,17 @@ func TestLoadVersion(t *testing.T) {
 	lastID := app.LastCommitID()
 	require.Equal(t, int64(0), lastHeight)
 	require.Equal(t, emptyCommitID, lastID)
+	require.Zero(t, getCheckStateCtx(app).BlockHeight())
 
 	// execute a block, collect commit ID
-	header := tmproto.Header{Height: 1}
+	first := tmproto.Header{Height: 1, Time: time.Unix(123, 0).UTC()}
+	header := first
 	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	res := app.Commit()
 	commitID1 := storetypes.CommitID{Version: 1, Hash: res.Data}
 
 	// execute a block, collect commit ID
-	header = tmproto.Header{Height: 2}
+	header = tmproto.Header{Height: 2, Time: time.Unix(124, 0).UTC()}
 	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	res = app.Commit()
 	commitID2 := storetypes.CommitID{Version: 2, Hash: res.Data}
@@ -244,6 +246,8 @@ func TestLoadVersion(t *testing.T) {
 	require.Nil(t, err)
 
 	testLoadVersionHelper(t, app, int64(2), commitID2)
+	require.Equal(t, header.Height, getCheckStateCtx(app).BlockHeight())
+	require.Equal(t, header.Time, getCheckStateCtx(app).BlockTime())
 
 	// Reload with LoadVersion, see if you can commit the same block and get
 	// the same result.
@@ -252,6 +256,8 @@ func TestLoadVersion(t *testing.T) {
 	require.Nil(t, err)
 
 	testLoadVersionHelper(t, app, int64(1), commitID1)
+	require.Equal(t, first.Height, getCheckStateCtx(app).BlockHeight())
+	require.Equal(t, first.Time, getCheckStateCtx(app).BlockTime())
 
 	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	app.Commit()

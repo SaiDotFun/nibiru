@@ -21,7 +21,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
@@ -207,12 +206,9 @@ func (app *BaseApp) beginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBegin
 		WithConsensusParams(app.GetConsensusParams(app.deliverState.ctx))
 
 	if app.checkState != nil {
-		checkCtx := app.checkState.ctx.
+		app.checkState.ctx = app.checkState.ctx.
 			WithBlockGasMeter(gasMeter).
 			WithHeaderHash(req.Hash)
-		app.checkCtxMu.Lock()
-		app.checkState.ctx = checkCtx
-		app.checkCtxMu.Unlock()
 	}
 
 	if app.beginBlocker != nil {
@@ -486,10 +482,7 @@ func (app *BaseApp) Commit() sdk.ResponseCommit {
 	header := app.deliverState.ctx.BlockHeader()
 	retainHeight := app.GetBlockRetentionHeight(header.Height)
 
-	rms, ok := app.cms.(*rootmulti.Store)
-	if ok {
-		rms.SetCommitHeader(header)
-	}
+	app.cms.SetCommitHeader(header)
 
 	// Write the DeliverTx state into branched storage and commit the MultiStore.
 	// The write to the DeliverTx state writes all state transitions to the root
@@ -497,6 +490,7 @@ func (app *BaseApp) Commit() sdk.ResponseCommit {
 	app.deliverState.ms.Write()
 	app.commitInfoMu.Lock()
 	commitID := app.cms.Commit()
+	app.committedHeader = header
 	app.committedNextBlockWait = app.nextBlockCommitWait()
 	app.commitInfoMu.Unlock()
 
@@ -835,6 +829,11 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 		return sdk.Context{}, err
 	}
 
+	// Open the query version and read its header under the same lock used
+	// to publish commits and restored snapshots. CheckTx can be on a different block.
+	app.commitInfoMu.RLock()
+	defer app.commitInfoMu.RUnlock()
+
 	// use custom query multistore if provided
 	qms := app.qms
 	if qms == nil {
@@ -876,22 +875,16 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 			)
 	}
 
-	app.checkCtxMu.RLock()
-	checkCtx := app.checkState.ctx
-	app.checkCtxMu.RUnlock()
-
 	// branch the commit-multistore for safety
-	ctx := sdk.NewContext(cacheMS, checkCtx.BlockHeader(), true, app.logger).
+	ctx := sdk.NewContext(cacheMS, app.committedHeader, true, app.logger).
 		WithMinGasPrices(app.minGasPrices).
 		WithBlockHeight(height)
 
-	if height != lastBlockHeight {
-		rms, ok := app.cms.(*rootmulti.Store)
-		if ok {
-			cInfo, err := rms.GetCommitInfo(height)
-			if cInfo != nil && err == nil {
-				ctx = ctx.WithBlockTime(cInfo.Timestamp)
-			}
+	// Restored state can lack a block time until the next block.
+	if height != lastBlockHeight || ctx.BlockTime().IsZero() {
+		cInfo, err := app.cms.GetCommitInfo(height)
+		if cInfo != nil && err == nil {
+			ctx = ctx.WithBlockTime(cInfo.Timestamp)
 		}
 	}
 
