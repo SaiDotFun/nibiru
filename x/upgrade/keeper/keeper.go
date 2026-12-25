@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"time"
 	"unicode/utf8"
 
 	"github.com/cockroachdb/pebble/vfs"
@@ -31,6 +32,7 @@ import (
 type Keeper struct {
 	warnedPlan         string
 	warnedHeight       int64
+	warnedTarget       uint64 // request ID
 	wasm               ContractAdapter
 	permissions        SudoKeeper
 	contractCode       func() []byte
@@ -77,13 +79,30 @@ func (k *Keeper) ReportUpgradeSpace(ctx sdk.Context, plan types.Plan, found bool
 		return
 	}
 	k.warnedPlan, k.warnedHeight = plan.Name, plan.Height
+	k.logUpgradeSpace(ctx, plan.Name, "height", plan.Height)
+}
+
+// reportTargetSpace gives the same notice for a time target, which has no
+// height yet. Every scheduling request has its own ID, so a replacement is
+// reported again without tracking cancellation.
+func (k *Keeper) reportTargetSpace(ctx sdk.Context, target TimeTarget) {
+	if k.warnedTarget == target.ID && ctx.BlockHeight()%1000 != 0 {
+		return
+	}
+	k.warnedTarget = target.ID
+	const second = uint64(time.Second)
+	due := time.Unix(int64(target.TargetTimeUnixNanos/second), int64(target.TargetTimeUnixNanos%second))
+	k.logUpgradeSpace(ctx, target.Name, "target_time", due.UTC().Format(time.RFC3339))
+}
+
+func (k Keeper) logUpgradeSpace(ctx sdk.Context, name, dueKey string, due any) {
 	dir := filepath.Join(k.homePath, "data")
 	usage, err := vfs.Default.GetDiskUsage(dir)
 	if err != nil {
-		ctx.Logger().Error("cannot check free disk space before upgrade", "upgrade", plan.Name, "height", plan.Height, "err", err)
+		ctx.Logger().Error("cannot check free disk space before upgrade", "upgrade", name, dueKey, due, "err", err)
 		return
 	}
-	ctx.Logger().Info("check free disk space before upgrade, allowing room for any new store alongside the old one", "upgrade", plan.Name, "height", plan.Height, "available_mib", usage.AvailBytes>>20, "directory", dir)
+	ctx.Logger().Info("check free disk space before upgrade, allowing room for any new store alongside the old one", "upgrade", name, dueKey, due, "available_mib", usage.AvailBytes>>20, "directory", dir)
 }
 
 // SetVersionSetter sets the interface implemented by baseapp which allows setting baseapp's protocol version field
