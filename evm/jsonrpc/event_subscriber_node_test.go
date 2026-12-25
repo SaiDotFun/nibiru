@@ -409,9 +409,9 @@ func TestFilterReceivesEventsAfterNodeCancels(t *testing.T) {
 	bus := cmttypes.NewEventBus()
 	require.NoError(t, bus.Start())
 	t.Cleanup(func() { _ = bus.Stop() })
-	env := &cmtrpccoretypes.Environment{
-		EventBus: bus, Config: *cmtcfg.DefaultRPCConfig(), Logger: log.NewNopLogger(),
-	}
+	config := *cmtcfg.DefaultRPCConfig()
+	config.SubscriptionBufferSize = 1
+	env := &cmtrpccoretypes.Environment{EventBus: bus, Config: config, Logger: log.NewNopLogger()}
 	manager := rpcserver.NewWebsocketManager(env.GetRoutes(), rpcserver.WriteChanCapacity(100_000))
 	manager.SetLogger(log.NewNopLogger())
 	api := newFiltersAPI(t, http.HandlerFunc(manager.WebsocketHandler))
@@ -429,7 +429,10 @@ func TestFilterReceivesEventsAfterNodeCancels(t *testing.T) {
 	deadline := time.Now().Add(20 * time.Second)
 	for api.events.lastSubscribeID.Load() < 2 {
 		require.True(t, time.Now().Before(deadline), "the node did not cancel")
-		publish()
+		for range 500 {
+			publish()
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	require.Eventually(t, func() bool {
