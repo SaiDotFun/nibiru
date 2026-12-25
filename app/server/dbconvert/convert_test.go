@@ -421,3 +421,13 @@ func TestSetTopLevelString(t *testing.T) {
 	require.NoError(t, setTopLevelString(path+".missing", "key", "new"))
 	require.NoFileExists(t, path+".missing")
 }
+
+func TestDatabaseMount(t *testing.T) {
+	needs := map[uint64]*diskNeed{}
+	require.NoError(t, addDiskNeed(needs, database{path: t.TempDir()}, 1))
+	var parent, child syscall.Stat_t
+	if syscall.Stat("/dev", &parent) != nil || syscall.Stat("/dev/shm", &child) != nil || parent.Dev == child.Dev {
+		t.Skip("requires /dev/shm on a separate filesystem")
+	}
+	require.ErrorContains(t, addDiskNeed(needs, database{path: "/dev/shm"}, 1), "mount point")
+}
