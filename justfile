@@ -286,12 +286,13 @@ _go-test-pkgs group="all":
     esac
 
 [private]
-test-sim-nondeterminism:
+test-sim-nondeterminism seeds="3":
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Running non-determinism test..."
     go test -mod=readonly -v ./app/simapp \
       -run TestAppStateDeterminism \
+      -count={{ seeds }} \
       -Enabled=true \
       -Params=params.json \
       -NumBlocks=100 \

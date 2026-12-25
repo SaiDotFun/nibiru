@@ -110,7 +110,8 @@ func TestFullAppSimulation(t *testing.T) {
 	}
 }
 
-// Tests that the app state hash is deterministic when the operations are run
+// Tests that the app state hash is deterministic when the operations are run.
+// Each run uses one random seed. Run it with -count to test more seeds.
 func TestAppStateDeterminism(t *testing.T) {
 	if !simcli.FlagEnabledValue {
 		t.Skip("skipping application simulation")
@@ -122,7 +123,6 @@ func TestAppStateDeterminism(t *testing.T) {
 	config.OnOperation = false
 	config.AllInvariants = false
 	config.ChainID = SimAppChainID
-	numSeeds := 3
 	numTimesToRunPerSeed := 5
 
 	appHashList := make([]json.RawMessage, numTimesToRunPerSeed)
@@ -130,51 +130,49 @@ func TestAppStateDeterminism(t *testing.T) {
 	appOptions[flags.FlagHome] = app.DefaultNodeHome
 	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
 
-	for i := 0; i < numSeeds; i++ {
-		config.Seed = rand.Int63()
+	config.Seed = rand.Int63()
 
-		for j := 0; j < numTimesToRunPerSeed; j++ {
-			db := dbm.NewMemDB()
-			logger := log.NewNopLogger()
+	for j := 0; j < numTimesToRunPerSeed; j++ {
+		db := dbm.NewMemDB()
+		logger := log.NewNopLogger()
 
-			app := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-			// Registers interfaces and types that are expected by default in the Cosmos-SDK
-			// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-			// module.
-			vesting.RegisterInterfaces(app.InterfaceRegistry())
-			appCodec := app.AppCodec()
+		app := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
+		// Registers interfaces and types that are expected by default in the Cosmos-SDK
+		// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
+		// module.
+		vesting.RegisterInterfaces(app.InterfaceRegistry())
+		appCodec := app.AppCodec()
 
-			fmt.Printf(
-				"running non-determinism simulation; seed %d: %d/%d, attempt: %d/%d\n",
-				config.Seed, i+1, numSeeds, j+1, numTimesToRunPerSeed,
+		fmt.Printf(
+			"running non-determinism simulation; seed %d, attempt: %d/%d\n",
+			config.Seed, j+1, numTimesToRunPerSeed,
+		)
+
+		_, _, err := simulation.SimulateFromSeed(
+			t,
+			os.Stdout,
+			app.BaseApp,
+			AppStateFn(appCodec, app.SimulationManager()),
+			simtypes.RandomAccounts,
+			simtestutil.SimulationOperations(app, appCodec, config),
+			app.ModuleAccountAddrs(),
+			config,
+			appCodec,
+		)
+		require.NoError(t, err)
+
+		if config.Commit {
+			simtestutil.PrintStats(db)
+		}
+
+		appHash := app.LastCommitID().Hash
+		appHashList[j] = appHash
+
+		if j != 0 {
+			require.Equal(
+				t, string(appHashList[0]), string(appHashList[j]),
+				"non-determinism in seed %d, attempt: %d/%d\n", config.Seed, j+1, numTimesToRunPerSeed,
 			)
-
-			_, _, err := simulation.SimulateFromSeed(
-				t,
-				os.Stdout,
-				app.BaseApp,
-				AppStateFn(appCodec, app.SimulationManager()),
-				simtypes.RandomAccounts,
-				simtestutil.SimulationOperations(app, appCodec, config),
-				app.ModuleAccountAddrs(),
-				config,
-				appCodec,
-			)
-			require.NoError(t, err)
-
-			if config.Commit {
-				simtestutil.PrintStats(db)
-			}
-
-			appHash := app.LastCommitID().Hash
-			appHashList[j] = appHash
-
-			if j != 0 {
-				require.Equal(
-					t, string(appHashList[0]), string(appHashList[j]),
-					"non-determinism in seed %d: %d/%d, attempt: %d/%d\n", config.Seed, i+1, numSeeds, j+1, numTimesToRunPerSeed,
-				)
-			}
 		}
 	}
 }
