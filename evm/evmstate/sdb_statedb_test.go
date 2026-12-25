@@ -105,7 +105,7 @@ func (s *Suite) TestAccount() {
 	}
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			db := deps.NewStateDB()
 			tc.malleate(&deps, db)
 		})
@@ -113,7 +113,7 @@ func (s *Suite) TestAccount() {
 }
 
 func (s *Suite) TestAccountOverride() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	sdb := deps.NewStateDB()
 	// test balance carry over when overwritten
 	amount := big.NewInt(1)
@@ -146,7 +146,7 @@ func (s *Suite) TestDBError() {
 		}},
 	}
 	for _, tc := range testCases {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		sdb := deps.NewStateDB()
 		tc.malleate(sdb)
 		sdb.Commit()
@@ -224,7 +224,7 @@ func (s *Suite) TestBalance() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			sdb := deps.NewStateDB()
 			tc.do(sdb)
 
@@ -277,7 +277,7 @@ func (s *Suite) TestState() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			sdb := deps.NewStateDB()
 			tc.malleate(sdb)
 			sdb.Commit()
@@ -330,7 +330,7 @@ func (s *Suite) TestCode() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			db := deps.NewStateDB()
 			tc.malleate(db)
 
@@ -397,7 +397,7 @@ func (s *Suite) TestRevertSnapshot() {
 	}
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 
 			// do some arbitrary changes to the storage
 			sdb := deps.NewStateDB()
@@ -441,7 +441,7 @@ func (s *Suite) TestNestedSnapshot() {
 	value1 := common.BigToHash(big.NewInt(1))
 	value2 := common.BigToHash(big.NewInt(2))
 
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	db := deps.NewStateDB()
 
 	rev1 := db.Snapshot()
@@ -459,7 +459,7 @@ func (s *Suite) TestNestedSnapshot() {
 }
 
 func (s *Suite) TestInvalidSnapshotId() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	db := deps.NewStateDB()
 
 	s.Require().Panics(func() {
@@ -541,7 +541,7 @@ func (s *Suite) TestAccessList() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			db := deps.NewStateDB()
 			tc.malleate(db)
 		})
@@ -564,7 +564,7 @@ func (s *Suite) TestLog() {
 		LogIndex:  logIdx,
 	}
 
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	sdb := evmstate.NewSDB(deps.Ctx(), deps.App.EvmKeeper, txConfig)
 
 	logData := []byte("hello world")
@@ -619,7 +619,7 @@ func (s *Suite) TestRefund() {
 		}, 0, true},
 	}
 	for _, tc := range testCases {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		db := deps.NewStateDB()
 		if !tc.expPanic {
 			tc.malleate(db)
@@ -642,7 +642,7 @@ func (s *Suite) TestSetStateAndSetTransientState() {
 
 	s.Require().NotEqual(evm.EmptyCodeHash, evm.EmptyHash, "note important inequality")
 
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	sdb := deps.NewStateDB()
 	snapshotA := sdb.SnapshotRevertIdx()
 	s.T().Logf("Initial condition: Make snapshotA (idx=%d)", snapshotA)

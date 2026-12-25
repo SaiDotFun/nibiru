@@ -38,8 +38,14 @@ type Reactor struct {
 
 	// This will only be set when a state sync is in progress. It is used to feed received
 	// snapshots and chunks into the sync.
-	mtx    cmtsync.RWMutex
-	syncer *syncer
+	mtx      cmtsync.RWMutex
+	syncer   *syncer
+	onHeader func(int64, []byte, time.Time)
+}
+
+// SetSnapshotHeaderObserver must be called before starting the reactor.
+func (r *Reactor) SetSnapshotHeaderObserver(observe func(int64, []byte, time.Time)) {
+	r.onHeader = observe
 }
 
 // NewReactor creates a new state sync reactor.
@@ -272,6 +278,7 @@ func (r *Reactor) Sync(stateProvider StateProvider, discoveryTime time.Duration)
 	}
 	r.metrics.Syncing.Set(1)
 	r.syncer = newSyncer(r.cfg, r.Logger, r.conn, r.connQuery, stateProvider, r.tempDir)
+	r.syncer.onHeader = r.onHeader
 	r.mtx.Unlock()
 
 	hook := func() {

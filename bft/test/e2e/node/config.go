@@ -11,6 +11,7 @@ import (
 
 // Config is the application configuration.
 type Config struct {
+	LegacyApp                  bool                        `toml:"legacy_app"`
 	ChainID                    string                      `toml:"chain_id"`
 	Listen                     string                      `toml:"listen"`
 	Protocol                   string                      `toml:"protocol"`
@@ -31,6 +32,7 @@ type Config struct {
 // App extracts out the application specific configuration parameters
 func (cfg *Config) App() *app.Config {
 	return &app.Config{
+		LegacyApp:                  cfg.LegacyApp,
 		Dir:                        cfg.Dir,
 		SnapshotInterval:           cfg.SnapshotInterval,
 		RetainBlocks:               cfg.RetainBlocks,

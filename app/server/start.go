@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
@@ -37,13 +38,13 @@ import (
 	abciserver "github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	"github.com/NibiruChain/nibiru/v2/bft/rpc/client/local"
-	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta"
 	crgserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta/lib/server"
@@ -121,32 +122,28 @@ which accepts a path for the resulting pprof file.
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverCtx := sdkserver.GetServerContextFromCmd(cmd)
-			skipCheck, _ := cmd.Flags().GetBool(node.SkipMainnetBuildCheckFlag)
-			if skipCheck {
-				serverCtx.Logger.Error(node.SkipMainnetBuildCheckWarning)
-			}
 			withTM, _ := cmd.Flags().GetBool(WithTendermint)
-			if !withTM && serverCtx.Viper.GetString(flags.FlagChainID) == "" {
-				// The separate BFT process may already have the block store open.
-				genesis, err := cmttypes.GenesisDocFromFile(serverCtx.Config.GenesisFile())
-				if err != nil {
-					return fmt.Errorf("read chain ID from genesis: %w", err)
-				}
-				serverCtx.Viper.Set(flags.FlagChainID, genesis.ChainID)
+			chainID, err := startupChainID(serverCtx, withTM)
+			if err != nil {
+				return err
 			}
-
+			serverCtx.Viper.Set(flags.FlagChainID, chainID)
 			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
-			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
+			serverCtx.Logger.Info("libwasmvm build", "chain_id", chainID, "platform", runtime.GOOS+"/"+runtime.GOARCH, "version", vm.Version, "compiler", vm.Compiler,
 				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
 
-			if !skipCheck {
-				buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
-				if buildErr == nil {
-					buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
-				}
-				if err := checkAppMainnetBuild(serverCtx, withTM, buildErr); err != nil {
+			buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
+			if buildErr == nil {
+				buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
+			}
+			if !withTM {
+				if err := node.CheckChainBuild(chainID, buildErr); err != nil {
 					return err
 				}
+			}
+
+			if err := dbconvert.BeforeStart(serverCtx, withTM); err != nil {
+				return err
 			}
 
 			clientCtx, err := client.GetClientQueryContext(cmd)
@@ -174,7 +171,7 @@ which accepts a path for the resulting pprof file.
 			serverCtx.Logger.Info("starting ABCI with Tendermint")
 
 			// amino is needed here for backwards compatibility of REST routes
-			err = startInProcess(serverCtx, clientCtx, opts)
+			err = startInProcess(serverCtx, clientCtx, opts, buildErr)
 			errCode, ok := err.(sdkserver.ErrorCode)
 			if !ok {
 				return err
@@ -203,6 +200,8 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().Uint(sdkserver.FlagInvCheckPeriod, 0, "Assert registered invariants every N blocks")
 	cmd.Flags().Uint64(sdkserver.FlagMinRetainBlocks, 0, "Minimum block height offset during ABCI commit to prune Tendermint blocks")
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
+
+	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
 	cmd.Flags().Bool(GRPCEnable, config.DefaultGRPCEnable, "Define if the gRPC server should be enabled")
@@ -245,10 +244,25 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
-func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
+// recordCleanStop lets the next start remove the originals of converted
+// databases. stopErr is what the node returned: a signal is a clean stop.
+func recordCleanStop(logger log.Logger, home string, stopErr error, committedBlock bool) {
+	if _, stopped := stopErr.(sdkserver.ErrorCode); !stopped || !committedBlock {
+		return
+	}
+	if err := dbconvert.MarkCleanStop(home); err != nil {
+		logger.Error("failed to record the clean stop", "error", err.Error())
+	}
+}
+
+func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
+
+	// Registered first, so it runs after the database has closed.
+	committedBlock := false
+	defer func() { recordCleanStop(ctx.Logger, home, err, committedBlock) }()
 
 	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
@@ -290,12 +304,15 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 
 	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
 
-	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
+	svr, err := abciserver.NewServer(addr, transport, standaloneApp{app.ABCIServer(), ctx.Viper.GetString(flags.FlagChainID)})
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
 
 	svr.SetLogger(ctx.Logger.With("server", "abci"))
+
+	startHeight := app.CommitMultiStore().LastCommitID().Version
+	defer func() { committedBlock = app.CommitMultiStore().LastCommitID().Version > startHeight }()
 
 	err = svr.Start()
 	if err != nil {
@@ -303,7 +320,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	}
 
 	defer func() {
-		if err = svr.Stop(); err != nil {
+		if err := svr.Stop(); err != nil {
 			tmos.Exit(err.Error())
 		}
 	}()
@@ -313,10 +330,14 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 }
 
 // legacyAminoCdc is used for the legacy REST API
-func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions) (err error) {
+func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions, buildErr error) (err error) {
 	cfg := ctx.Config
 	home := cfg.RootDir
 	logger := ctx.Logger
+
+	// Registered first, so it runs after every database has closed.
+	committedBlock := false
+	defer func() { recordCleanStop(logger, home, err, committedBlock) }()
 
 	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
@@ -380,7 +401,8 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	} else {
 		logger.Info("starting node with ABCI Tendermint in-process")
 
-		tmNode, err = node.NewNode(
+		tmNode, err = node.NewNodeWithBuildCheck(
+			ctx.Viper.GetString(flags.FlagChainID), buildErr,
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
 			nodeKey,
@@ -398,6 +420,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			logger.Error("failed init node", "error", err.Error())
 			return err
 		}
+
+		startHeight := tmNode.BlockStore().Height()
+		defer func() { committedBlock = tmNode.BlockStore().Height() > startHeight }()
 
 		if err := tmNode.Start(); err != nil {
 			logger.Error("failed start tendermint server", "error", err.Error())
