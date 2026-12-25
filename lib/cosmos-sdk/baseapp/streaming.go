@@ -2,6 +2,7 @@ package baseapp
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sync"
 
@@ -25,6 +26,23 @@ type ABCIListener interface {
 	// ListenCommit updates the steaming service with the latest Commit event
 	ListenCommit(ctx context.Context, res sdk.ResponseCommit) error
 }
+
+// RestartError refuses a block because the node has to restart before it runs
+// this height. A listener returns it from ListenBeginBlock. FinalizeBlock then
+// returns it as an error, and nothing of the block is kept, while every other
+// listener error panics. bft cannot import this package, so it finds the error
+// with errors.As and an interface that has RestartHeight.
+type RestartError struct {
+	Height int64
+	Reason string
+}
+
+func (e RestartError) Error() string {
+	return fmt.Sprintf("restart the node to run block %d: %s", e.Height, e.Reason)
+}
+
+// RestartHeight is the first height that this process does not run.
+func (e RestartError) RestartHeight() int64 { return e.Height }
 
 // StreamingService interface for registering WriteListeners with the BaseApp and updating the service with the ABCI messages using the hooks
 type StreamingService interface {

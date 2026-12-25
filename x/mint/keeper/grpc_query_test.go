@@ -3,6 +3,8 @@ package keeper_test
 import (
 	"testing"
 
+	sdkmath "cosmossdk.io/math"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -10,7 +12,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/mint/keeper"
 
 	"github.com/NibiruChain/nibiru/v2/app"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	"github.com/NibiruChain/nibiru/v2/app/appconst"
 
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 )
@@ -23,7 +25,7 @@ type QueryServerSuite struct {
 }
 
 func (s *QueryServerSuite) SetupSuite() {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	nibiruApp, ctx := setup()
 	s.nibiruApp = nibiruApp
 	s.ctx = ctx
 }
@@ -107,4 +109,48 @@ func (s *QueryServerSuite) TestQueryParams() {
 	resp2, err := queryServer.Params(sdk.WrapSDKContext(ctx), &mint.QueryParamsRequest{})
 	s.NoError(err)
 	s.NotNil(resp2)
+}
+
+// Contracts pay for native mint queries before the mint contract is registered.
+func TestNativeMintQueryGas(t *testing.T) {
+	nibiruApp, ctx := setup()
+	k := nibiruApp.InflationKeeper
+	params := k.GetParams(ctx)
+	params.InflationEnabled = true
+	k.Params.Set(ctx, params)
+	require.NoError(t, nibiruApp.BankKeeper.MintCoins(ctx, mint.ModuleName,
+		sdk.Coins{sdk.NewCoin(appconst.DENOM_UNIBI, sdkmath.NewInt(1_000_000_000_000))}))
+
+	q := keeper.NewQuerier(k)
+	check := func(name string, want uint64, query func(sdk.Context) error) {
+		t.Run(name, func(t *testing.T) {
+			c := ctx.WithGasMeter(sdk.NewGasMeter(10_000_000))
+			require.NoError(t, query(c))
+			require.Equal(t, want, c.GasMeter().GasConsumed())
+		})
+	}
+	check("InflationRate", 7076, func(c sdk.Context) error {
+		_, err := q.InflationRate(c, &mint.QueryInflationRateRequest{})
+		return err
+	})
+	check("EpochMintProvision", 2705, func(c sdk.Context) error {
+		_, err := q.EpochMintProvision(c, &mint.QueryEpochMintProvisionRequest{})
+		return err
+	})
+	check("CirculatingSupply", 1063, func(c sdk.Context) error {
+		_, err := q.CirculatingSupply(c, &mint.QueryCirculatingSupplyRequest{})
+		return err
+	})
+	check("Period", 1051, func(c sdk.Context) error {
+		_, err := q.Period(c, &mint.QueryPeriodRequest{})
+		return err
+	})
+	check("SkippedEpochs", 1051, func(c sdk.Context) error {
+		_, err := q.SkippedEpochs(c, &mint.QuerySkippedEpochsRequest{})
+		return err
+	})
+	check("Params", 1654, func(c sdk.Context) error {
+		_, err := q.Params(c, &mint.QueryParamsRequest{})
+		return err
+	})
 }

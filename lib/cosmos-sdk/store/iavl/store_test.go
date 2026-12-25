@@ -519,6 +519,16 @@ func TestIAVLStoreQuery(t *testing.T) {
 	require.Equal(t, uint32(0), qres.Code)
 	require.Nil(t, qres.Value)
 
+	// Prefix reads must not expose uncommitted inserts.
+	checkSubspace := func(expected []byte) {
+		t.Helper()
+		res := iavlStore.Query(querySub)
+		require.Zero(t, res.Code, res.Log)
+		require.Equal(t, querySub.Height, res.Height)
+		require.Equal(t, expected, res.Value)
+	}
+	checkSubspace(valExpSubEmpty)
+
 	// commit it, but still don't see on old version
 	cid = iavlStore.Commit()
 	qres = iavlStore.Query(query)
@@ -531,14 +541,16 @@ func TestIAVLStoreQuery(t *testing.T) {
 	require.Equal(t, uint32(0), qres.Code)
 	require.Equal(t, v1, qres.Value)
 
-	// and for the subspace
-	qres = iavlStore.Query(querySub)
-	require.Equal(t, uint32(0), qres.Code)
-	require.Equal(t, valExpSub1, qres.Value)
+	checkSubspace(valExpSubEmpty)
+	querySub.Height = cid.Version
+	checkSubspace(valExpSub1)
 
-	// modify
+	// The same committed prefix remains visible through a staged update,
+	// and remains queryable by its height after the update commits.
 	iavlStore.Set(k1, v3)
+	checkSubspace(valExpSub1)
 	cid = iavlStore.Commit()
+	checkSubspace(valExpSub1)
 
 	// query will return old values, as height is fixed
 	qres = iavlStore.Query(query)
@@ -555,10 +567,17 @@ func TestIAVLStoreQuery(t *testing.T) {
 	qres = iavlStore.Query(query2)
 	require.Equal(t, uint32(0), qres.Code)
 	require.Equal(t, v2, qres.Value)
-	// and for the subspace
+	querySub.Height = cid.Version
+	checkSubspace(valExpSub2)
+	iavlStore.Delete(k2)
+	checkSubspace(valExpSub2)
+	querySub.Height++
+	require.NotZero(t, iavlStore.Query(querySub).Code)
+	querySub.Height = 0
 	qres = iavlStore.Query(querySub)
-	require.Equal(t, uint32(0), qres.Code)
-	require.Equal(t, valExpSub2, qres.Value)
+	require.Zero(t, qres.Code)
+	require.Equal(t, cid.Version-1, qres.Height)
+	require.Equal(t, valExpSub1, qres.Value)
 
 	// default (height 0) will show latest -1
 	query0 := abci.RequestQuery{Path: "/key", Data: k1}

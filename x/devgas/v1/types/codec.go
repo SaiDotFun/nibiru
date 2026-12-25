@@ -4,18 +4,13 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/msgservice"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	authzcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/codec"
 )
 
 var (
 	amino = codec.NewLegacyAmino()
 
-	// ModuleCdc references the global erc20 module codec. Note, the codec
-	// should ONLY be used in certain instances of tests and for JSON encoding.
-	//
-	// The actual codec used for serialization should be provided to
-	// modules/erc20 and defined at the application level.
 	ModuleCdc = codec.NewProtoCodec(codectypes.NewInterfaceRegistry())
 
 	// AminoCdc is a amino codec created to support amino JSON compatible msgs.
@@ -52,7 +47,10 @@ func RegisterInterfaces(registry codectypes.InterfaceRegistry) {
 		&MsgUpdateParams{},
 	)
 
-	msgservice.RegisterMsgServiceDesc(registry, &_Msg_serviceDesc)
+	registry.RegisterImplementations((*tx.MsgResponse)(nil),
+		&MsgRegisterFeeShareResponse{}, &MsgCancelFeeShareResponse{},
+		&MsgUpdateFeeShareResponse{}, &MsgUpdateParamsResponse{},
+	)
 }
 
 // RegisterLegacyAminoCodec registers the necessary x/FeeShare interfaces and
