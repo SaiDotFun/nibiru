@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"time"
 
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
@@ -21,12 +22,11 @@ import (
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
-	upgradekeeper "github.com/NibiruChain/nibiru/v2/x/upgrade/keeper"
 )
 
 var Upgrades = upgrades.AllUpgrades
 
-func (app *NibiruApp) setupUpgrades() {
+func (app *NibiruApp) setupUpgrades(chainID string) {
 	// see https://github.com/cosmos/cosmos-sdk/blob/666c345ad23ddda9523cc5cd1b71187d91c26f34/simapp/upgrades.go#L35-L57
 	for _, subspace := range app.paramsKeeper.GetSubspaces() {
 		switch subspace.Name() {
@@ -47,12 +47,28 @@ func (app *NibiruApp) setupUpgrades() {
 		}
 	}
 
-	app.setUpgradeHandlers()
-	app.setUpgradeStoreLoaders()
+	activation, err := upgrades.FlatUpgrade(chainID)
+	if err != nil {
+		panic(err)
+	}
+	app.setUpgradeHandlers(chainID)
+	app.setUpgradeStoreLoaders(activation != nil)
 }
 
-func (app *NibiruApp) setUpgradeHandlers() {
+func (app *NibiruApp) setUpgradeHandlers(chainID string) {
 	for _, u := range Upgrades {
+		if u.FlatStore != nil {
+			if chainID != "" && !slices.Contains(u.FlatStore.ChainIDs, chainID) {
+				continue
+			}
+			// Only the selected flat store may execute this handler.
+			if _, flat := app.CommitMultiStore().(interface {
+				SetSnapshotHeader(int64, []byte, time.Time)
+			}); !flat {
+				continue
+			}
+			app.UpgradeKeeper.SetMandatoryUpgrade(u.UpgradeName)
+		}
 		handler := u.Handler.Handler(
 			app.ModuleManager,
 			app.Configurator(),
@@ -68,10 +84,10 @@ func (app *NibiruApp) setUpgradeHandlers() {
 	}
 }
 
-func (app *NibiruApp) setUpgradeStoreLoaders() {
+func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 	var upgradeInfo upgradetypes.Plan
 	// The isolated flat successor pins an unchanged layout from the committed plan.
-	if upgradekeeper.MandatoryFlatPlan == "" {
+	if !flatSuccessor && !app.UpgradeKeeper.HasMandatoryUpgrade() {
 		var err error
 		upgradeInfo, err = app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
 		if err != nil {

@@ -47,7 +47,7 @@ func TestMandatoryReplay(t *testing.T) {
 		State []string
 	}
 	var want []outcome
-	for _, test := range []string{"direct", "missing", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "broken-copy", "damaged-active", "past", "history-missing", "history-mismatch"} {
+	for _, test := range []string{"direct", "missing", "empty", "wrong-name", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "broken-copy", "damaged-active", "past", "history-missing", "history-mismatch"} {
 		t.Run(test, func(t *testing.T) {
 			home := t.TempDir()
 			r := n.in(filepath.Join(home, "data"))
@@ -77,6 +77,10 @@ func TestMandatoryReplay(t *testing.T) {
 			switch test {
 			case "missing":
 				move(file)
+			case "empty":
+				write(file, nil)
+			case "wrong-name":
+				write(file, []byte(`{"name":"other","height":8}`))
 			case "malformed":
 				write(file, []byte("{"))
 			case "stale":
@@ -118,6 +122,9 @@ func TestMandatoryReplay(t *testing.T) {
 				closeStore := open()
 				defer closeStore()
 				require.Equal(t, initial, r.app.LastCommitID())
+				restored, err := os.ReadFile(filepath.Join(r.dir, file))
+				require.NoError(t, err)
+				require.JSONEq(t, string(raw), string(restored))
 				for i := range 2 {
 					r.blocks(1)
 					r.checkMandatory()
@@ -130,12 +137,14 @@ func TestMandatoryReplay(t *testing.T) {
 				}
 			}
 			run()
+			write(file, []byte("{"))
 			switch test {
 			case "damaged-active":
 				damage()
 				r = n.in(r.dir)
 				r.t = t
 				run()
+				write(file, []byte("{"))
 			case "history-missing":
 				move("application.db")
 			case "history-mismatch":

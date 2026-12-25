@@ -26,6 +26,8 @@ type Upgrade struct {
 	// loads the upgraded binary. Leave this empty when the upgrade does not
 	// change the multistore layout.
 	StoreUpgrades store.StoreUpgrades
+	// FlatStore is nil for ordinary upgrades.
+	FlatStore *FlatActivation
 }
 
 var AllUpgrades = []Upgrade{

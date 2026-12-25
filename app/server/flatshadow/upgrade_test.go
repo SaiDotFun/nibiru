@@ -11,6 +11,7 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
@@ -150,5 +151,36 @@ func TestPlanRejectsIncompleteSource(t *testing.T) {
 		store.Commit()
 		_, err := committedPlan(db)
 		require.ErrorContains(t, err, "extra persistent stores")
+	}
+}
+
+// TestFlatReleaseLayout compares the release entry with the state committed by
+// a real application before any upgrade is proposed.
+func TestFlatReleaseLayout(t *testing.T) {
+	n := newNode(t)
+	defer n.db.Close()
+	n.blocks(1)
+	source, err := openSource(n.db, log.NewNopLogger())
+	require.NoError(t, err)
+	info, err := source.GetCommitInfo(source.last.Version)
+	require.NoError(t, err)
+	var stores []string
+	for _, store := range info.StoreInfos {
+		stores = append(stores, store.Name)
+	}
+	for _, entry := range upgrades.AllUpgrades {
+		if entry.FlatStore == nil {
+			continue
+		}
+		require.NoError(t, entry.ValidateFlatLayout(stores))
+		for _, chainID := range entry.FlatStore.ChainIDs {
+			u, err := upgrades.FlatUpgrade(chainID)
+			require.NoError(t, err)
+			require.Equal(t, &entry, u)
+		}
+		require.Error(t, entry.ValidateFlatLayout(stores[1:]))
+		changed := entry
+		changed.StoreUpgrades.Added = []string{"extra"}
+		require.Error(t, changed.ValidateFlatLayout(stores))
 	}
 }

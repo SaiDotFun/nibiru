@@ -27,6 +27,7 @@ import (
 )
 
 type Keeper struct {
+	mandatoryUpgrade   string
 	wasm               ContractAdapter
 	permissions        SudoKeeper
 	contractCode       func() []byte
@@ -57,6 +58,13 @@ func NewKeeper(skipUpgradeHeights map[int64]bool, storeKey storetypes.StoreKey, 
 		versionSetter:      vs,
 		authority:          authority,
 	}
+}
+
+// SetMandatoryUpgrade prevents local skip heights from bypassing the selected transition.
+func (k *Keeper) SetMandatoryUpgrade(name string) { k.mandatoryUpgrade = name }
+func (k Keeper) HasMandatoryUpgrade() bool        { return k.mandatoryUpgrade != "" }
+func (k Keeper) IsMandatoryUpgrade(name string) bool {
+	return k.HasMandatoryUpgrade() && k.mandatoryUpgrade == name
 }
 
 // SetVersionSetter sets the interface implemented by baseapp which allows setting baseapp's protocol version field

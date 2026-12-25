@@ -15,6 +15,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 )
 
@@ -61,9 +63,11 @@ func TestScheduled(t *testing.T) {
 		flat, err := start(switchAt)
 		require.NoError(t, err)
 		require.True(t, flat)
-		if kind == "missing" {
-			require.NoFileExists(t, path)
-		}
+		restored, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var got upgradetypes.Plan
+		require.NoError(t, json.Unmarshal(restored, &got))
+		require.Equal(t, plan, got)
 		flat, err = start()
 		require.NoError(t, err)
 		require.True(t, flat)
@@ -94,4 +98,39 @@ func TestScheduledJoin(t *testing.T) {
 	join, err = snapshotJoin(dir, true)
 	require.NoError(t, err)
 	require.False(t, join)
+}
+
+func TestActivationStaysIAVL(t *testing.T) {
+	for _, kind := range []string{"absent", "canceled", "replaced", "other-chain"} {
+		t.Run(kind, func(t *testing.T) {
+			n := newNode(t)
+			n.blocks(2)
+			plan := upgradetypes.Plan{Name: scheduledName, Height: switchAt}
+			if kind != "absent" {
+				n.schedule(plan)
+			}
+			n.blocks(1)
+			if kind == "canceled" || kind == "replaced" {
+				cache := n.app.CommitMultiStore().CacheMultiStore()
+				ctx := sdk.NewContext(cache, tmproto.Header{Height: n.height + 1, Time: n.time}, false, log.NewNopLogger())
+				n.app.UpgradeKeeper.ClearUpgradePlan(ctx)
+				cache.Write()
+				if kind == "replaced" {
+					plan.Height += 10
+					n.schedule(plan)
+				}
+			}
+			n.blocks(switchAt - 4)
+			require.NoError(t, n.db.Close())
+			chain := "nibiru-localnet-0"
+			if kind == "other-chain" {
+				chain = "other-chain-1"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(n.dir, upgradetypes.UpgradeInfoFilename), []byte("{"), 0600))
+			flat, err := ChooseActivation(t.Context(), n.dir, chain, false, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger())
+			require.NoError(t, err)
+			require.False(t, flat)
+			require.NoDirExists(t, filepath.Join(n.dir, "flat.db"))
+		})
+	}
 }
