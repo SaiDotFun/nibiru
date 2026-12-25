@@ -99,12 +99,13 @@ func TestJSONRPCID(t *testing.T) {
 		{`{"jsonrpc": "2.0", "method": "c", "id": "abc", "params": ["a", "10"]}`, false, types.JSONRPCStringID("abc")},
 		{`{"jsonrpc": "2.0", "method": "c", "id": 0, "params": ["a", "10"]}`, false, types.JSONRPCIntID(0)},
 		{`{"jsonrpc": "2.0", "method": "c", "id": 1, "params": ["a", "10"]}`, false, types.JSONRPCIntID(1)},
-		{`{"jsonrpc": "2.0", "method": "c", "id": 1.3, "params": ["a", "10"]}`, false, types.JSONRPCIntID(1)},
 		{`{"jsonrpc": "2.0", "method": "c", "id": -1, "params": ["a", "10"]}`, false, types.JSONRPCIntID(-1)},
 
 		// bad id
 		{`{"jsonrpc": "2.0", "method": "c", "id": {}, "params": ["a", "10"]}`, true, nil},
 		{`{"jsonrpc": "2.0", "method": "c", "id": [], "params": ["a", "10"]}`, true, nil},
+		{`{"jsonrpc": "2.0", "method": "c", "id": 1.3, "params": ["a", "10"]}`, true, nil},
+		{`{"jsonrpc": "2.0", "method": "c", "id": 1e20, "params": ["a", "10"]}`, true, nil},
 	}
 
 	for i, tt := range tests {
@@ -275,4 +276,15 @@ func TestRPCResponseCache(t *testing.T) {
 
 	res.Body.Close()
 	require.Nil(t, err, "reading from the body should not give back an error")
+}
+
+// The endpoint list builds links from the request Host.
+func TestListOfEndpointsEscapesHost(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
+	req.Host = `localhost"><b>host</b>`
+	rec := httptest.NewRecorder()
+	testMux().ServeHTTP(rec, req)
+
+	assert.NotContains(t, rec.Body.String(), "<b>")
+	assert.Contains(t, rec.Body.String(), "localhost&#34;&gt;&lt;b&gt;host")
 }

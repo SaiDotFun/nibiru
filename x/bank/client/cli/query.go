@@ -36,6 +36,7 @@ func GetQueryCmd() *cobra.Command {
 		GetBalancesCmd(),
 		GetSpendableBalancesCmd(),
 		GetCmdQueryTotalSupply(),
+		GetCmdDenomMetadata(),
 		GetCmdDenomsMetadata(),
 		GetCmdQuerySendEnabled(),
 	)
@@ -211,25 +212,14 @@ func GetSpendableBalancesCmd() *cobra.Command {
 	return cmd
 }
 
-// GetCmdDenomsMetadata defines the cobra command to query client denomination metadata.
-func GetCmdDenomsMetadata() *cobra.Command {
+// GetCmdDenomMetadata queries the client metadata of one coin denomination.
+func GetCmdDenomMetadata() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "denom-metadata",
-		Short: "Query the client metadata for coin denominations",
-		Long: strings.TrimSpace(
-			fmt.Sprintf(`Query the client metadata for all the registered coin denominations
-
-Example:
-  To query for the client metadata of all coin denominations use:
-  $ %s query %s denom-metadata
-
-To query for the client metadata of a specific coin denomination use:
-  $ %s query %s denom-metadata --denom=[denom]
-`,
-				version.AppName, types.ModuleName, version.AppName, types.ModuleName,
-			),
-		),
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:     "denom-metadata [denom]",
+		Short:   "Query the client metadata for one coin denomination",
+		Example: fmt.Sprintf("  $ %s query %s denom-metadata unibi", version.AppName, types.ModuleName),
+		Args:    cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			clientCtx, err := client.GetClientQueryContext(cmd)
 			if err != nil {
 				return err
@@ -239,19 +229,19 @@ To query for the client metadata of a specific coin denomination use:
 			if err != nil {
 				return err
 			}
-
-			queryClient := types.NewQueryClient(clientCtx)
-
-			if denom == "" {
-				res, err := queryClient.DenomsMetadata(cmd.Context(), &types.QueryDenomsMetadataRequest{})
-				if err != nil {
-					return err
+			if len(args) == 1 {
+				if denom != "" {
+					return fmt.Errorf("give the denom as an argument or with --%s, not both", FlagDenom)
 				}
-
-				return clientCtx.PrintProto(res)
+				denom = args[0]
+			}
+			if denom == "" {
+				return fmt.Errorf("a denom is required; use denoms-metadata to list all denoms")
 			}
 
-			res, err := queryClient.DenomMetadata(cmd.Context(), &types.QueryDenomMetadataRequest{Denom: denom})
+			res, err := types.NewQueryClient(clientCtx).DenomMetadata(
+				cmd.Context(), &types.QueryDenomMetadataRequest{Denom: denom},
+			)
 			if err != nil {
 				return err
 			}
@@ -261,7 +251,43 @@ To query for the client metadata of a specific coin denomination use:
 	}
 
 	cmd.Flags().String(FlagDenom, "", "The specific denomination to query client metadata for")
+	_ = cmd.Flags().MarkDeprecated(FlagDenom, "pass the denom as an argument")
 	flags.AddQueryFlagsToCmd(cmd)
+
+	return cmd
+}
+
+// GetCmdDenomsMetadata lists the client metadata of coin denominations by page.
+func GetCmdDenomsMetadata() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "denoms-metadata",
+		Short:   "List the client metadata for all coin denominations, one page at a time",
+		Example: fmt.Sprintf("  $ %s query %s denoms-metadata --limit 20", version.AppName, types.ModuleName),
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			clientCtx, err := client.GetClientQueryContext(cmd)
+			if err != nil {
+				return err
+			}
+
+			pageReq, err := client.ReadPageRequest(cmd.Flags())
+			if err != nil {
+				return err
+			}
+
+			res, err := types.NewQueryClient(clientCtx).DenomsMetadata(
+				cmd.Context(), &types.QueryDenomsMetadataRequest{Pagination: pageReq},
+			)
+			if err != nil {
+				return err
+			}
+
+			return clientCtx.PrintProto(res)
+		},
+	}
+
+	flags.AddQueryFlagsToCmd(cmd)
+	flags.AddPaginationFlagsToCmd(cmd, "denom metadata")
 
 	return cmd
 }
@@ -351,7 +377,7 @@ Getting all entries:
 			),
 		),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			reqPag, err := client.ReadPageRequest(client.MustFlagSetWithPageKeyDecoded(cmd.Flags()))
+			reqPag, err := client.ReadPageRequest(cmd.Flags())
 			if err != nil {
 				return err
 			}

@@ -25,6 +25,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/node"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/tmservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -427,7 +428,7 @@ func NewNibiruApp(
 
 	app.ModuleManager.RegisterInvariants(app.crisisKeeper)
 
-	app.setupUpgrades()
+	app.setupUpgrades(cast.ToString(appOpts.Get(flags.FlagChainID)))
 
 	// add test gRPC service for testing gRPC queries in isolation
 	testdata.RegisterQueryServer(app.GRPCQueryRouter(), testdata.QueryImpl{})

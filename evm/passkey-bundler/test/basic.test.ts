@@ -217,6 +217,9 @@ test("sqlite store persists userOp records and receipts", async () => {
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+// These tests only parse the config, so nothing creates this file.
+const UNUSED_DB_URL = `sqlite:${path.join(os.tmpdir(), "passkey-bundler-unused.sqlite")}`
+
 test("testnet mode defaults authRequired=true and requires API keys", () => {
   const entryPoint = "0x" + "11".repeat(20)
   const privateKey = "0x" + "22".repeat(32)
@@ -226,7 +229,7 @@ test("testnet mode defaults authRequired=true and requires API keys", () => {
       BUNDLER_MODE: "testnet",
       ENTRY_POINT: entryPoint,
       BUNDLER_PRIVATE_KEY: privateKey,
-      DB_URL: "sqlite:./data/bundler.sqlite",
+      DB_URL: UNUSED_DB_URL,
     },
     () => {
       assert.throws(
@@ -246,11 +249,26 @@ test("testnet mode respects BUNDLER_REQUIRE_AUTH=false", () => {
       BUNDLER_MODE: "testnet",
       ENTRY_POINT: entryPoint,
       BUNDLER_PRIVATE_KEY: privateKey,
-      DB_URL: "sqlite:./data/bundler.sqlite",
+      DB_URL: UNUSED_DB_URL,
       BUNDLER_REQUIRE_AUTH: "false",
     },
     () => loadConfig(),
   )
 
   assert.equal(config.authRequired, false)
+})
+
+test("a misspelled boolean is an error, not the default", () => {
+  for (const name of ["BUNDLER_REQUIRE_AUTH", "ENABLE_PASSKEY_HELPERS", "VALIDATION_ENABLED"]) {
+    withBundlerEnv(
+      {
+        ENTRY_POINT: "0x" + "11".repeat(20),
+        BUNDLER_PRIVATE_KEY: "0x" + "22".repeat(32),
+        [name]: "flase",
+      },
+      () => {
+        assert.throws(() => loadConfig(), new RegExp(`${name} must be true or false, got "flase"`))
+      },
+    )
+  }
 })

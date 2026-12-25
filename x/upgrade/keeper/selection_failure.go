@@ -133,7 +133,7 @@ func (k Keeper) setSelectionFailure(ctx sdk.Context, failure SelectionFailure) {
 // TrySelectExecutionHeight leaves an unexpected deterministic contract failure
 // visible but terminal for that request. Unknown host errors propagate to the
 // caller, which must stop before committing rather than invent a failed plan.
-func (k Keeper) TrySelectExecutionHeight(ctx sdk.Context) error {
+func (k *Keeper) TrySelectExecutionHeight(ctx sdk.Context) error {
 	if !k.ContractActive(ctx) {
 		return nil
 	}
@@ -157,6 +157,7 @@ func (k Keeper) TrySelectExecutionHeight(ctx sdk.Context) error {
 	if seconds < 0 || uint64(seconds) < target.TargetTimeUnixNanos/1_000_000_000 ||
 		(uint64(seconds) == target.TargetTimeUnixNanos/1_000_000_000 &&
 			uint64(ctx.BlockTime().Nanosecond()) < target.TargetTimeUnixNanos%1_000_000_000) {
+		k.reportTargetSpace(ctx, *target)
 		return nil
 	}
 	category, err := attemptHeightSelection(ctx, k.SelectExecutionHeight)

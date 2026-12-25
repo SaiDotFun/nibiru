@@ -43,7 +43,9 @@ func (s *GRPCServer) OnStart() error {
 	}
 
 	s.listener = ln
-	s.server = grpc.NewServer()
+	// Stop waits for running requests, so that the caller can close the
+	// application's database afterwards.
+	s.server = grpc.NewServer(grpc.WaitForHandlers(true))
 	types.RegisterABCIServer(s.server, &gRPCApplication{s.app})
 
 	s.Logger.Info("Listening", "proto", s.proto, "addr", s.addr)

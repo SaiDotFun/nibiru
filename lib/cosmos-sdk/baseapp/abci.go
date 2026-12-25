@@ -21,7 +21,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
@@ -125,15 +125,21 @@ func (app *BaseApp) InitChain(req abci.RequestInitChain) (res abci.ResponseInitC
 
 // Info implements the ABCI interface.
 func (app *BaseApp) Info(req abci.RequestInfo) abci.ResponseInfo {
-	lastCommitID := app.cms.LastCommitID()
+	app.commitInfoMu.RLock()
+	defer app.commitInfoMu.RUnlock()
+	return app.info()
+}
 
-	return abci.ResponseInfo{
-		Data:             app.name,
-		Version:          app.version,
-		AppVersion:       app.appVersion,
-		LastBlockHeight:  lastCommitID.Version,
-		LastBlockAppHash: lastCommitID.Hash,
+// info requires commitInfoMu. A state-sync target starts empty. Do not
+// advertise the snapshot until all of its extensions have loaded.
+func (app *BaseApp) info() abci.ResponseInfo {
+	response := abci.ResponseInfo{Data: app.name, Version: app.version, AppVersion: app.appVersion}
+	if !app.restoring {
+		id := app.cms.LastCommitID()
+		response.LastBlockHeight = id.Version
+		response.LastBlockAppHash = id.Hash
 	}
+	return response
 }
 
 // FilterPeerByAddrPort filters peers by address/port.
@@ -157,15 +163,20 @@ func (app *BaseApp) FilterPeerByID(info string) abci.ResponseQuery {
 // BeginBlock implements the ABCI application interface.
 func (app *BaseApp) BeginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
 	res = app.beginBlock(req)
+	if err := app.listenBeginBlock(req, res); err != nil {
+		panic(err)
+	}
+	return res
+}
 
-	// call the hooks with the BeginBlock messages
+// listenBeginBlock calls the hooks with the BeginBlock messages.
+func (app *BaseApp) listenBeginBlock(req sdk.RequestBeginBlock, res sdk.ResponseBeginBlock) error {
 	for _, streamingListener := range app.abciListeners {
 		if err := streamingListener.ListenBeginBlock(app.deliverState.ctx, req, res); err != nil {
-			panic(fmt.Errorf("BeginBlock listening hook failed, height: %d, err: %w", req.Header.Height, err))
+			return fmt.Errorf("BeginBlock listening hook failed, height: %d, err: %w", req.Header.Height, err)
 		}
 	}
-
-	return res
+	return nil
 }
 
 // beginBlock sets up the block's deliver state and runs the BeginBlocker. It
@@ -207,12 +218,9 @@ func (app *BaseApp) beginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBegin
 		WithConsensusParams(app.GetConsensusParams(app.deliverState.ctx))
 
 	if app.checkState != nil {
-		checkCtx := app.checkState.ctx.
+		app.checkState.ctx = app.checkState.ctx.
 			WithBlockGasMeter(gasMeter).
 			WithHeaderHash(req.Hash)
-		app.checkCtxMu.Lock()
-		app.checkState.ctx = checkCtx
-		app.checkCtxMu.Unlock()
 	}
 
 	if app.beginBlocker != nil {
@@ -486,10 +494,7 @@ func (app *BaseApp) Commit() sdk.ResponseCommit {
 	header := app.deliverState.ctx.BlockHeader()
 	retainHeight := app.GetBlockRetentionHeight(header.Height)
 
-	rms, ok := app.cms.(*rootmulti.Store)
-	if ok {
-		rms.SetCommitHeader(header)
-	}
+	app.cms.SetCommitHeader(header)
 
 	// Write the DeliverTx state into branched storage and commit the MultiStore.
 	// The write to the DeliverTx state writes all state transitions to the root
@@ -497,6 +502,7 @@ func (app *BaseApp) Commit() sdk.ResponseCommit {
 	app.deliverState.ms.Write()
 	app.commitInfoMu.Lock()
 	commitID := app.cms.Commit()
+	app.committedHeader = header
 	app.committedNextBlockWait = app.nextBlockCommitWait()
 	app.commitInfoMu.Unlock()
 
@@ -591,11 +597,6 @@ func (app *BaseApp) query(ctx context.Context, req abci.RequestQuery) (res abci.
 		}
 	}()
 
-	// when a client did not provide a query height, manually inject the latest
-	if req.Height == 0 {
-		req.Height = app.LastBlockHeight()
-	}
-
 	telemetry.IncrCounter(1, "query", "count")
 	telemetry.IncrCounter(1, "query", route)
 	defer telemetry.MeasureSince(time.Now(), route)
@@ -618,6 +619,9 @@ func (app *BaseApp) query(ctx context.Context, req abci.RequestQuery) (res abci.
 	switch path[0] {
 	case QueryPathApp:
 		// "/app" prefix for special application queries
+		if req.Height == 0 {
+			req.Height = app.Info(abci.RequestInfo{}).LastBlockHeight
+		}
 		return handleQueryApp(app, path, req)
 
 	case QueryPathStore:
@@ -707,9 +711,22 @@ func (app *BaseApp) OfferSnapshot(req abci.RequestOfferSnapshot) abci.ResponseOf
 		return abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_REJECT}
 	}
 
-	err = app.snapshotManager.Restore(snapshot)
+	app.rawQueryMu.Lock()
+	defer app.rawQueryMu.Unlock()
+	// Drain in-flight checks before any chunks can reach the restore worker.
+	app.checkStateMu.Lock()
+	defer app.checkStateMu.Unlock()
+	app.commitInfoMu.Lock()
+	defer app.commitInfoMu.Unlock()
+	// Only an unfinished restore can start over. Info keeps reporting committed state.
+	if !app.restoring && app.LastBlockHeight() != 0 {
+		app.logger.Error("cannot restore a snapshot over committed state")
+		return abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_ABORT}
+	}
+	err = app.snapshotManager.RestoreWithAppHash(snapshot, req.AppHash)
 	switch {
 	case err == nil:
+		app.restoring = true
 		return abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_ACCEPT}
 
 	case errors.Is(err, snapshottypes.ErrUnknownFormat):
@@ -745,14 +762,21 @@ func (app *BaseApp) ApplySnapshotChunk(req abci.RequestApplySnapshotChunk) abci.
 		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ABORT}
 	}
 
+	app.checkStateMu.Lock()
+	defer app.checkStateMu.Unlock()
 	app.commitInfoMu.Lock()
 	defer app.commitInfoMu.Unlock()
 	complete, err := app.snapshotManager.RestoreChunk(req.Chunk)
 	switch {
 	case err == nil:
-		if complete && app.restoreCommitWait != nil {
-			app.restoreCommitWait()
-			app.committedNextBlockWait = app.nextBlockCommitWait()
+		if complete {
+			app.resetCheckStateFromStore()
+			if app.restoreCommitWait != nil {
+				app.restoreCommitWait()
+				app.committedNextBlockWait = app.nextBlockCommitWait()
+			}
+			// Keep the gate closed after a failure or between retry attempts.
+			app.restoring = false
 		}
 		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}
 
@@ -769,6 +793,10 @@ func (app *BaseApp) ApplySnapshotChunk(req abci.RequestApplySnapshotChunk) abci.
 			RejectSenders: []string{req.Sender},
 		}
 
+	case errors.Is(err, snapshottypes.ErrInvalidSnapshot):
+		app.logger.Error("invalid snapshot; rejecting it to try another", "err", err)
+		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_REJECT_SNAPSHOT}
+
 	default:
 		app.logger.Error("failed to restore snapshot", "err", err)
 		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ABORT}
@@ -781,6 +809,7 @@ func (app *BaseApp) handleQueryGRPC(ctx context.Context, handler queryTransportH
 		return sdkerrors.QueryResult(err, app.trace)
 	}
 
+	req.Height = queryCtx.BlockHeight()
 	res, err := handler(sdk.WrapExternalQueryContext(ctx, queryCtx.WithContext(ctx)), req)
 	if err != nil {
 		res = sdkerrors.QueryResult(gRPCErrorToSDKError(err), app.trace)
@@ -835,6 +864,14 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 		return sdk.Context{}, err
 	}
 
+	// Open the query version and read its header under the same lock used
+	// to publish commits and restored snapshots. CheckTx can be on a different block.
+	app.commitInfoMu.RLock()
+	defer app.commitInfoMu.RUnlock()
+
+	if app.restoring {
+		return sdk.Context{}, sdkerrors.Wrap(sdkerrors.ErrInvalidHeight, "snapshot restore is incomplete")
+	}
 	// use custom query multistore if provided
 	qms := app.qms
 	if qms == nil {
@@ -867,7 +904,18 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 			)
 	}
 
-	cacheMS, err := qms.CacheMultiStoreWithVersion(height)
+	var (
+		cacheMS sdk.CacheMultiStore
+		info    *storetypes.CommitInfo
+		err     error
+	)
+	if routed, ok := qms.(interface {
+		HistoricalView(int64) (sdk.CacheMultiStore, *storetypes.CommitInfo, error)
+	}); ok && height != lastBlockHeight {
+		cacheMS, info, err = routed.HistoricalView(height)
+	} else {
+		cacheMS, err = qms.CacheMultiStoreWithVersion(height)
+	}
 	if err != nil {
 		return sdk.Context{},
 			sdkerrors.Wrapf(
@@ -876,22 +924,18 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 			)
 	}
 
-	app.checkCtxMu.RLock()
-	checkCtx := app.checkState.ctx
-	app.checkCtxMu.RUnlock()
-
 	// branch the commit-multistore for safety
-	ctx := sdk.NewContext(cacheMS, checkCtx.BlockHeader(), true, app.logger).
+	ctx := sdk.NewContext(cacheMS, app.committedHeader, true, app.logger).
 		WithMinGasPrices(app.minGasPrices).
 		WithBlockHeight(height)
 
-	if height != lastBlockHeight {
-		rms, ok := app.cms.(*rootmulti.Store)
-		if ok {
-			cInfo, err := rms.GetCommitInfo(height)
-			if cInfo != nil && err == nil {
-				ctx = ctx.WithBlockTime(cInfo.Timestamp)
-			}
+	// Restored state can lack a block time until the next block.
+	if info != nil {
+		ctx = ctx.WithBlockTime(info.Timestamp)
+	} else if height != lastBlockHeight || ctx.BlockTime().IsZero() {
+		cInfo, err := app.cms.GetCommitInfo(height)
+		if cInfo != nil && err == nil {
+			ctx = ctx.WithBlockTime(cInfo.Timestamp)
 		}
 	}
 
@@ -922,6 +966,10 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 func (app *BaseApp) GetBlockRetentionHeight(commitHeight int64) int64 {
 	// pruning is disabled if minRetainBlocks is zero
 	if app.minRetainBlocks == 0 {
+		return 0
+	}
+
+	if replay, ok := app.cms.(interface{ RetainReplayBlocks() bool }); ok && replay.RetainReplayBlocks() {
 		return 0
 	}
 
@@ -968,6 +1016,11 @@ func (app *BaseApp) GetBlockRetentionHeight(commitHeight int64) int64 {
 		return 0
 	}
 
+	// A finished comparison still leaves the imported state as the
+	// repair source. Keep its validator set and every later block.
+	if replay, ok := app.cms.(interface{ ReplayBaseHeight() int64 }); ok {
+		retentionHeight = minNonZero(retentionHeight, replay.ReplayBaseHeight())
+	}
 	return retentionHeight
 }
 
@@ -1005,6 +1058,25 @@ func handleQueryApp(app *BaseApp, path []string, req abci.RequestQuery) abci.Res
 				Value:     []byte(app.version),
 			}
 
+		case "restored":
+			// State sync asks this after a restart, see Reactor.Sync in bft/statesync.
+			// The value is the height and app hash of a complete restore.
+			store, ok := app.cms.(interface {
+				RestoredCommit() (storetypes.CommitID, error)
+			})
+			if !ok {
+				return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrLogic, "the store keeps no restore record"), app.trace)
+			}
+			id, err := store.RestoredCommit()
+			if err != nil {
+				return sdkerrors.QueryResult(sdkerrors.Wrap(err, "read the restore record"), app.trace)
+			}
+			return abci.ResponseQuery{
+				Codespace: sdkerrors.RootCodespace,
+				Height:    req.Height,
+				Value:     append(sdk.Uint64ToBigEndian(uint64(id.Version)), id.Hash...),
+			}
+
 		default:
 			return sdkerrors.QueryResult(sdkerrors.Wrapf(sdkerrors.ErrUnknownRequest, "unknown query: %s", path), app.trace)
 		}
@@ -1018,6 +1090,23 @@ func handleQueryApp(app *BaseApp, path []string, req abci.RequestQuery) abci.Res
 }
 
 func handleQueryStore(app *BaseApp, path []string, req abci.RequestQuery) abci.ResponseQuery {
+	app.rawQueryMu.RLock()
+	defer app.rawQueryMu.RUnlock()
+	app.commitInfoMu.RLock()
+	if app.restoring {
+		app.commitInfoMu.RUnlock()
+		return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrInvalidHeight, "snapshot restore is incomplete"), app.trace)
+	}
+	if req.Height == 0 {
+		req.Height = app.LastBlockHeight()
+	}
+	// Prefix scans use an immutable version. Key proofs still consult the
+	// current commit metadata in rootmulti, so keep those synchronized.
+	if req.Height > 0 && len(path) == 3 && path[2] == "subspace" {
+		app.commitInfoMu.RUnlock()
+	} else {
+		defer app.commitInfoMu.RUnlock()
+	}
 	// "/store" prefix for store queries
 	queryable, ok := app.cms.(sdk.Queryable)
 	if !ok {
