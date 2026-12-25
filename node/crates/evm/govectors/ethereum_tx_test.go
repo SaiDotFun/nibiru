@@ -20,8 +20,10 @@ import (
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
 	"github.com/NibiruChain/nibiru/v2/evm/precompile"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
 
 // ethTxRecord is one `MsgEthereumTx`, from after the ante handler to its
@@ -90,6 +92,18 @@ func newEthRecorder(t *testing.T) *ethRecorder {
 	e := &ethRecorder{runner: newRunner(t), key: key, sender: crypto.PubkeyToAddress(key.PublicKey)}
 	e.fund(e.sender, nibi(1_000_000))
 	e.account(e.sender, 0, nil)
+
+	// The keeper reads the coinbase from the proposer, and genesis makes a random one.
+	validator, err := stakingtypes.NewValidator(e.cfg.BlockCoinbase.Bytes(),
+		ed25519.GenPrivKeyFromSecret([]byte("proposer")).PubKey(), stakingtypes.Description{})
+	require.NoError(t, err)
+	e.deps.App.StakingKeeper.SetValidator(e.ctx, validator)
+	require.NoError(t, e.deps.App.StakingKeeper.SetValidatorByConsAddr(e.ctx, validator))
+	proposer, err := validator.GetConsAddr()
+	require.NoError(t, err)
+	header := e.ctx.BlockHeader()
+	header.ProposerAddress = proposer
+	e.ctx = e.ctx.WithBlockHeader(header)
 	return e
 }
 

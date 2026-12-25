@@ -40,7 +40,6 @@ type Suite struct {
 	anteHandler sdk.AnteHandler
 	ctx         sdk.Context
 	clientCtx   client.Context
-	txBuilder   client.TxBuilder
 }
 
 // SetupTest setups a new test, with new app, context, and anteHandler.
