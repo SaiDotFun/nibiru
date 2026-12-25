@@ -34,8 +34,9 @@ func SimulateMsgUpdateParams(r *rand.Rand, _ sdk.Context, _ []simtypes.Account) 
 	// use the default gov module account address as authority
 	var authority sdk.AccAddress = address.Module("gov")
 
+	// Keep the default bond denom. The staking pools hold it, so slashing would
+	// panic under any other denom.
 	params := types.DefaultParams()
-	params.BondDenom = simtypes.RandStringOfLength(r, 10)
 	params.HistoricalEntries = uint32(simtypes.RandIntBetween(r, 0, 1000))
 	params.MaxEntries = uint32(simtypes.RandIntBetween(r, 1, 1000))
 	params.MaxValidators = uint32(simtypes.RandIntBetween(r, 1, 1000))
