@@ -149,3 +149,16 @@ func TestActivationPrunedNoPlan(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, height)
 }
+
+func TestActivationSnapshotFloor(t *testing.T) {
+	n := newNode(t)
+	defer n.db.Close()
+	n.blocks(2)
+	// Model a restored node that has only the current commit metadata.
+	require.NoError(t, n.db.Delete([]byte("s/1")))
+	source, err := openSource(n.db, log.NewNopLogger())
+	require.NoError(t, err)
+	height, err := authorize(n.dir, source, nil)
+	require.NoError(t, err)
+	require.Zero(t, height)
+}

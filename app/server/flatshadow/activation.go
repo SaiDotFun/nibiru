@@ -42,6 +42,15 @@ func authorizeActivation(dir string, source stoppedApp, u *upgrades.Upgrade) (in
 		if h == 0 {
 			return 0, nil
 		}
+		// A snapshot restore starts with a single rootmulti commit. Missing
+		// older metadata ends the optional search, never a required lookup.
+		present, err := source.db.Has([]byte(fmt.Sprintf("s/%d", h)))
+		if err != nil {
+			return 0, err
+		}
+		if !present {
+			return 0, nil
+		}
 		plan, err = planAt(source.db, h)
 		if errors.Is(err, iavl.ErrVersionDoesNotExist) {
 			return 0, nil
