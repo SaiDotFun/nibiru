@@ -317,7 +317,7 @@ func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 		if !embedded {
 			return fmt.Errorf("scheduled flat upgrade requires embedded consensus")
 		}
-		flat, err = flatshadow.ChooseActivation(stopCtx, dataDir, chainID, ctx.Config.StateSync.Enable, openApp, ctx.Logger)
+		flat, err = flatshadow.ChooseActivation(stopCtx, dataDir, chainID, ctx.Config.StateSync.Enable, openApp, ctx.Logger, func(first int64) error { return checkFlatReplay(ctx.Config, first) })
 		if flat && err == nil {
 			ctx.Viper.Set(flatshadow.OldHeightsFlag, true)
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/cockroachdb/pebble"
@@ -48,11 +49,7 @@ func ScheduledEnabled() bool {
 	return false
 }
 
-func ChooseScheduled(ctx context.Context, dataDir string, stateSync bool, skipped []int, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
-	return ChooseActivation(ctx, dataDir, "nibiru-localnet-0", stateSync, openApp, logger)
-}
-
-func ChooseActivation(ctx context.Context, dataDir, chainID string, stateSync bool, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
+func ChooseActivation(ctx context.Context, dataDir, chainID string, stateSync bool, openApp func() (dbm.DB, error), logger log.Logger, checkReplay func(int64) error) (bool, error) {
 	u, err := upgrades.FlatUpgrade(chainID)
 	if err != nil {
 		return false, err
@@ -63,7 +60,7 @@ func ChooseActivation(ctx context.Context, dataDir, chainID string, stateSync bo
 	if join, err := snapshotJoin(dataDir, stateSync); join || err != nil {
 		return join, err
 	}
-	return chooseStore(ctx, dataDir, 0, true, openApp, logger, u)
+	return chooseStore(ctx, dataDir, 0, true, openApp, logger, u, checkReplay)
 }
 
 // A new state-sync peer has no IAVL upgrade to execute. Never mistake a
@@ -123,10 +120,10 @@ func ChooseStore(
 	ctx context.Context, dataDir string, height int64, compare bool,
 	openApp func() (dbm.DB, error), logger log.Logger,
 ) (flat bool, err error) {
-	return chooseStore(ctx, dataDir, height, compare, openApp, logger, nil)
+	return chooseStore(ctx, dataDir, height, compare, openApp, logger, nil, nil)
 }
 
-func chooseStore(ctx context.Context, dataDir string, height int64, compare bool, openApp func() (dbm.DB, error), logger log.Logger, activation *upgrades.Upgrade) (flat bool, err error) {
+func chooseStore(ctx context.Context, dataDir string, height int64, compare bool, openApp func() (dbm.DB, error), logger log.Logger, activation *upgrades.Upgrade, checkReplay func(int64) error) (flat bool, err error) {
 	s := &Shadow{dataDir: dataDir, logger: logger.With("module", "flatswitch")}
 	if err := os.RemoveAll(s.path(discardedName)); err != nil {
 		return false, err
@@ -146,12 +143,9 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 		if statErr != nil {
 			return false, statErr
 		}
-		asked, statErr := s.replacementAsked()
-		if statErr != nil {
-			return false, statErr
-		}
-		if err != nil || used && recorded == 0 && !asked {
-			if recoverErr := s.recoverUnreadable(used, activation); recoverErr != nil {
+		// A missing mount or a temporary open error is not corruption.
+		if err != nil && pebble.IsCorruptionError(err) {
+			if recoverErr := s.recoverUnreadable(used, activation, checkReplay); recoverErr != nil {
 				return false, errors.Join(err, recoverErr)
 			}
 			recorded, err = 0, nil
@@ -263,6 +257,9 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 	if err != nil && activation != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
+		}
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EIO) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS) {
+			return false, err
 		}
 		// An interrupted import can resume. A bad or unowned copy cannot.
 		found, statErr := exists(s.path(flatName))
@@ -588,7 +585,14 @@ func (s *Shadow) preserveCopy(active bool) error {
 		}
 		defer lock.Close()
 	}
-	saved, err := os.MkdirTemp(s.dataDir, "flat-rejected-")
+	saved := filepath.Join(s.dataDir, "flat-rejected")
+	if active {
+		saved = filepath.Join(s.dataDir, "flat-rejected-active")
+	}
+	err = os.Mkdir(saved, 0700)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("previous rejected copy retained at %s, refusing repeated rebuild", saved)
+	}
 	if err != nil {
 		return err
 	}
@@ -619,7 +623,7 @@ func (s *Shadow) preserveCopy(active bool) error {
 
 // A damaged database can fail before its switch record can be read. Require
 // the retained source and the committed upgrade before moving any files.
-func (s *Shadow) recoverUnreadable(active bool, activation *upgrades.Upgrade) (err error) {
+func (s *Shadow) recoverUnreadable(active bool, activation *upgrades.Upgrade, checkReplay func(int64) error) (err error) {
 	db, err := OpenFrozen(s.dataDir)
 	if err != nil {
 		return fmt.Errorf("missing retained IAVL recovery source: %w", err)
@@ -633,8 +637,13 @@ func (s *Shadow) recoverUnreadable(active bool, activation *upgrades.Upgrade) (e
 	if err != nil {
 		return err
 	}
-	if height == 0 {
+	if height == 0 && (active || source.last.Version == 0) {
 		return errors.New("no verified pre-upgrade state for flat recovery")
+	}
+	if active && checkReplay != nil {
+		if err := checkReplay(height); err != nil {
+			return err
+		}
 	}
 	return s.preserveCopy(active)
 }

@@ -3,11 +3,14 @@
 package flatshadow
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"syscall"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	dbm "github.com/cometbft/cometbft-db"
 )
 
 const scheduledName = "e2e-x-upgrade-next"
@@ -29,4 +32,8 @@ func authorize(dir string, source stoppedApp, _ []int) (int64, error) {
 		return 0, err
 	}
 	return authorizeActivation(dir, source, u)
+}
+
+func ChooseScheduled(ctx context.Context, dataDir string, stateSync bool, _ []int, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
+	return ChooseActivation(ctx, dataDir, "nibiru-localnet-0", stateSync, openApp, logger, nil)
 }

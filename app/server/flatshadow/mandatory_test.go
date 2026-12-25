@@ -4,6 +4,7 @@ package flatshadow
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -149,6 +150,14 @@ func TestMandatoryReplay(t *testing.T) {
 			switch test {
 			case "damaged-active":
 				damage()
+				gap := errors.New("missing replay block")
+				_, err := ChooseActivation(t.Context(), r.dir, "nibiru-localnet-0", false, nil, log.NewNopLogger(), func(h int64) error {
+					require.EqualValues(t, switchAt, h)
+					return gap
+				})
+				require.ErrorIs(t, err, gap)
+				require.DirExists(t, filepath.Join(r.dir, "flat.db"))
+				require.NoDirExists(t, filepath.Join(r.dir, "flat-rejected-active"))
 				r = n.in(r.dir)
 				r.t = t
 				run()

@@ -4,7 +4,6 @@ package flatshadow
 
 import (
 	"encoding/json"
-	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +16,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 )
@@ -128,7 +128,7 @@ func TestActivationStaysIAVL(t *testing.T) {
 				chain = "other-chain-1"
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(n.dir, upgradetypes.UpgradeInfoFilename), []byte("{"), 0600))
-			flat, err := ChooseActivation(t.Context(), n.dir, chain, false, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger())
+			flat, err := ChooseActivation(t.Context(), n.dir, chain, false, func() (dbm.DB, error) { return dbm.NewDB("application", engine, n.dir) }, log.NewNopLogger(), nil)
 			require.NoError(t, err)
 			require.False(t, flat)
 			require.NoDirExists(t, filepath.Join(n.dir, "flat.db"))

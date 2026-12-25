@@ -152,3 +152,38 @@ func rollbackTarget(cfg *cmtcfg.Config) (height int64, err error) {
 	}
 	return last - 1, nil
 }
+
+// checkFlatReplay verifies the local block range before isolating a damaged
+// active store. Consensus still verifies app hashes during the handshake.
+func checkFlatReplay(cfg *cmtcfg.Config, first int64) (err error) {
+	for _, name := range []string{"blockstore", "state"} {
+		if !cmtos.FileExists(filepath.Join(cfg.DBDir(), name+".db")) {
+			return fmt.Errorf("missing %s for recovery at %d", name, first)
+		}
+	}
+	blockDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, blockDB.Close()) }()
+	stateDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "state", Config: cfg})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, stateDB.Close()) }()
+	blocks := store.NewBlockStore(blockDB)
+	state, err := sm.NewStore(stateDB, sm.StoreOptions{}).Load()
+	if err != nil {
+		return err
+	}
+	last := blocks.Height()
+	if state.IsEmpty() || first < blocks.Base() || last < first || last < state.LastBlockHeight || last > state.LastBlockHeight+1 {
+		return fmt.Errorf("replay from %d unavailable with blocks %d..%d and state %d", first, blocks.Base(), last, state.LastBlockHeight)
+	}
+	for h := first; h <= last; h++ {
+		if blocks.LoadBlock(h) == nil {
+			return fmt.Errorf("missing replay block %d", h)
+		}
+	}
+	return nil
+}
