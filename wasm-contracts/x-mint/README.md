@@ -45,12 +45,48 @@ overrides that input for calculation, so callers looking for the actual
 supply should omit it. The fixed gRPC queries pass the bank snapshot in
 this field because they run without callbacks.
 
-## Daily Issuance
+## Issuance Every 3,600 Blocks
 
-Only the chain adapter can execute `after_epoch_end`. For a daily epoch the
-contract handles pauses, evaluates the polynomial at the current period,
-and divides the period budget by the number of eligible days. It truncates
-the provision to whole unibi before calculating payouts.
+Only the chain adapter can execute `harvest` and `after_epoch_end`.
+Every 3,600 blocks, after the epoch module runs, the adapter passes
+the current day number, elapsed nanoseconds and duration. The daily
+callback settles the remainder even if the height falls between harvests.
+On a boundary block the new day has zero elapsed time, so mint skips the
+intermediate call. Midday activation includes time since the day started.
+The daily scheduler still advances once after a long halt.
+
+The first enabled harvest fixes the day's polynomial and distribution.
+Compute the three daily budgets in whole unibi using the native truncation
+rules. For each budget B, pay the difference between the cumulative amounts
+at the new and previous positions, each rounded down. A day worth 103
+unibi split 30, 30 and 43 pays 24 by quarter-day, 76 by three quarters
+and 103 by close. The new issuance is the sum of the three increments.
+The reserve also receives any balance already in the inflation account.
+
+The inflation switch applies to the entire interval since the last
+successful check. If issuance is off at the check, advance the cursor
+without paying. If it is on, pay the full interval. Multiple toggles
+between checks have the same effect as the final setting. A toggle
+never reverses an earlier payment.
+
+The Wasm store preserves the cursor across restarts and genesis export.
+The host commits it with the transfers and events. A failed harvest leaves
+the cursor unchanged, and the next successful call in the same day pays
+the missed time. A failed close leaves the day open. The next successful
+call, a harvest or a close, first closes that day with its stored quote
+and pays the rest. A day with no successful call at all closes as a whole
+day at the current parameters. One call closes at most seven late days so
+its gas stays bounded; the following calls resume from the cursor. A
+partially paid day still counts toward the period. A day with no enabled
+payment increments the skipped count.
+A harvest whose elapsed time is behind the cursor fails with "invalid
+harvest interval" and changes nothing. This happens after an import whose
+genesis time is earlier than the exported block time. Harvests resume once
+block time passes the cursor; the day still settles in full.
+
+A call mints the sum of its payments with one set of transfers and emits
+one inflation event per day it settled. The event amount is that day's
+part. Its provision is the daily quote, and the epoch number can repeat.
 
 The contract returns ordered messages to mint into the inflation account,
 pay the fee collector, fund the community pool, and send the remainder to
@@ -71,6 +107,10 @@ counts toward the period and emits the inflation event without moving coins.
 Deploy the matching module reader VM and Go host before activating this
 bytecode. The node pins the mint code at activation and restores its pin
 on startup. The custom permission query remains in Go.
+
+The upgrade handler then sends a harvest with zero elapsed time. It pays
+nothing and stores a cursor for the current day, so that day is still paid
+if every call fails until a later day.
 
 The embedded checksum and predicted address change with this build.
 The upgrade targets native inflation state. It cannot replace a running
