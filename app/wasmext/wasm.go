@@ -36,10 +36,16 @@ func NibiruWasmOptions(
 
 	wasmMsgHandlerOption := wasmkeeper.WithMessageHandler(WasmMessageHandler(msgHandlerArgs))
 
-	return []wasmkeeper.Option{
+	options := []wasmkeeper.Option{
 		wasmQueryOption,
 		wasmMsgHandlerOption,
 	}
+	if msgHandlerArgs.XKeeper != nil {
+		options = append(options, wasmkeeper.WithQueryHandlerDecorator(
+			wasmkeeper.NewXQueryRouter(msgHandlerArgs.XKeeper, msgHandlerArgs.XQueries),
+		))
+	}
+	return options
 }
 
 func (h SDKMessageHandler) handleSdkMessage(ctx sdk.Context, contractAddr sdk.Address, msg sdk.Msg) (*sdk.Result, error) {
@@ -87,6 +93,14 @@ type MsgHandlerArgs struct {
 	BankKeeper       wasm.Burner
 	Unpacker         sdkcodec.AnyUnpacker
 	PortSource       wasm.ICS20TransferPortSource
+
+	// System contract grants and custom query routing by role. With XKeeper
+	// nil, only lifecycle callbacks handle custom messages.
+	XKeeper   *wasmkeeper.Keeper
+	XBank     wasmkeeper.XBankKeeper
+	XAccounts wasmkeeper.XAccountKeeper
+	XQueries  map[string]wasmkeeper.CustomQuerier
+	XHandlers map[string]wasmkeeper.XRoleHandler
 }
 
 // SDKMessageHandler can handles messages that can be encoded into sdk.Message types and routed.
@@ -112,11 +126,12 @@ func WasmMessageHandler(
 	args MsgHandlerArgs,
 ) wasmkeeper.Messenger {
 	encoders := wasmkeeper.DefaultEncoders(args.Unpacker, args.PortSource)
-	return wasmkeeper.NewMessageHandlerChain(
+	chain := wasmkeeper.NewMessageHandlerChain(
 		NewSDKMessageHandler(args.Router, encoders),
 		wasmkeeper.NewIBCRawPacketHandler(args.Ics4Wrapper, args.ChannelKeeper, args.CapabilityKeeper),
 		wasmkeeper.NewBurnCoinMessageHandler(args.BankKeeper),
 	)
+	return wasmkeeper.NewXHost(chain, args.XKeeper, args.XBank, args.XAccounts, args.XHandlers)
 }
 
 func NewSDKMessageHandler(router MessageRouter, encoders msgEncoder) SDKMessageHandler {
