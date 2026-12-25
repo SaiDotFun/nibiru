@@ -25,6 +25,12 @@ func (k Keeper) AllocateTokens(ctx sdk.Context, totalPreviousPower int64, bonded
 	if err != nil {
 		panic(err)
 	}
+	if addr, active := k.contractAddr(ctx); active {
+		if err := k.contractAllocate(ctx, addr, feesCollectedInt, bondedVotes); err != nil {
+			panic(err)
+		}
+		return
+	}
 
 	// temporary workaround to keep CanWithdrawInvariant happy
 	// general discussions here: https://github.com/cosmos/cosmos-sdk/issues/2906#issuecomment-441867634

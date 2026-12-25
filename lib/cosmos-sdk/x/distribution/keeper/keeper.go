@@ -24,6 +24,8 @@ type Keeper struct {
 	authority string
 
 	feeCollectorName string // name of the FeeCollector ModuleAccount
+
+	contract *binding
 }
 
 // NewKeeper creates a new distribution Keeper instance
@@ -45,6 +47,7 @@ func NewKeeper(
 		stakingKeeper:    sk,
 		feeCollectorName: feeCollectorName,
 		authority:        authority,
+		contract:         &binding{},
 	}
 }
 
@@ -60,8 +63,13 @@ func (k Keeper) Logger(ctx sdk.Context) log.Logger {
 
 // SetWithdrawAddr sets a new address that will receive the rewards upon withdrawal
 func (k Keeper) SetWithdrawAddr(ctx sdk.Context, delegatorAddr sdk.AccAddress, withdrawAddr sdk.AccAddress) error {
+	// Checked here as well as in the contract, so both paths return this error.
 	if k.bankKeeper.BlockedAddr(withdrawAddr) {
 		return sdkerrors.Wrapf(sdkerrors.ErrUnauthorized, "%s is not allowed to receive external funds", withdrawAddr)
+	}
+	if addr, active := k.contractAddr(ctx); active {
+		_, err := k.callContract(ctx, addr, delegatorAddr, obj{"set_withdraw_address": obj{"withdraw_address": withdrawAddr.String()}})
+		return err
 	}
 
 	if !k.GetWithdrawAddrEnabled(ctx) {
@@ -81,6 +89,9 @@ func (k Keeper) SetWithdrawAddr(ctx sdk.Context, delegatorAddr sdk.AccAddress, w
 
 // withdraw rewards from a delegation
 func (k Keeper) WithdrawDelegationRewards(ctx sdk.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress) (sdk.Coins, error) {
+	if addr, active := k.contractAddr(ctx); active {
+		return k.contractWithdraw(ctx, addr, delAddr, obj{"withdraw_delegator_reward": obj{"validator": valAddr.String()}})
+	}
 	val := k.stakingKeeper.Validator(ctx, valAddr)
 	if val == nil {
 		return nil, types.ErrNoValidatorDistInfo
@@ -104,6 +115,9 @@ func (k Keeper) WithdrawDelegationRewards(ctx sdk.Context, delAddr sdk.AccAddres
 
 // withdraw validator commission
 func (k Keeper) WithdrawValidatorCommission(ctx sdk.Context, valAddr sdk.ValAddress) (sdk.Coins, error) {
+	if addr, active := k.contractAddr(ctx); active {
+		return k.contractWithdraw(ctx, addr, sdk.AccAddress(valAddr), obj{"withdraw_validator_commission": obj{}})
+	}
 	// fetch validator accumulated commission
 	accumCommission := k.GetValidatorAccumulatedCommission(ctx, valAddr)
 	if accumCommission.Commission.IsZero() {
@@ -154,6 +168,10 @@ func (k Keeper) GetTotalRewards(ctx sdk.Context) (totalRewards sdk.DecCoins) {
 // module account.
 func (k Keeper) FundCommunityPool(ctx sdk.Context, amount sdk.Coins, sender sdk.AccAddress) error {
 	if err := k.bankKeeper.SendCoinsFromAccountToModule(ctx, sender, types.ModuleName, amount); err != nil {
+		return err
+	}
+	if addr, active := k.contractAddr(ctx); active {
+		_, err := k.callContract(ctx, addr, nil, obj{"community_pool_funded": obj{"amount": amount}})
 		return err
 	}
 
