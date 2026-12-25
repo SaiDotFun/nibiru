@@ -15,19 +15,15 @@ import (
 
 func statusCommand() *cobra.Command {
 	cmd := rpc.StatusCommand()
+	cmd.Long = "When the local node is down and --node is omitted, status prints the saved block height with offline set to true and exits 0."
 	online := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		err := online(cmd, args)
-		if err == nil || !localDialFailure(err) {
+		if err == nil || cmd.Flags().Changed("node") || !localDialFailure(err) {
 			return err
 		}
 		// Cosmovisor checks after exit, when BFT has saved U and the app is still at U-1.
 		cfg := server.GetServerContextFromCmd(cmd).Config
-		lock, err := config.LockBlockStoreDir(cfg.DBDir(), false)
-		if err != nil {
-			return fmt.Errorf("open offline block store lock: %w", err)
-		}
-		defer lock.Close()
 		db, err := config.OpenDBReadOnly("blockstore", cfg)
 		if err != nil {
 			return fmt.Errorf("open offline block store: %w", err)

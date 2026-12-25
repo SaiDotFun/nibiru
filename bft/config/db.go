@@ -2,10 +2,12 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/syndtr/goleveldb/leveldb/opt"
@@ -34,45 +36,41 @@ func DefaultDBProvider(ctx *DBContext) (dbm.DB, error) {
 	return OpenDBWithLogger(ctx.ID, dbType, ctx.Config.DBDir(), nil)
 }
 
-// LockBlockStoreDir serializes startup with offline status. Both engines
-// reject a writer immediately while a read-only process holds the database.
-// Close the directory to release the lock.
-func LockBlockStoreDir(dir string, wait bool) (*os.File, error) {
-	f, err := os.Open(filepath.Join(dir, "blockstore.db"))
-	if err != nil {
-		return nil, err
-	}
-	mode := syscall.LOCK_EX
-	if !wait {
-		mode |= syscall.LOCK_NB
-	}
-	if err := syscall.Flock(int(f.Fd()), mode); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
 // OpenDBWithLogger keeps database diagnostics in the daemon's log format.
 func OpenDBWithLogger(name string, backend dbm.BackendType, dir string, logger log.Logger) (dbm.DB, error) {
-	if name == "blockstore" && (backend == dbm.GoLevelDBBackend || backend == dbm.PebbleDBBackend) {
-		if err := os.MkdirAll(filepath.Join(dir, "blockstore.db"), 0755); err != nil {
-			return nil, err
+	open := func() (dbm.DB, error) {
+		if backend == dbm.PebbleDBBackend && openLoggedPebble != nil && logger != nil {
+			return openLoggedPebble(name, dir, logger.With("database", name), false)
 		}
-		lock, err := LockBlockStoreDir(dir, true)
-		if err != nil {
-			return nil, err
+		return dbm.NewDB(name, backend, dir)
+	}
+	db, first := open()
+	if name != "blockstore" || !errors.Is(first, syscall.EAGAIN) {
+		return db, first
+	}
+	// Cosmovisor may be reading the saved height while RPC starts.
+	if logger != nil {
+		logger.Info("retrying block store open", "error", first)
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		if db, err := open(); !errors.Is(err, syscall.EAGAIN) {
+			return db, err
 		}
-		defer lock.Close()
 	}
-	if backend == dbm.PebbleDBBackend && openLoggedPebble != nil && logger != nil {
-		return openLoggedPebble(name, dir, logger.With("database", name), false)
-	}
-	return dbm.NewDB(name, backend, dir)
+	return nil, first
 }
 
 // OpenDBReadOnly opens an existing consensus database without logging WAL replay.
 func OpenDBReadOnly(name string, cfg *Config) (dbm.DB, error) {
+	// Both engines can create LOCK even for read-only opens.
+	info, err := os.Lstat(filepath.Join(cfg.DBDir(), name+".db", "LOCK"))
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("invalid %s database lock file", name)
+	}
 	switch dbm.BackendType(cfg.DBBackend) {
 	case dbm.GoLevelDBBackend:
 		return dbm.NewGoLevelDBWithOpts(name, cfg.DBDir(), &opt.Options{ReadOnly: true})
