@@ -52,6 +52,7 @@ type BaseApp struct { //nolint: maligned
 	checkStateMu           sync.Mutex
 	pendingABCICommit      bool
 	commitInfoMu           sync.RWMutex
+	committedHeader        tmproto.Header
 	commitWaitSource       func() (time.Duration, bool)
 	restoreCommitWait      func()
 	committedNextBlockWait *abci.CommitWait
@@ -373,15 +374,21 @@ func (app *BaseApp) Init() error {
 		panic("cannot call initFromMainStore: baseapp already sealed")
 	}
 
-	emptyHeader := tmproto.Header{ChainID: app.chainID}
-
-	// needed for the export command which inits from store but never calls initchain
-	app.setState(runTxModeCheck, emptyHeader)
-	app.Seal()
-
 	if app.cms == nil {
 		return errors.New("commit multi-store must not be nil")
 	}
+
+	// CheckTx and simulation can run before the first block after a restart.
+	// At height zero signature verification uses the genesis account number.
+	header := tmproto.Header{ChainID: app.chainID, Height: app.LastBlockHeight()}
+	if header.Height > 0 {
+		if info, err := app.cms.GetCommitInfo(header.Height); err == nil && info != nil {
+			header.Time = info.Timestamp
+		}
+	}
+	app.committedHeader = header
+	app.setState(runTxModeCheck, header)
+	app.Seal()
 
 	return app.cms.GetPruning().Validate()
 }
