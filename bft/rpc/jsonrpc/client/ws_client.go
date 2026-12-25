@@ -27,9 +27,6 @@ const (
 	defaultWriteWait            = 0
 	defaultReadWait             = 0
 	defaultPingPeriod           = 0
-
-	// A connection that was lost sooner counts as a failed reconnect attempt.
-	minConnectionTime = 10 * time.Second
 )
 
 // WSClient is a JSON-RPC client, which uses WebSocket for communication with
@@ -63,10 +60,7 @@ type WSClient struct {
 
 	// Maximum reconnect attempts (0 or greater; default: 25).
 	maxReconnectAttempts int
-	// Only reconnectRoutine uses these after the first dial.
-	reconnectAttempt int
-	dialedAt         time.Time
-	disableReconnect bool
+	disableReconnect     bool
 
 	// Support both ws and wss protocols
 	protocol string
@@ -345,17 +339,13 @@ func (c *WSClient) dial(ctx context.Context) error {
 		return err
 	}
 	c.conn = conn
-	c.dialedAt = time.Now()
 	return nil
 }
 
 // reconnect tries to redial up to maxReconnectAttempts with exponential
-// backoff. It gives up when the client stops. The attempts start over once a
-// connection has lasted for minConnectionTime.
-func (c *WSClient) reconnect(err error) error {
-	if time.Since(c.dialedAt) >= minConnectionTime {
-		c.reconnectAttempt = 0
-	}
+// backoff. It gives up when the client stops.
+func (c *WSClient) reconnect() error {
+	attempt := 0
 
 	c.mtx.Lock()
 	c.reconnecting = true
@@ -367,22 +357,17 @@ func (c *WSClient) reconnect(err error) error {
 	}()
 
 	for {
-		if c.reconnectAttempt > c.maxReconnectAttempts {
-			return fmt.Errorf("reached maximum reconnect attempts: %w", err)
-		}
-
 		jitter := time.Duration(cmtrand.Float64() * float64(time.Second)) // 1s == (1e9 ns)
-		backoffDuration := jitter + ((1 << uint(c.reconnectAttempt)) * time.Second)
+		backoffDuration := jitter + ((1 << uint(attempt)) * time.Second)
 
-		c.Logger.Info("reconnecting", "attempt", c.reconnectAttempt+1, "backoff_duration", backoffDuration)
+		c.Logger.Info("reconnecting", "attempt", attempt+1, "backoff_duration", backoffDuration)
 		select {
 		case <-time.After(backoffDuration):
 		case <-c.Quit():
 			return service.ErrAlreadyStopped
 		}
 
-		c.reconnectAttempt++
-		err = c.dial(nil)
+		err := c.dial(nil)
 		if err == nil && c.stopped() {
 			c.conn.Close()
 			return service.ErrAlreadyStopped
@@ -395,6 +380,12 @@ func (c *WSClient) reconnect(err error) error {
 				go c.onReconnect()
 			}
 			return nil
+		}
+
+		attempt++
+
+		if attempt > c.maxReconnectAttempts {
+			return fmt.Errorf("reached maximum reconnect attempts: %w", err)
 		}
 	}
 }
@@ -462,7 +453,7 @@ func (c *WSClient) reconnectRoutine() {
 			}
 			// wait until writeRoutine and readRoutine finish
 			c.wg.Wait()
-			if err := c.reconnect(originalError); err != nil {
+			if err := c.reconnect(); err != nil {
 				if c.stopped() {
 					return
 				}
