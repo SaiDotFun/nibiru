@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
-	"time"
 
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -64,9 +64,8 @@ func (app *NibiruApp) setUpgradeHandlers(chainID string) {
 			// A local skip must never clear the plan, including on IAVL.
 			app.UpgradeKeeper.SetMandatoryUpgrade(u.UpgradeName)
 			// Only the selected flat store may execute this handler.
-			if _, flat := app.CommitMultiStore().(interface {
-				SetSnapshotHeader(int64, []byte, time.Time)
-			}); !flat {
+			store, flat := app.CommitMultiStore().(interface{ SnapshotFormat() uint32 })
+			if !flat || store.SnapshotFormat() != snapshot.Format {
 				continue
 			}
 		}
