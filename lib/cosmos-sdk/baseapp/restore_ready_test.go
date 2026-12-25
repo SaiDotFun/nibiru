@@ -12,6 +12,8 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
+	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
@@ -159,6 +161,49 @@ func TestRestoreMissingExtension(t *testing.T) {
 	require.Equal(t, abci.ResponseApplySnapshotChunk_ABORT, response.Result)
 	require.Empty(t, dst.ListSnapshots(abci.RequestListSnapshots{}).Snapshots)
 	require.Zero(t, dst.Info(abci.RequestInfo{}).LastBlockHeight)
+}
+
+// A node can stop after the app restored a snapshot and before consensus saved
+// its state. State sync then offers a snapshot again on the next start.
+func TestOfferAfterFinishedRestore(t *testing.T) {
+	cfg := SnapshotsConfig{blocks: 2, pruningOpts: pruningtypes.NewPruningOptions(pruningtypes.PruningNothing)}
+	src := NewBaseAppSuiteWithSnapshots(t, cfg).baseApp
+	snap, err := src.SnapshotManager().Create(2)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, snap.Chunks)
+	wire, err := snap.ToABCI()
+	require.NoError(t, err)
+	chunk, err := src.SnapshotManager().LoadChunk(snap.Height, snap.Format, 0)
+	require.NoError(t, err)
+
+	db := dbm.NewMemDB()
+	start := func() *baseapp.BaseApp {
+		snapshotStore, err := snapshots.NewStore(dbm.NewMemDB(), t.TempDir())
+		require.NoError(t, err)
+		app := baseapp.NewBaseApp(t.Name(), defaultLogger(), db, nil,
+			baseapp.SetSnapshot(snapshotStore, snapshottypes.NewSnapshotOptions(0, 0)))
+		app.MountStores(capKey1, capKey2)
+		require.NoError(t, app.LoadLatestVersion())
+		return app
+	}
+	app := start()
+	offer := app.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: &wire})
+	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer.Result)
+	response := app.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{Chunk: chunk})
+	require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, response.Result)
+
+	app = start()
+	for range 2 {
+		offer = app.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: &wire})
+		require.Equal(t, abci.ResponseOfferSnapshot_ABORT, offer.Result)
+		info, err := app.ABCIServer().Info(t.Context(), &abci.RequestInfo{})
+		require.NoError(t, err)
+		require.EqualValues(t, 2, info.LastBlockHeight)
+		require.Equal(t, src.LastCommitID().Hash, info.LastBlockAppHash)
+		ctx, err := app.CreateQueryContext(0, false)
+		require.NoError(t, err)
+		require.EqualValues(t, 2, ctx.BlockHeight())
+	}
 }
 
 // IAVL snapshot chunks carry no timestamp. The embedded BFT node supplies

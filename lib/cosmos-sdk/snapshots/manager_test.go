@@ -252,7 +252,11 @@ func TestManager_Restore(t *testing.T) {
 // A process that dies during a restore leaves chunks that no snapshot lists. The
 // next restore removes them, and keeps the snapshots that are listed.
 func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
-	store := setupStore(t)
+	root := t.TempDir()
+	store := setupStoreAt(t, filepath.Join(root, "node[1]"))
+	sibling := filepath.Join(root, "node1", "100", "1", "0")
+	require.NoError(t, os.MkdirAll(filepath.Dir(sibling), 0o750))
+	require.NoError(t, os.WriteFile(sibling, []byte{1}, 0o600))
 	listed, err := store.List()
 	require.NoError(t, err)
 	require.NotEmpty(t, listed)
@@ -277,6 +281,7 @@ func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, i == len(chunks)-1, complete)
 	}
+	require.FileExists(t, sibling)
 	require.NoDirExists(t, filepath.Dir(filepath.Dir(left)))
 	for _, snapshot := range listed {
 		for i := uint32(0); i < snapshot.Chunks; i++ {
@@ -295,6 +300,35 @@ func TestManager_TakeError(t *testing.T) {
 	require.Error(t, err)
 }
 
+// An offer that cannot create its directory leaves no restore in progress, so the
+// same manager accepts the next offer.
+func TestManager_RestoreAfterDirectoryError(t *testing.T) {
+	store := setupStore(t)
+	target := &mockSnapshotter{}
+	manager := snapshots.NewManager(store, opts, target, nil, log.NewNopLogger())
+	items := [][]byte{{1, 2, 3}, {4, 5, 6}}
+	chunks := snapshotItems(items)
+	require.Len(t, chunks, 1)
+	offer := types.Snapshot{
+		Height: 101, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}
+
+	// A file in place of the height's directory makes MkdirAll fail.
+	heightDir := filepath.Dir(filepath.Dir(store.PathChunk(offer.Height, offer.Format, 0)))
+	require.NoError(t, os.WriteFile(heightDir, nil, 0o600))
+	require.ErrorContains(t, manager.Restore(offer), "failed to create snapshot directory")
+	_, err := manager.Prune(10)
+	require.NoError(t, err, "the failed offer must not stay in progress")
+
+	require.NoError(t, os.Remove(heightDir))
+	require.NoError(t, manager.Restore(offer))
+	complete, err := manager.RestoreChunk(chunks[0])
+	require.NoError(t, err)
+	require.True(t, complete)
+	require.Equal(t, items, target.items)
+}
+
 func TestManager_DuplicateExtension(t *testing.T) {
 	store, err := snapshots.NewStore(db.NewMemDB(), t.TempDir())
 	require.NoError(t, err)
@@ -311,6 +345,26 @@ func TestManager_DuplicateExtension(t *testing.T) {
 	require.ErrorContains(t, err, "duplicate extension")
 	require.False(t, complete)
 	require.Len(t, ext.state, 1)
+}
+
+type rejectingExtension struct{ *extSnapshotter }
+
+func (rejectingExtension) RestoreExtension(uint64, uint32, types.ExtensionPayloadReader) error {
+	return types.ErrInvalidSnapshot
+}
+
+// A store that cannot start over must not ask state sync for another snapshot.
+func TestManager_BadExtensionWithoutVerifiedStore(t *testing.T) {
+	manager := snapshots.NewManager(setupStore(t), opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	require.NoError(t, manager.RegisterExtensions(rejectingExtension{newExtSnapshotter(0)}))
+	chunks := snapshotItems(nil, newExtSnapshotter(1))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 1, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	_, err := manager.RestoreChunk(chunks[0])
+	require.ErrorContains(t, err, types.ErrInvalidSnapshot.Error())
+	require.NotErrorIs(t, err, types.ErrInvalidSnapshot)
 }
 
 type guardedTarget struct {
@@ -340,6 +394,8 @@ func TestRestoreExtraListedChunk(t *testing.T) {
 			break
 		}
 	}
-	require.ErrorIs(t, err, types.ErrInvalidSnapshot)
+	require.ErrorContains(t, err, "stream ended after 1 of 2 chunks")
+	require.ErrorContains(t, err, "fresh application database")
+	require.NotErrorIs(t, err, types.ErrInvalidSnapshot)
 	require.False(t, target.finished)
 }

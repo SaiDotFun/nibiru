@@ -323,28 +323,37 @@ func (s *Store) saveChunkContent(chunk []byte, index uint32, snapshot *types.Sna
 // deleteUnlisted removes the chunks of snapshots that are not in the database. A
 // restore that failed or was killed leaves them, and Prune does not see them.
 func (s *Store) deleteUnlisted() error {
-	paths, err := filepath.Glob(filepath.Join(s.dir, "*", "*"))
+	heights, err := os.ReadDir(s.dir)
 	if err != nil {
 		return err
 	}
-	for _, path := range paths {
-		height, err := strconv.ParseUint(filepath.Base(filepath.Dir(path)), 10, 64)
-		if err != nil {
-			continue // not a snapshot
-		}
-		format, err := strconv.ParseUint(filepath.Base(path), 10, 32)
-		if err != nil {
+	for _, h := range heights {
+		height, err := strconv.ParseUint(h.Name(), 10, 64)
+		if err != nil || !h.IsDir() {
 			continue
 		}
-		if listed, err := s.db.Has(encodeKey(height, uint32(format))); err != nil {
-			return err
-		} else if listed {
-			continue
-		}
-		if err := os.RemoveAll(path); err != nil {
+		dir := filepath.Join(s.dir, h.Name())
+		formats, err := os.ReadDir(dir)
+		if err != nil {
 			return err
 		}
-		_ = os.Remove(s.pathHeight(height)) // stays if it has another format
+		for _, f := range formats {
+			format, err := strconv.ParseUint(f.Name(), 10, 32)
+			if err != nil || !f.IsDir() {
+				continue
+			}
+			listed, err := s.db.Has(encodeKey(height, uint32(format)))
+			if err != nil {
+				return err
+			}
+			if listed {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(dir, f.Name())); err != nil {
+				return err
+			}
+			_ = os.Remove(dir) // stays if it has another format
+		}
 	}
 	return nil
 }
