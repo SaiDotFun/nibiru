@@ -25,6 +25,7 @@ func BeginBlocker(k *keeper.Keeper, ctx sdk.Context, _ sdk.RequestBeginBlock) {
 		panic(err)
 	}
 	plan, found := k.GetUpgradePlan(ctx)
+	k.ReportUpgradeSpace(ctx, plan, found)
 
 	if !k.DowngradeVerified() {
 		k.SetDowngradeVerified(true)

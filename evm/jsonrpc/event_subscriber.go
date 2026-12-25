@@ -3,8 +3,10 @@ package jsonrpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,6 +15,7 @@ import (
 
 	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
 	tmquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
@@ -39,6 +42,9 @@ var (
 		sdk.AttributeKeyModule, evm.ModuleName)).String()
 	headerEventsQuery = cmttypes.QueryForEvent(cmttypes.EventNewBlockHeader).String()
 	blockEventsQuery  = cmttypes.QueryForEvent(cmttypes.EventNewBlock).String()
+
+	// nodeQueries are all queries that an EventSubscriber sends to the node.
+	nodeQueries = []string{txEventsQuery, evmEventsQuery, headerEventsQuery, blockEventsQuery}
 )
 
 // subscribeTimeout limits the wait for the node to confirm a subscription.
@@ -47,6 +53,39 @@ var subscribeTimeout = 10 * time.Second
 // firstSubscribeID keeps the IDs of subscribe requests apart from those that
 // WSClient gives to other requests, which count up from zero.
 const firstSubscribeID = 1 << 30
+
+// The pause between rounds of renewals grows from minRenewPause to maxRenewPause
+// while the node refuses them.
+const (
+	minRenewPause = time.Second
+	maxRenewPause = 30 * time.Second
+)
+
+var (
+	errAlreadySubscribed = errors.New("the node already sends the events of this query")
+	errNoConfirmation    = errors.New("no confirmation from the node")
+	errTopicClosed       = errors.New("the topic is closed")
+)
+
+// subscribeID returns the ID of the nth subscribe request. It contains the
+// query, because the node cancels a subscription by request ID.
+func subscribeID(n int64, query string) (rpctypes.JSONRPCIntID, error) {
+	i := slices.Index(nodeQueries, query)
+	if i < 0 {
+		return 0, fmt.Errorf("unknown query: %s", query)
+	}
+	return rpctypes.JSONRPCIntID(firstSubscribeID + int(n)*len(nodeQueries) + i), nil
+}
+
+// subscribeQuery returns the query of a subscribe request. It reports false for
+// the ID of any other request.
+func subscribeQuery(id any) (string, bool) {
+	n, ok := id.(rpctypes.JSONRPCIntID)
+	if !ok || n < firstSubscribeID {
+		return "", false
+	}
+	return nodeQueries[int(n-firstSubscribeID)%len(nodeQueries)], true
+}
 
 // topicStart is the first subscription of a query while the node confirms it.
 type topicStart struct {
@@ -59,7 +98,6 @@ type topicStart struct {
 // client.
 type EventSubscriber struct {
 	Logger     log.Logger
-	Ctx        context.Context
 	TmWSClient *rpcclient.WSClient
 
 	// light client mode
@@ -79,6 +117,12 @@ type EventSubscriber struct {
 
 	lastSubscribeID atomic.Int64
 	confirmations   sync.Map // request ID -> chan error
+
+	lostMux sync.Mutex
+	// lost has the queries to subscribe again. The value is true if the node
+	// canceled the subscription, and false if the connection was lost.
+	lost  map[string]bool
+	renew chan struct{} // signals that lost has entries
 }
 
 // NewEventSubscriber creates a new manager that listens for event on the given mux,
@@ -98,7 +142,6 @@ func NewEventSubscriber(
 
 	es := &EventSubscriber{
 		Logger:     logger,
-		Ctx:        context.Background(),
 		TmWSClient: tmWSClient,
 		LightMode:  false,
 		Index:      index,
@@ -107,22 +150,36 @@ func NewEventSubscriber(
 		Install:    make(chan *Subscription),
 		Uninstall:  make(chan *Subscription),
 		EventBus:   pubsub.NewEventBus(logger),
+		lost:       make(map[string]bool),
+		renew:      make(chan struct{}, 1),
 	}
+	// The node forgets the subscriptions of a lost connection.
+	tmWSClient.AddOnReconnect(func() { es.renewTopics(false, es.EventBus.Topics()...) })
 
 	go es.EventLoop()
 	go es.consumeEvents()
+	go es.renewLoop()
 	return es
 }
 
-// WithContext sets a new context to the EventSystem. This is required to set a timeout context when
-// a new filter is intantiated.
-func (es *EventSubscriber) WithContext(ctx context.Context) {
-	es.Ctx = ctx
+// subscribe adds sub to the events of its query. It starts again if the topic is
+// closed meanwhile, because the last other filter was uninstalled.
+func (es *EventSubscriber) subscribe(sub *Subscription) (_ *Subscription, unsubFn pubsub.UnsubscribeFunc, err error) {
+	for range 3 {
+		unsubFn, err = es.trySubscribe(sub)
+		if err == nil {
+			return sub, unsubFn, nil
+		}
+		if !errors.Is(err, errTopicClosed) {
+			break
+		}
+	}
+	return nil, nil, err
 }
 
-// subscribe adds sub to the events of its query. For the first subscription of
-// a query, it returns once the node has confirmed that it sends them.
-func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.UnsubscribeFunc, error) {
+// trySubscribe starts the topic of sub or joins it. For the first subscription
+// of a query, it returns once the node has confirmed that it sends the events.
+func (es *EventSubscriber) trySubscribe(sub *Subscription) (pubsub.UnsubscribeFunc, error) {
 	es.startsMux.Lock()
 	start, starting := es.starts[sub.Event]
 	if !starting && !slices.Contains(es.EventBus.Topics(), sub.Event) {
@@ -141,24 +198,40 @@ func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.U
 		start.err = err
 		close(start.done)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		return sub, unsubFn, nil
+		return es.leaveTopic(sub, unsubFn), nil
 	}
 	es.startsMux.Unlock()
 
 	if starting {
 		<-start.done
 		if start.err != nil {
-			return nil, nil, start.err
+			return nil, start.err
 		}
 	}
+	// Locked, so that the last other subscription does not close the topic before
+	// this one is in the index.
+	es.IndexMux.Lock()
+	defer es.IndexMux.Unlock()
 	eventCh, unsubFn, err := es.EventBus.Subscribe(sub.Event)
 	if err != nil {
-		return nil, nil, pkgerrors.Wrapf(err, "failed to subscribe to topic: %s", sub.Event)
+		return nil, fmt.Errorf("%w: %w", errTopicClosed, err)
 	}
+	es.Index[sub.Typ][sub.Id] = sub
 	sub.EventCh = eventCh
-	return sub, unsubFn, nil
+	return es.leaveTopic(sub, unsubFn), nil
+}
+
+// leaveTopic extends unsubFn to remove sub from the index. The topic stays open
+// until a filter that uses it is uninstalled and no other subscription is left.
+func (es *EventSubscriber) leaveTopic(sub *Subscription, unsubFn pubsub.UnsubscribeFunc) pubsub.UnsubscribeFunc {
+	return func() {
+		unsubFn()
+		es.IndexMux.Lock()
+		defer es.IndexMux.Unlock()
+		delete(es.Index[sub.Typ], sub.Id)
+	}
 }
 
 // startTopic installs the topic before it asks the node for the events, because
@@ -175,10 +248,18 @@ func (es *EventSubscriber) startTopic(sub *Subscription) (pubsub.UnsubscribeFunc
 
 	eventCh, unsubFn, err := es.EventBus.Subscribe(sub.Event)
 	if err == nil {
-		err = es.subscribeToNode(sub.Event)
+		err = es.subscribeToNode(sub.Event, es.TmWSClient.Send)
+	}
+	// The node may be subscribed since a request that this client gave up on.
+	if errors.Is(err, errAlreadySubscribed) {
+		err = nil
 	}
 	if err != nil {
 		es.removeTopic(sub)
+		if errors.Is(err, errNoConfirmation) {
+			// The node may still subscribe, but nobody uses the events.
+			es.unsubscribeFromNode(sub.Event)
+		}
 		return nil, pkgerrors.Wrapf(err, "failed to subscribe to query: %s", sub.Event)
 	}
 	sub.EventCh = eventCh
@@ -186,11 +267,16 @@ func (es *EventSubscriber) startTopic(sub *Subscription) (pubsub.UnsubscribeFunc
 }
 
 // subscribeToNode waits until the node has confirmed the subscription.
-func (es *EventSubscriber) subscribeToNode(query string) error {
+func (es *EventSubscriber) subscribeToNode(
+	query string, send func(context.Context, rpctypes.RPCRequest) error,
+) error {
 	ctx, cancel := context.WithTimeout(context.Background(), subscribeTimeout)
 	defer cancel()
 
-	id := rpctypes.JSONRPCIntID(firstSubscribeID + es.lastSubscribeID.Add(1))
+	id, err := subscribeID(es.lastSubscribeID.Add(1), query)
+	if err != nil {
+		return err
+	}
 	request, err := rpctypes.MapToRequest(id, "subscribe", map[string]any{"query": query})
 	if err != nil {
 		return err
@@ -199,22 +285,109 @@ func (es *EventSubscriber) subscribeToNode(query string) error {
 	es.confirmations.Store(id, confirmation)
 	defer es.confirmations.Delete(id)
 
-	if err := es.TmWSClient.Send(ctx, request); err != nil {
+	if err := send(ctx, request); err != nil {
 		return err
 	}
 	select {
 	case err := <-confirmation:
 		return err
 	case <-ctx.Done():
+		return fmt.Errorf("%w within %s", errNoConfirmation, subscribeTimeout)
 	}
+}
 
-	// The node may still subscribe, and would then refuse the next attempt.
-	unsubCtx, unsubCancel := context.WithTimeout(context.Background(), time.Second)
-	defer unsubCancel()
-	if err := es.TmWSClient.Unsubscribe(unsubCtx, query); err != nil {
+// unsubscribeFromNode gives up after a second, because the event connection may
+// be down.
+func (es *EventSubscriber) unsubscribeFromNode(query string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := es.TmWSClient.Unsubscribe(ctx, query); err != nil {
 		es.Logger.Error("failed to unsubscribe from query", "query", query, "error", err.Error())
 	}
-	return fmt.Errorf("no confirmation from the node within %s", subscribeTimeout)
+}
+
+// markLost adds queries to es.lost.
+func (es *EventSubscriber) markLost(canceled bool, queries ...string) {
+	es.lostMux.Lock()
+	defer es.lostMux.Unlock()
+	for _, query := range queries {
+		es.lost[query] = es.lost[query] || canceled
+	}
+}
+
+// renewTopics makes renewLoop subscribe to the queries again. It does not block.
+func (es *EventSubscriber) renewTopics(canceled bool, queries ...string) {
+	es.markLost(canceled, queries...)
+	select {
+	case es.renew <- struct{}{}:
+	default:
+	}
+}
+
+// renewLoop subscribes to lost queries again until the node has confirmed them.
+// It doubles the pause after each failed round.
+func (es *EventSubscriber) renewLoop() {
+	pause := minRenewPause
+	var retry <-chan time.Time // nil unless a renewal failed
+	for {
+		select {
+		case <-es.renew:
+			pause = minRenewPause
+		case <-retry:
+		case <-es.TmWSClient.Quit():
+			return
+		}
+		es.lostMux.Lock()
+		lost := es.lost
+		es.lost = make(map[string]bool)
+		es.lostMux.Unlock()
+
+		retry = nil
+		for query, canceled := range lost {
+			if err := es.renewTopic(query, canceled); err != nil {
+				es.Logger.Error("failed to renew subscription", "query", query, "retry_after", pause, "error", err.Error())
+				es.markLost(canceled, query)
+				retry = time.After(pause)
+			}
+		}
+		if retry != nil {
+			pause = min(2*pause, maxRenewPause)
+		}
+
+		select {
+		case <-time.After(minRenewPause):
+		case <-es.TmWSClient.Quit():
+			return
+		}
+	}
+}
+
+// renewTopic subscribes to the query again if its topic is open. The node keeps
+// a canceled subscription registered until the client unsubscribes.
+func (es *EventSubscriber) renewTopic(query string, canceled bool) error {
+	err := es.subscribeToNode(query, func(ctx context.Context, request rpctypes.RPCRequest) error {
+		// Locked, so that these requests are sent before the one to unsubscribe if
+		// the topic is closed meanwhile. The lock blocks filters, hence the short
+		// limit.
+		es.IndexMux.RLock()
+		defer es.IndexMux.RUnlock()
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if canceled {
+			if err := es.TmWSClient.Unsubscribe(ctx, query); err != nil {
+				return err
+			}
+		}
+		if _, open := es.TopicChans[query]; !open {
+			return errTopicClosed
+		}
+		return es.TmWSClient.Send(ctx, request)
+	})
+	// After a cancellation, "already subscribed" may refer to the old subscription.
+	if errors.Is(err, errTopicClosed) || errors.Is(err, errAlreadySubscribed) && !canceled {
+		return nil
+	}
+	return err
 }
 
 // confirm passes the node's first reply to a subscribe request on. It reports
@@ -227,6 +400,9 @@ func (es *EventSubscriber) confirm(reply rpctypes.RPCResponse) bool {
 	var err error
 	if reply.Error != nil {
 		err = reply.Error
+		if strings.Contains(err.Error(), tmpubsub.ErrAlreadySubscribed.Error()) {
+			err = errAlreadySubscribed
+		}
 	}
 	confirmation.(chan error) <- err
 	return true
@@ -360,10 +536,7 @@ func (es *EventSubscriber) EventLoop() {
 
 			// remove topic only when channel is not used by other subscriptions
 			if !channelInUse {
-				if err := es.TmWSClient.Unsubscribe(es.Ctx, f.Event); err != nil {
-					es.Logger.Error("failed to unsubscribe from query", "query", f.Event, "error", err.Error())
-				}
-
+				es.unsubscribeFromNode(f.Event)
 				es.closeTopic(f.Event)
 			}
 
@@ -383,6 +556,10 @@ func (es *EventSubscriber) consumeEvents() {
 				// A pause here would delay the events of all subscriptions.
 				if !confirmed {
 					es.Logger.Error("the node reported an error on the event connection", "error", rpcResp.Error.Error())
+					// An error after the first reply means a canceled subscription.
+					if query, ok := subscribeQuery(rpcResp.ID); ok {
+						es.renewTopics(true, query)
+					}
 				}
 				continue
 			} else if err := tmjson.Unmarshal(rpcResp.Result, &ev); err != nil {
