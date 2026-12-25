@@ -1,6 +1,7 @@
 package iavl
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -111,4 +112,55 @@ func TestHistoricalRanges(t *testing.T) {
 	page.Next()
 	require.True(t, page.Valid())
 	require.NoError(t, page.Close())
+}
+
+type readErrorDB struct {
+	dbm.DB
+	err error
+}
+
+func (db *readErrorDB) Get(key []byte) ([]byte, error) {
+	if db.err != nil {
+		return nil, db.err
+	}
+	return db.DB.Get(key)
+}
+
+func TestHistoricalRangeReadError(t *testing.T) {
+	raw, err := dbm.NewDB("history", dbm.GoLevelDBBackend, t.TempDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, raw.Close()) }()
+	db := &readErrorDB{DB: raw}
+	// Walk the tree without a node cache so every child needs a database read.
+	store, err := LoadStore(db, nil, types.NewKVStoreKey("history"), types.CommitID{}, false, 0, true)
+	require.NoError(t, err)
+	for i := range 64 {
+		store.Set([]byte{byte(i)}, []byte("old"))
+	}
+	version := store.Commit().Version
+	query, err := store.(*Store).GetImmutable(version)
+	require.NoError(t, err)
+
+	for _, open := range []func([]byte, []byte) types.Iterator{query.Iterator, query.ReverseIterator} {
+		control := open(nil, nil)
+		count := 0
+		for ; control.Valid(); control.Next() {
+			count++
+		}
+		require.NoError(t, control.Close())
+		require.Equal(t, 64, count)
+
+		db.err = errors.New("unreadable child")
+		require.PanicsWithError(t, "IAVL version 1: read 0 of 64 keys", func() {
+			it := open(nil, nil)
+			defer it.Close()
+		})
+		// The bounds themselves must still be readable for an empty result.
+		func() {
+			defer func() { require.Contains(t, fmt.Sprint(recover()), "unreadable child") }()
+			it := open([]byte{4}, []byte{9})
+			defer it.Close()
+		}()
+		db.err = nil
+	}
 }
