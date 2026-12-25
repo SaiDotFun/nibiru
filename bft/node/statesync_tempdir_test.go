@@ -1,24 +1,36 @@
 package node
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/bft/proxy"
+	proxymocks "github.com/NibiruChain/nibiru/v2/bft/proxy/mocks"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/statesync"
 )
 
+// startStateSyncIn starts state sync with an empty app.
 func startStateSyncIn(tempDir string) error {
+	return startStateSyncWith(tempDir, &abci.ResponseInfo{}, nil)
+}
+
+func startStateSyncWith(tempDir string, info *abci.ResponseInfo, infoErr error) error {
+	query := &proxymocks.AppConnQuery{}
+	query.On("Info", mock.Anything, proxy.RequestInfo).Return(info, infoErr)
 	config := cfg.DefaultStateSyncConfig()
 	config.TempDir = tempDir
-	ssR := statesync.NewReactor(*config, nil, nil, statesync.NopMetrics())
+	ssR := statesync.NewReactor(*config, nil, query, statesync.NopMetrics())
 	return startStateSync(ssR, nil, nil, config, nil, nil, sm.State{})
 }
 
@@ -57,6 +69,12 @@ func TestStartStateSyncNeedsWritableTempDir(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrPermission)
 	require.ErrorContains(t, err, "statesync.temp_dir")
 	require.ErrorContains(t, err, readOnly)
+
+	// An app that does not answer may be empty.
+	noAnswer := errors.New("no answer")
+	err = startStateSyncWith(readOnly, nil, noAnswer)
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.ErrorIs(t, err, noAnswer)
 }
 
 func TestStartStateSyncChecksSystemTempDir(t *testing.T) {
