@@ -48,10 +48,6 @@ func (foundIndexer) GetByTxHash(common.Hash) (*eth.TxResult, error) {
 	return &eth.TxResult{Height: 4}, nil
 }
 
-func (foundIndexer) GetByBlockAndIndex(int64, int32) (*eth.TxResult, error) {
-	return &eth.TxResult{Height: 4}, nil
-}
-
 // An indexed transaction whose block or execution results are gone gives an error
 // from some methods and null from others. Null is also the answer for a transaction
 // that does not exist.
