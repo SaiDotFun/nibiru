@@ -436,8 +436,8 @@ func TestXGrantNoRoleMatchesBase(t *testing.T) {
 		require.Equal(t, run(true, inCallback), run(false, inCallback), "in callback: %v", inCallback)
 	}
 
-	// The same holds for a role contract whose message no grant covers, like
-	// x-mint's lifecycle messages sent outside a callback.
+	// A registered role uses the grant decoder outside a callback.
+	// Its error includes the field name. Code, codespace and gas stay equal.
 	roleRun := func(base bool) result {
 		f := newXFixtureOn(t, base)
 		ctx := f.ctx.WithGasMeter(sdk.NewGasMeter(10_000_000))
@@ -445,7 +445,12 @@ func TestXGrantNoRoleMatchesBase(t *testing.T) {
 		err := f.exec(t, ctx, f.user, f.system, msg)
 		require.Error(t, err)
 		codespace, code, _ := sdkioerrors.ABCIInfo(err, false)
-		return result{code, codespace, ctx.GasMeter().GasConsumed(), 0, err.Error()}
+		want := "dispatch: submessages: unknown message from the contract"
+		if !base {
+			want = `dispatch: submessages: json: unknown field "mint_module": unknown message from the contract`
+		}
+		require.EqualError(t, err, want)
+		return result{code: code, codespace: codespace, gas: ctx.GasMeter().GasConsumed()}
 	}
 	require.Equal(t, roleRun(true), roleRun(false))
 	require.EqualValues(t, types.ErrUnknownMsg.ABCICode(), run(true, false).code)
