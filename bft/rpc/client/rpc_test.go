@@ -468,6 +468,12 @@ func TestTx(t *testing.T) {
 	txHeight := bres.Height
 	txHash := bres.Hash
 
+	// The commit can return before the indexer has stored the transaction.
+	require.Eventually(t, func() bool {
+		_, err := c.Tx(context.Background(), txHash, false)
+		return err == nil
+	}, 10*time.Second, 5*time.Millisecond, "the transaction is indexed")
+
 	anotherTxHash := types.Tx("a different tx").Hash()
 
 	cases := []struct {
