@@ -14,9 +14,7 @@ gen-proto-go:
   fi
   echo "✅ SUCCESS: just gen-proto-go"
 
-# Regenerate committed MockGen files. Run after interface changes in
-# cometbft-db or expected_keepers. After regen, testutil/mock/types_handler.go
-# may need manual re-edits so mock ante/post handlers call next() (Sei pattern).
+# Regenerate committed mocks after cometbft-db or expected keeper interface changes
 gen-mocks:
   #!/usr/bin/env bash
   set -euo pipefail
@@ -45,12 +43,10 @@ gen-mocks:
   $mockgen -source=x/auth/types/expected_keepers.go -package testutil -destination x/auth/testutil/expected_keepers_mocks.go
   $mockgen -source=x/auth/ante/expected_keepers.go -package testutil -destination x/auth/ante/testutil/expected_keepers_mocks.go
   $mockgen -source=x/auth/vesting/types/expected_keepers.go -package testutil -destination x/auth/vesting/testutil/expected_keepers_mocks.go
-  $mockgen -source=x/authz/expected_keepers.go -package testutil -destination x/authz/testutil/expected_keepers_mocks.go
   $mockgen -source=x/bank/types/expected_keepers.go -package testutil -destination x/bank/testutil/expected_keepers_mocks.go
   $mockgen -source=x/crisis/types/expected_keepers.go -package testutil -destination x/crisis/testutil/expected_keepers_mocks.go
   $mockgen -source=x/distribution/types/expected_keepers.go -package testutil -destination x/distribution/testutil/expected_keepers_mocks.go
   $mockgen -source=x/evidence/types/expected_keepers.go -package testutil -destination x/evidence/testutil/expected_keepers_mocks.go
-  $mockgen -source=x/feegrant/expected_keepers.go -package testutil -destination x/feegrant/testutil/expected_keepers_mocks.go
   $mockgen -source=x/genutil/types/expected_keepers.go -package testutil -destination x/genutil/testutil/expected_keepers_mocks.go
   $mockgen -source=x/gov/testutil/expected_keepers.go -package testutil -destination x/gov/testutil/expected_keepers_mocks.go
   $mockgen -source=x/mint/types/expected_keepers.go -package testutil -destination x/mint/testutil/expected_keepers_mocks.go
@@ -60,56 +56,6 @@ gen-mocks:
 
   echo "✅ SUCCESS: just gen-mocks"
 
-# Run the complete cosmos-sdk test suite in readable sections.
+# Run the complete cosmos-sdk test suite
 test:
-  #!/usr/bin/env bash
-  set -euo pipefail
-
-  tags='ledger test_ledger_mock'
-  module_path="$(go list -m)"
-  package_prefix="$module_path/lib/cosmos-sdk/"
-  package_list="$(go list ./...)"
-  failed=0
-
-  baseapp_types=()
-  x_modules=()
-  everything_else=()
-
-  while IFS= read -r pkg; do
-    if [[ "$pkg" == "${package_prefix%/}" ]]; then
-      baseapp_types+=("$pkg")
-      continue
-    fi
-
-    relative="${pkg#"$package_prefix"}"
-    case "$relative" in
-      baseapp|baseapp/*|types|types/*)
-        baseapp_types+=("$pkg")
-        ;;
-      x|x/*)
-        x_modules+=("$pkg")
-        ;;
-      *)
-        everything_else+=("$pkg")
-        ;;
-    esac
-  done <<< "$package_list"
-
-  run_group() {
-    local title="$1"
-    shift
-
-    echo "::group::$title"
-    for pkg in "$@"; do
-      if ! go test "$pkg" -tags="$tags"; then
-        failed=1
-      fi
-    done
-    echo "::endgroup::"
-  }
-
-  run_group "Cosmos SDK: Baseapp + types" "${baseapp_types[@]}"
-  run_group "Cosmos SDK: x modules" "${x_modules[@]}"
-  run_group "Cosmos SDK: Everything else" "${everything_else[@]}"
-
-  exit "$failed"
+  go test -tags='ledger test_ledger_mock' ./...

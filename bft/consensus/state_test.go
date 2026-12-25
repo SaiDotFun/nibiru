@@ -1431,6 +1431,11 @@ func TestSetValidBlockOnDelayedProposal(t *testing.T) {
 	}
 
 	ensureNewProposal(proposalCh, height, round)
+	// The event comes before the valid block is set, and handleMsg releases its
+	// lock in between.
+	require.Eventually(t, func() bool {
+		return cs1.GetRoundState().ValidBlock != nil
+	}, time.Second, time.Millisecond)
 	rs := cs1.GetRoundState()
 
 	assert.True(t, bytes.Equal(rs.ValidBlock.Hash(), propBlockHash))
@@ -1706,14 +1711,14 @@ func TestPrepareProposalReceivesVoteExtensions(t *testing.T) {
 		Hash:          proposalBlockID.Hash,
 		PartSetHeader: proposalBlockID.PartSetHeader,
 	}
+	// The three peers can form a quorum before the local prevote is processed.
+	ensurePrevoteMatch(t, voteCh, height, round, blockID.Hash)
 	signAddVotes(cs1, cmtproto.PrevoteType, blockID.Hash, blockID.PartSetHeader, false, vss[1:]...)
 
 	// create a precommit for each validator with the associated vote extension.
 	for i, vs := range vss[1:] {
 		signAddPrecommitWithExtension(t, cs1, blockID.Hash, blockID.PartSetHeader, voteExtensions[i+1], vs)
 	}
-
-	ensurePrevote(voteCh, height, round)
 
 	// ensure that the height is committed.
 	ensurePrecommitMatch(t, voteCh, height, round, blockID.Hash)

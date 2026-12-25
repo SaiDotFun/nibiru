@@ -260,19 +260,6 @@ func readTxCommandFlags(clientCtx Context, flagSet *pflag.FlagSet) (Context, err
 		}
 	}
 
-	if clientCtx.FeeGranter == nil || flagSet.Changed(flags.FlagFeeGranter) {
-		granter, _ := flagSet.GetString(flags.FlagFeeGranter)
-
-		if granter != "" {
-			granterAcc, err := sdk.AccAddressFromBech32(granter)
-			if err != nil {
-				return clientCtx, err
-			}
-
-			clientCtx = clientCtx.WithFeeGranterAddress(granterAcc)
-		}
-	}
-
 	if clientCtx.From == "" || flagSet.Changed(flags.FlagFrom) {
 		from, _ := flagSet.GetString(flags.FlagFrom)
 		fromAddr, fromName, keyType, err := GetFromFields(clientCtx, clientCtx.Keyring, from)

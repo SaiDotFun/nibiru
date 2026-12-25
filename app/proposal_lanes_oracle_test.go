@@ -68,7 +68,7 @@ func setXOraclePlugin(t testing.TB, deps *evmtest.TestDeps, adapter string) {
 // lookup runs on its own gas meter, so the caller's meter is not charged,
 // even when nearly exhausted.
 func TestResolveSaiOracleAddr(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	saiOracle := evmtest.NewEthPrivAcc().NibiruAddr.String()
 
 	addr, err := deps.App.ResolveSaiOracleAddr(deps.Ctx())
@@ -115,7 +115,7 @@ func TestResolveSaiOracleAddr(t *testing.T) {
 // price write to perp is an oracle-lane tx and promotes the keeper's earlier
 // fill ahead of it.
 func TestEVMPrepareProposalOracleLaneFollowsSaiOracle(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	account := evmstate.NewEmptyAccount()
 	require.NoError(t, deps.EvmKeeper.SetAccount(deps.Ctx(), deps.Sender.EthAddr, *account))
 	evmTx := insertProposalEVMTransaction(t, &deps, 0, 100)

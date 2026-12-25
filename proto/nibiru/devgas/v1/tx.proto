@@ -3,32 +3,13 @@ syntax = "proto3";
 package nibiru.devgas.v1;
 
 import "gogoproto/gogo.proto";
-import "google/api/annotations.proto";
 import "cosmos/msg/v1/msg.proto";
 import "cosmos_proto/cosmos.proto";
 import "nibiru/devgas/v1/genesis.proto";
 
 option go_package = "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types";
 
-// Msg defines the fees Msg service.
-service Msg {
-  // RegisterFeeShare registers a new contract for receiving transaction fees
-  rpc RegisterFeeShare(MsgRegisterFeeShare) returns (MsgRegisterFeeShareResponse) {
-    option (google.api.http).post = "/nibiru/devgas/v1/tx/register_FeeShare";
-  };
-  // UpdateFeeShare updates the withdrawer address of a FeeShare
-  rpc UpdateFeeShare(MsgUpdateFeeShare) returns (MsgUpdateFeeShareResponse) {
-    option (google.api.http).post = "/nibiru/devgas/v1/tx/update_FeeShare";
-  };
-  // CancelFeeShare cancels a contract's fee registration and further receival
-  // of transaction fees
-  rpc CancelFeeShare(MsgCancelFeeShare) returns (MsgCancelFeeShareResponse) {
-    option (google.api.http).post = "/nibiru/devgas/v1/tx/cancel_FeeShare";
-  };
-  // Update the params of the module through gov v1 type.
-  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
-}
-
+// Historical request and response types remain decodable after retirement.
 // MsgRegisterFeeShare defines a message that registers a FeeShare
 message MsgRegisterFeeShare {
   option (gogoproto.equal) = false;
