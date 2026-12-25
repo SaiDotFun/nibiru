@@ -1,6 +1,10 @@
 //! Singlepass and Cranelift must give the same results, traps, gas, and
 //! state for the same module and call. Each test runs its cases once under
 //! each compiler in this process and compares the records.
+//!
+//! They take minutes, so a plain `cargo test` only compiles them. Workflow
+//! `Wasm VM` runs them daily, on manual dispatch, and for VM release tags. By hand:
+//! `cargo test -p cosmwasm-vm --test compiler_differential -- --ignored`
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -61,11 +65,13 @@ fn assert_compilers_agree(cases: impl Fn()) {
 }
 
 #[test]
+#[ignore = "compares compilers for minutes, runs daily"]
 fn recursion_cases_agree() {
     assert_compilers_agree(edge_recursion);
 }
 
 #[test]
+#[ignore = "compares compilers for minutes, runs daily"]
 fn gas_memory_and_trap_cases_agree() {
     assert_compilers_agree(|| {
         edge_gas_sweep();
@@ -75,6 +81,7 @@ fn gas_memory_and_trap_cases_agree() {
 }
 
 #[test]
+#[ignore = "compares compilers for minutes, runs daily"]
 fn float_cases_agree() {
     assert_compilers_agree(|| {
         edge_float();
@@ -83,16 +90,19 @@ fn float_cases_agree() {
 }
 
 #[test]
+#[ignore = "compares compilers for minutes, runs daily"]
 fn large_function_cases_agree() {
     assert_compilers_agree(edge_big);
 }
 
 #[test]
+#[ignore = "compares compilers for minutes, runs daily"]
 fn float_fuzz_modules_agree() {
     assert_compilers_agree(|| fuzz(0, FUZZ_MODULES, true));
 }
 
 #[test]
+#[ignore = "compares compilers for minutes, runs daily"]
 fn integer_fuzz_modules_agree() {
     assert_compilers_agree(|| fuzz(0, FUZZ_MODULES, false));
 }

@@ -47,9 +47,20 @@ type usdcUpgradeFixture struct {
 	eoa, unrelated, zero gethcommon.Address
 }
 
+// usdcUpgrades holds the first fixture built for each chain ID.
+var usdcUpgrades = map[string]usdcUpgradeFixture{}
+
+// setupUSDCUpgrade returns the shared fixture for chainID on its own branch of
+// the state. See evmtest.SharedTestDeps for the tests that need their own app.
 func setupUSDCUpgrade(t *testing.T, chainID string) usdcUpgradeFixture {
 	t.Helper()
-	return setupUSDCUpgradeFromDeps(t, chainID, evmtest.NewTestDeps())
+	f, ok := usdcUpgrades[chainID]
+	if !ok {
+		f = setupUSDCUpgradeFromDeps(t, chainID, evmtest.SharedTestDeps())
+		usdcUpgrades[chainID] = f
+	}
+	f.deps = f.deps.Branch()
+	return f
 }
 
 func setupUSDCUpgradeFromDeps(t *testing.T, chainID string, deps evmtest.TestDeps) usdcUpgradeFixture {
@@ -268,7 +279,7 @@ func TestUpgrade2_23_0USDCRollbackAndContinuation(t *testing.T) {
 }
 
 func TestUpgrade2_23_0USDCBeginBlockEvents(t *testing.T) {
-	f := setupUSDCUpgrade(t, "cataclysm-1")
+	f := setupUSDCUpgradeFromDeps(t, "cataclysm-1", evmtest.NewTestDeps()) // SetUpgradeHandler changes the app
 	upgrade := usdcUpgrade(f)
 	f.deps.App.UpgradeKeeper.SetUpgradeHandler(upgrade.UpgradeName, upgrade.Handler.Handler(f.deps.App.ModuleManager, f.deps.App.Configurator(), &f.deps.App.PublicKeepers))
 	// Schedule for the next block because ScheduleUpgrade rejects current/past heights.
@@ -319,10 +330,12 @@ func TestUpgrade2_23_0USDCFullHolderPagination(t *testing.T) {
 		address := eth.EthAddrToNibiruAddr(gethcommon.BigToAddress(big.NewInt(int64(0x10000 + i))))
 		require.NoError(t, testapp.FundAccount(f.deps.App.BankKeeper, f.deps.Ctx(), address, sdk.NewCoins(sdk.NewInt64Coin(f.cfg.BankDenom, 1))))
 	}
-	obj, sdb := f.deps.NewEVM()
+	// One StateDB per mint, like separate transactions.
 	mint := func(to gethcommon.Address, amount int64) {
+		obj, sdb := f.deps.NewEVM()
 		_, err := f.deps.EvmKeeper.ERC20().Mint(f.cfg.Token, f.deps.Sender.EthAddr, to, big.NewInt(amount), sdb.Ctx(), obj)
 		require.NoError(t, err)
+		sdb.Commit()
 	}
 	mint(evm.EVM_MODULE_ADDRESS, bankHolders)
 	addresses := make([]string, 0, erc20Holders)
@@ -331,7 +344,6 @@ func TestUpgrade2_23_0USDCFullHolderPagination(t *testing.T) {
 		mint(address, 1)
 		addresses = append(addresses, address.Hex())
 	}
-	sdb.Commit()
 	creator := sdk.AccAddress(bytes.Repeat([]byte{17}, 20))
 	for offset := 0; offset < len(addresses); offset += 500 {
 		end := offset + 500
@@ -622,7 +634,7 @@ func TestUSDCHolderSetKeeper(t *testing.T) {
 
 func testUSDCHolderSetKeeper(t *testing.T, chainID string) {
 	t.Helper()
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(chainID).WithGasMeter(sdk.NewInfiniteGasMeter()))
 	creator := sdk.AccAddress(bytes.Repeat([]byte{17}, 20))
 	deps.App.SudoKeeper.Sudoers.Set(deps.Ctx(), sudo.Sudoers{Root: creator.String()})
@@ -687,7 +699,7 @@ func TestUSDCHolderSetInstantiate2Parity(t *testing.T) {
 	creator := sdk.AccAddress(bytes.Repeat([]byte{17}, 20))
 	for index, chainID := range []string{"nibiru-localnet-0", "nibiru-testnet-2", "cataclysm-1"} {
 		t.Run(chainID, func(t *testing.T) {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			deps.SetCtx(deps.Ctx().WithChainID(chainID).WithGasMeter(sdk.NewInfiniteGasMeter()))
 			// Provision deployment authority explicitly, including on mainnet.
 			deps.App.SudoKeeper.Sudoers.Set(deps.Ctx(), sudo.Sudoers{Root: creator.String()})

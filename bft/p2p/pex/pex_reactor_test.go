@@ -541,15 +541,16 @@ func TestPEXReactorDialPeer(t *testing.T) {
 	// must be skipped because it is too early
 	assert.Equal(t, 1, pexR.AttemptsToDial(addr))
 
-	if !testing.Short() {
-		time.Sleep(3 * time.Second)
+	// The wait after one attempt is 2s plus up to 1s. Move the attempt back
+	// instead of sleeping.
+	attempts, lastDialed := pexR.dialAttemptsInfo(addr)
+	pexR.attemptsToDial.Store(addr.DialString(), _attemptsToDial{attempts, lastDialed.Add(-3 * time.Second)})
 
-		// 3rd attempt
-		err = pexR.dialPeer(addr)
-		require.Error(t, err)
+	// 3rd attempt
+	err = pexR.dialPeer(addr)
+	require.Error(t, err)
 
-		assert.Equal(t, 2, pexR.AttemptsToDial(addr))
-	}
+	assert.Equal(t, 2, pexR.AttemptsToDial(addr))
 }
 
 func assertPeersWithTimeout(
