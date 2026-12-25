@@ -10,7 +10,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
+	levelerrors "github.com/syndtr/goleveldb/leveldb/errors"
+	"github.com/syndtr/goleveldb/leveldb/storage"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlnode"
@@ -41,16 +44,25 @@ func (t *tree) dbKey(kind byte, key []byte) []byte {
 	return append(out, key...)
 }
 
+func sourceCorruption(err error) bool {
+	var block *levelerrors.ErrCorrupted
+	var file *storage.ErrCorrupted
+	return pebble.IsCorruptionError(err) || errors.As(err, &block) || errors.As(err, &file)
+}
+
 // openTree finds the store's root at version and requires it to equal the hash
 // recorded in the commit info.
 func openTree(src Source, store string, version int64, want []byte) (*tree, error) {
 	t := &tree{src: src, store: store, prefix: []byte("s/k:" + store + "/"), version: version}
 	root, err := src.Get(t.dbKey('r', binary.BigEndian.AppendUint64(nil, uint64(version))))
 	if err != nil {
+		if sourceCorruption(err) {
+			err = fmt.Errorf("%w: %w", errBadNode, err)
+		}
 		return nil, fmt.Errorf("store %q: read root: %w", store, err)
 	}
 	if root == nil {
-		return nil, fmt.Errorf("%w: store %q has no IAVL root at height %d", ErrIncomplete, store, version)
+		return nil, fmt.Errorf("%w: %w: store %q has no IAVL root at height %d", errBadNode, ErrIncomplete, store, version)
 	}
 	got := root
 	if len(root) == 0 {
@@ -60,25 +72,30 @@ func openTree(src Source, store string, version int64, want []byte) (*tree, erro
 		t.root = root
 	}
 	if !bytes.Equal(got, want) {
-		return nil, fmt.Errorf("%w: store %q root at height %d is %X, commit info has %X",
-			flat.ErrCorrupt, store, version, got, want)
+		return nil, fmt.Errorf("%w: %w: store %q root at height %d is %X, commit info has %X",
+			errBadNode, flat.ErrCorrupt, store, version, got, want)
 	}
 	return t, nil
 }
+
+var errBadNode = errors.New("unreadable IAVL node")
 
 // node reads the node named by hash and checks that its content has that hash.
 func (t *tree) node(hash []byte) (iavlnode.Node, error) {
 	raw, err := t.src.Get(t.dbKey('n', hash))
 	if err != nil {
+		if sourceCorruption(err) {
+			err = fmt.Errorf("%w: %w", errBadNode, err)
+		}
 		return iavlnode.Node{}, fmt.Errorf("store %q: read node %X: %w", t.store, hash, err)
 	}
 	if raw == nil {
-		return iavlnode.Node{}, fmt.Errorf("%w: store %q at height %d has no node %X",
+		return iavlnode.Node{}, fmt.Errorf("%w: %w: store %q at height %d has no node %X", errBadNode,
 			ErrIncomplete, t.store, t.version, hash)
 	}
 	n, err := iavlnode.Decode(raw, hash)
 	if err != nil {
-		return iavlnode.Node{}, fmt.Errorf("store %q at height %d: %w", t.store, t.version, err)
+		return iavlnode.Node{}, fmt.Errorf("%w: store %q at height %d: %w", errBadNode, t.store, t.version, err)
 	}
 	return n, nil
 }
@@ -90,15 +107,18 @@ func (t *tree) node(hash []byte) (iavlnode.Node, error) {
 type shard struct {
 	*tree
 	hash       []byte
+	root       iavlnode.Node // the node at hash, already checked
 	size       int64
 	start, end []byte
 }
 
-// shards cuts the tree into subtrees of at most limit records.
-func (t *tree) shards(limit int64) ([]shard, error) {
+// shards cuts the tree into subtrees of at most limit records. It also returns
+// how many records the root commits to.
+func (t *tree) shards(limit int64) ([]shard, int64, error) {
 	if t.root == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
+	var total int64
 	var out []shard
 	var cut func(hash, start, end []byte) error
 	cut = func(hash, start, end []byte) error {
@@ -106,8 +126,11 @@ func (t *tree) shards(limit int64) ([]shard, error) {
 		if err != nil {
 			return err
 		}
+		if total == 0 { // the root comes first
+			total = n.Size
+		}
 		if n.Size <= limit || n.Height == 0 {
-			out = append(out, shard{tree: t, hash: hash, size: n.Size, start: start, end: end})
+			out = append(out, shard{tree: t, hash: hash, root: n, size: n.Size, start: start, end: end})
 			return nil
 		}
 		// A branch's key is the smallest key on its right side.
@@ -117,14 +140,14 @@ func (t *tree) shards(limit int64) ([]shard, error) {
 		return cut(n.Right, n.Key, end)
 	}
 	if err := cut(t.root, nil, nil); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return out, nil
+	return out, total, nil
 }
 
 // walk visits the shard's records in key order through the tree, with every
 // node checked against its hash. What it yields is therefore exactly what the
-// chain committed to.
+// chain committed to. It reads each node once.
 func (s shard) walk(ctx context.Context, visit func(key, value []byte) error) error {
 	return s.walkUnless(ctx, func([]byte) (bool, error) { return false, nil }, visit)
 }
@@ -135,25 +158,25 @@ func (s shard) walk(ctx context.Context, visit func(key, value []byte) error) er
 func (s shard) walkUnless(
 	ctx context.Context, known func(hash []byte) (bool, error), visit func(key, value []byte) error,
 ) error {
-	var down func(hash []byte) error
-	down = func(hash []byte) error {
-		n, err := s.node(hash)
-		if err != nil {
-			return err
-		}
+	var down func(n iavlnode.Node) error
+	down = func(n iavlnode.Node) error {
 		if n.Height == 0 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			return visit(n.Key, n.Value)
 		}
-		for _, child := range [][]byte{n.Left, n.Right} {
+		for _, hash := range [][]byte{n.Left, n.Right} {
 			if n.Height == 1 {
-				if ok, err := known(child); err != nil {
+				if ok, err := known(hash); err != nil {
 					return err
 				} else if ok {
 					continue
 				}
+			}
+			child, err := s.node(hash)
+			if err != nil {
+				return err
 			}
 			if err := down(child); err != nil {
 				return err
@@ -161,7 +184,47 @@ func (s shard) walkUnless(
 		}
 		return nil
 	}
-	return down(s.hash)
+	return down(s.root)
+}
+
+// walkProven is walk without most of the leaf reads. The fast index holds the
+// one field that a leaf's hash needs beyond the record, its version. If an entry
+// hashes to what the leaf's parent commits to, it is that leaf. Any other entry,
+// a gap or a read error in the index costs a read of the leaf and nothing more,
+// so the index needs no trust.
+func (s shard) walkProven(ctx context.Context, visit func(key, value []byte) error) error {
+	fast, err := s.fastIndex()
+	if err != nil {
+		return err
+	}
+	if fast == nil {
+		return s.walk(ctx, visit)
+	}
+	defer fast.Close()
+	var last []byte // the last key that the tree supplied
+	return s.walkUnless(ctx, func(hash []byte) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		for ; fast.Valid(); fast.Next() {
+			key, version, value, ok := s.fastEntry(fast)
+			if last != nil && bytes.Compare(key, last) <= 0 {
+				continue
+			}
+			if !ok {
+				return false, nil
+			}
+			if sum := iavlnode.LeafHash(version, key, value); !bytes.Equal(sum[:], hash) {
+				return false, nil
+			}
+			fast.Next()
+			return true, visit(key, value)
+		}
+		return false, nil
+	}, func(key, value []byte) error {
+		last = bytes.Clone(key)
+		return visit(key, value)
+	})
 }
 
 // fastIndex iterates over the shard's entries in the store's fast index, or
@@ -190,40 +253,14 @@ func (s shard) fastIndex() (dbm.Iterator, error) {
 }
 
 // fastEntry decodes the current entry: a key, and the version and value of its
-// last write.
+// last write. The key is valid even if the rest is not.
 func (s shard) fastEntry(it dbm.Iterator) (key []byte, version int64, value []byte, ok bool) {
+	key = it.Key()[len(s.prefix)+1:]
 	raw := it.Value()
 	version, w := binary.Varint(raw)
 	if w <= 0 {
-		return nil, 0, nil, false
+		return key, 0, nil, false
 	}
 	value, rest, ok := iavlnode.CutBytes(raw[w:])
-	return it.Key()[len(s.prefix)+1:], version, value, ok && len(rest) == 0
-}
-
-// scan visits the shard's records in key order by the quickest route: the fast
-// index if it can, otherwise the tree. The fast index is not covered by any
-// hash, so callers must verify the result.
-func (s shard) scan(ctx context.Context, visit func(key, value []byte) error) error {
-	it, err := s.fastIndex()
-	if err != nil {
-		return err
-	}
-	if it == nil {
-		return s.walk(ctx, visit)
-	}
-	defer it.Close()
-	for ; it.Valid(); it.Next() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		key, _, value, ok := s.fastEntry(it)
-		if !ok {
-			return fmt.Errorf("%w: store %q fast index at %X", flat.ErrCorrupt, s.store, it.Key())
-		}
-		if err := visit(key, value); err != nil {
-			return err
-		}
-	}
-	return it.Error()
+	return key, version, value, ok && len(rest) == 0
 }

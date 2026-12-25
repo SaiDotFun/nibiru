@@ -97,7 +97,7 @@ func Compare(ctx context.Context, src Source, copied *pebble.DB, height int64, o
 	if err != nil {
 		return 0, err
 	}
-	records, err := compare(ctx, limitedSource{src, ctx, opts.Limiter}, copied, pinned, opts)
+	records, err := compare(ctx, LimitReads(ctx, src, opts.Limiter), copied, pinned, opts)
 	return records, errors.Join(err, pinned.Close())
 }
 
@@ -144,7 +144,7 @@ func compare(
 	read := func() error {
 		for store, t := range trees {
 			sum := summaries[store]
-			shards, err := t.shards(opts.shardRecords)
+			shards, _, err := t.shards(opts.shardRecords)
 			if err != nil {
 				return err
 			}
@@ -202,7 +202,7 @@ func compare(
 	slices.SortFunc(diff.Stores, func(a, b StoreDifference) int { return strings.Compare(a.Store, b.Store) })
 	for i := range diff.Stores {
 		d := &diff.Stores[i]
-		if d.Keys, err = differentKeys(ctx, trees[d.Store], pinned, d.Store); err != nil {
+		if d.Keys, err = differentKeys(ctx, trees[d.Store], pinned, d.Store, maxKeys, false, nil); err != nil {
 			// The difference is certain. Only its keys are not known.
 			return records, errors.Join(diff, fmt.Errorf("find the keys that differ in store %q: %w", d.Store, err))
 		}
@@ -255,15 +255,15 @@ var errEnough = errors.New("enough keys")
 
 // differentKeys reads both sides of a store in key order and returns the first
 // keys whose records differ. t is nil if the source does not have the store.
-func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store string) (out []KeyDifference, err error) {
+func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store string, limit int, fallback bool, matched func([]byte, []byte)) (out []KeyDifference, err error) {
 	it, err := pinned.Iterator(store, nil, nil, false)
 	if err != nil {
-		return nil, err
+		return nil, copyRead(store, err)
 	}
-	defer func() { err = errors.Join(err, it.Close()) }()
+	defer func() { err = errors.Join(err, copyRead(store, it.Close())) }()
 	add := func(key []byte, source, copied flat.Value) error {
 		out = append(out, KeyDifference{Key: bytes.Clone(key), Source: source, Copy: copied})
-		if len(out) == maxKeys {
+		if len(out) == limit {
 			return errEnough
 		}
 		return ctx.Err()
@@ -276,10 +276,19 @@ func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store s
 				return err
 			}
 		}
-		return it.Error()
+		return copyRead(store, it.Error())
 	}
 	if t != nil && t.root != nil {
-		err = shard{tree: t, hash: t.root}.walk(ctx, func(key, value []byte) error {
+		root, nodeErr := t.node(t.root)
+		if nodeErr != nil {
+			return nil, nodeErr
+		}
+		part := shard{tree: t, hash: t.root, root: root}
+		walk := part.walk
+		if fallback {
+			walk = part.walkProven
+		}
+		err = walk(ctx, func(key, value []byte) error {
 			if err := onlyCopied(key); err != nil {
 				return err
 			}
@@ -291,6 +300,8 @@ func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store s
 				if err := add(key, present(value), present(copied)); err != nil {
 					return err
 				}
+			} else if matched != nil {
+				matched(it.Key(), copied)
 			}
 			it.Next()
 			return nil
@@ -305,7 +316,12 @@ func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store s
 	return out, err
 }
 
-// limitedSource charges each read to a limiter and ends with ctx.
+// LimitReads charges each point lookup to the same budget, including retries.
+// Sequential iterator steps do not consume tokens.
+func LimitReads(ctx context.Context, src Source, limiter *rate.Limiter) Source {
+	return limitedSource{src, ctx, limiter}
+}
+
 type limitedSource struct {
 	Source
 	ctx     context.Context
