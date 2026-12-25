@@ -79,6 +79,9 @@ func (k Keeper) applyMintMessage(ctx sdk.Context, raw json.RawMessage) error {
 		case "fund_staking":
 			return k.bankKeeper.SendCoinsFromModuleToModule(ctx, mint.ModuleName, k.feeCollectorName, coins)
 		case "fund_community":
+			// Updating the native pool depends on its full balance. Charge it
+			// separately while keeping the callback cache and events.
+			ctx = ctx.WithGasMeter(sdk.NewInfiniteGasMeter())
 			return k.distrKeeper.FundCommunityPool(ctx, coins, k.moduleAddr)
 		case "fund_reserve":
 			root, err := k.sudoKeeper.GetRootAddr(ctx)

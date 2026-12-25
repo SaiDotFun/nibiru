@@ -148,6 +148,39 @@ func TestContractEpochAllocationFailureAtomicity(t *testing.T) {
 	}
 }
 
+type meteredPool struct {
+	mint.DistrKeeper
+	cost uint64
+}
+
+func (p meteredPool) FundCommunityPool(ctx sdk.Context, amount sdk.Coins, from sdk.AccAddress) error {
+	ctx.GasMeter().ConsumeGas(p.cost, "community pool accounting")
+	return p.DistrKeeper.FundCommunityPool(ctx, amount, from)
+}
+
+func TestMintPoolAccountingGas(t *testing.T) {
+	app, base := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	params := mint.DefaultParams()
+	params.InflationEnabled = true
+	app.InflationKeeper.Params.Set(base, params)
+	require.NoError(t, app.InflationKeeper.ActivateContract(base))
+	before := app.DistrKeeper.GetFeePoolCommunityCoins(base)
+	harvest := func(cost uint64) (sdk.DecCoins, uint64) {
+		t.Helper()
+		ctx, _ := base.CacheContext()
+		k := mintkeeper.NewKeeper(app.AppCodec(), app.GetKey(mint.StoreKey), app.AccountKeeper,
+			app.BankKeeper, meteredPool{app.DistrKeeper, cost}, app.SudoKeeper, authtypes.FeeCollectorName, &app.WasmKeeper)
+		gas, err := k.Harvest(ctx, 1, time.Hour, 24*time.Hour)
+		require.NoError(t, err)
+		return app.DistrKeeper.GetFeePoolCommunityCoins(ctx), gas
+	}
+	want, gas := harvest(0)
+	require.True(t, want.AmountOf(appconst.DENOM_UNIBI).GT(before.AmountOf(appconst.DENOM_UNIBI)))
+	got, meteredGas := harvest(3_000_000)
+	require.Equal(t, want, got)
+	require.Equal(t, gas, meteredGas)
+}
+
 func TestMintCallbackOutOfGasAtReserve(t *testing.T) {
 	app, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	bank := &allocationFailure{BankKeeper: app.BankKeeper, exhaustGas: true}
