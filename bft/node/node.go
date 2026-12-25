@@ -1098,15 +1098,16 @@ func makeNodeInfo(
 	return nodeInfo, err
 }
 
+// checkStateSyncTempDir creates and removes a file in dir, or in the system's
+// temporary directory if dir is empty, because state sync stores chunks there.
 func checkStateSyncTempDir(dir string) error {
-	if dir != "" {
-		info, err := os.Stat(dir)
-		if err != nil {
-			return fmt.Errorf("statesync.temp_dir %q is not usable: %w", dir, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("statesync.temp_dir %q is not a directory", dir)
-		}
+	file, err := os.CreateTemp(dir, "statesync-check-")
+	if err == nil {
+		file.Close()
+		err = os.Remove(file.Name())
+	}
+	if err != nil {
+		return fmt.Errorf("statesync.temp_dir %q is not usable: %w", dir, err)
 	}
 	return nil
 }
