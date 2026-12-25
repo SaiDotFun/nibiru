@@ -13,6 +13,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtsync "github.com/NibiruChain/nibiru/v2/bft/libs/sync"
+	"github.com/NibiruChain/nibiru/v2/bft/light"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	p2pmocks "github.com/NibiruChain/nibiru/v2/bft/p2p/mocks"
 	cmtstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
@@ -710,18 +711,20 @@ func TestSyncer_resume(t *testing.T) {
 	for name, tc := range map[string]struct {
 		height  int64
 		appHash string
+		lost    error // The provider's answer.
 		resumed bool
 		err     error
 	}{
 		"empty app":       {},
 		"restored app":    {height: 7, appHash: "app_hash", resumed: true},
 		"untrusted state": {height: 7, appHash: "other", err: errVerifyFailed},
+		"no provider":     {height: 7, appHash: "app_hash", lost: light.ErrNoWitnesses, err: light.ErrNoWitnesses},
 	} {
 		t.Run(name, func(t *testing.T) {
 			trusted := sm.State{LastBlockHeight: 7}
 			trusted.Version.Consensus.App = testAppVersion
 			provider := &mocks.StateProvider{}
-			provider.On("AppHash", mock.Anything, uint64(7)).Return([]byte("app_hash"), nil)
+			provider.On("AppHash", mock.Anything, uint64(7)).Return([]byte("app_hash"), tc.lost)
 			provider.On("State", mock.Anything, uint64(7)).Return(trusted, nil)
 			provider.On("Commit", mock.Anything, uint64(7)).Return(commit, nil)
 			query := &proxymocks.AppConnQuery{}
