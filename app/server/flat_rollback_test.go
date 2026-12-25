@@ -331,3 +331,49 @@ func TestRestorePendingUpgrade(t *testing.T) {
 		})
 	}
 }
+
+func TestReplayRestoredSource(t *testing.T) {
+	for _, name := range []string{"ordinary", "partial", "mismatch", "later", "already-flat"} {
+		t.Run(name, func(t *testing.T) {
+			tip := int64(4)
+			if name == "ordinary" {
+				tip = 3
+			}
+			if name == "later" {
+				tip = 5
+			}
+			ctx := flatNode(t, 3, tip, 0)
+			var before, stale []byte
+			consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
+				state, err := states.Load()
+				require.NoError(t, err)
+				before = state.AppHash
+				if tip == 3 {
+					return
+				}
+				before = blocks.LoadBlockMeta(4).Header.AppHash
+				state.AppHash = []byte("committed")
+				require.NoError(t, states.Save(state))
+				response := state.AppHash
+				if name == "mismatch" {
+					response = []byte("other")
+				}
+				if name == "later" || name == "already-flat" {
+					stale = []byte("previous IAVL")
+				}
+				require.NoError(t, states.SaveFinalizeBlockResponse(tip, &abci.ResponseFinalizeBlock{AppHash: response}))
+			})
+			err := checkFlatReplay(ctx.Config, "nibiru-localnet-0", 4, before, stale)
+			if name == "mismatch" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			want := tip
+			if name == "partial" {
+				want = 3
+			}
+			require.Equal(t, [3]int64{3, want, tip}, heights(t, ctx))
+		})
+	}
+}

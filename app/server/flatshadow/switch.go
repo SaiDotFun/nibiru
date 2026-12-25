@@ -152,7 +152,7 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 			return false, statErr
 		}
 		// A missing mount or a temporary open error is not corruption.
-		if err != nil && pebble.IsCorruptionError(err) {
+		if s.damagedCopy(err) {
 			if recoverErr := s.recoverUnreadable(used, activation, checkReplay); recoverErr != nil {
 				return false, errors.Join(err, recoverErr)
 			}
@@ -225,28 +225,31 @@ func chooseStore(ctx context.Context, dataDir string, height int64, compare bool
 		if recorded != 0 && recorded != height {
 			return false, fmt.Errorf("unfinished switch at %d lacks a matching scheduled upgrade", recorded)
 		}
+		var stale []byte
 		if height != 0 && source.last.Version >= height {
 			info, err := source.GetCommitInfo(height - 1)
 			if err != nil {
 				return false, fmt.Errorf("cannot recover before skipped upgrade %d: %w", height, err)
 			}
 			s.logger.Info("replaying from the last pre-upgrade IAVL commit", "height", height-1, "iavl_tip", source.last.Version)
-			if checkReplay != nil {
-				if source.last.Version != height {
-					return false, fmt.Errorf("IAVL has advanced past mandatory block %d to %d", height, source.last.Version)
-				}
-				stale := source.last.Hash
+			if checkReplay != nil && source.last.Version != height {
+				return false, fmt.Errorf("IAVL has advanced past mandatory block %d to %d", height, source.last.Version)
+			}
+			stale = source.last.Hash
+			source.last = info.CommitID()
+		}
+		if height != 0 {
+			// A restored application.db can end at U-1 even though
+			// consensus already saved U. Check after the verified switch.
+			if checkReplay != nil && (!recovering || stale != nil) {
 				defer func() {
 					if flat && err == nil {
-						if replayErr := checkReplay(height, info.CommitID().Hash, stale); replayErr != nil {
+						if replayErr := checkReplay(height, source.last.Hash, stale); replayErr != nil {
 							flat, err = false, replayErr
 						}
 					}
 				}()
 			}
-			source.last = info.CommitID()
-		}
-		if height != 0 {
 			s.logger.Info("authorized scheduled flat upgrade", "height", height, "iavl_hash", fmt.Sprintf("%X", source.last.Hash))
 		}
 	}
@@ -381,6 +384,26 @@ func openSource(db dbm.DB, logger log.Logger) (stoppedApp, error) {
 
 func notReady(err error) error { return fmt.Errorf("%w: %w", flatswitch.ErrNotReady, err) }
 
+// Pebble v1.1.5 checkConsistency formats table errors into one string,
+// losing the error type. Match only its missing and wrong-size diagnostics.
+// With our default format CURRENT distinguishes a missing file inside
+// the database from an unmounted disk.
+func (s *Shadow) damagedCopy(err error) bool {
+	if err == nil || errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	if pebble.IsCorruptionError(err) {
+		return true
+	}
+	if !errors.Is(err, os.ErrNotExist) &&
+		!strings.Contains(err.Error(), "(type 2) unknown to the objstorage provider: file does not exist") &&
+		!(strings.Contains(err.Error(), "object size mismatch (") && strings.Contains(err.Error(), "(disk) !=") && strings.Contains(err.Error(), "(MANIFEST)")) {
+		return false
+	}
+	current, statErr := os.Lstat(filepath.Join(s.path(flatName), "CURRENT"))
+	return statErr == nil && current.Mode().IsRegular()
+}
+
 func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (err error) {
 	if err := s.claim(); err != nil {
 		return err
@@ -390,7 +413,7 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 	} else if !ok {
 		return notReady(errors.New("there is no copy"))
 	}
-	if err := s.checkTables(ctx); pebble.IsCorruptionError(err) || errors.Is(err, pebble.ErrDBDoesNotExist) {
+	if err := s.checkTables(ctx); s.damagedCopy(err) || errors.Is(err, pebble.ErrDBDoesNotExist) {
 		return notReady(err)
 	} else if err != nil {
 		return fmt.Errorf("%w. If the disk cannot read the copy, move %s away and the next start imports again",

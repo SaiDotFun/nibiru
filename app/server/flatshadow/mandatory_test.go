@@ -26,6 +26,7 @@ import (
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 	"github.com/cockroachdb/pebble"
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,7 +54,7 @@ func TestMandatoryReplay(t *testing.T) {
 		State []string
 	}
 	var want []outcome
-	for _, test := range []string{"direct", "missing", "empty", "wrong-name", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "rejected-left", "rejected-again", "changed-after-mark", "broken-copy", "damaged-active", "past", "history-missing", "history-mismatch"} {
+	for _, test := range []string{"direct", "missing", "empty", "wrong-name", "malformed", "stale", "skip", "unowned", "differs", "marker-only", "rejected-left", "rejected-again", "changed-after-mark", "broken-copy", "missing-manifest", "missing-table", "short-table", "damaged-active", "missing-active-table", "short-active-table", "missing-active-manifest", "past", "history-missing", "history-mismatch"} {
 		t.Run(test, func(t *testing.T) {
 			home := t.TempDir()
 			r := n.in(filepath.Join(home, "data"))
@@ -72,10 +73,41 @@ func TestMandatoryReplay(t *testing.T) {
 			file := upgradetypes.UpgradeInfoFilename
 			write(file, raw)
 			damage := func() {
+				switch test {
+				case "missing-table", "short-table", "missing-active-table", "short-active-table":
+					shadow := &Shadow{dataDir: r.dir, logger: log.NewNopLogger()}
+					db, raw, err := shadow.openFlat()
+					require.NoError(t, err)
+					require.NoError(t, raw.Flush())
+					require.NoError(t, db.Close())
+					db, err = openPebble(flatName, r.dir, &pebble.Options{ReadOnly: true})
+					require.NoError(t, err)
+					levels, err := db.(pebbleBacked).DB().SSTables()
+					require.NoError(t, err)
+					require.NoError(t, db.Close())
+					var file string
+					for _, level := range levels {
+						if len(level) > 0 {
+							file = filepath.Join(r.dir, "flat.db", level[0].BackingSSTNum.String()+".sst")
+							break
+						}
+					}
+					require.NotEmpty(t, file)
+					if test == "missing-table" || test == "missing-active-table" {
+						require.NoError(t, os.Remove(file))
+					} else {
+						require.NoError(t, os.Truncate(file, 1))
+					}
+					return
+				}
 				files, err := filepath.Glob(filepath.Join(r.dir, "flat.db", "MANIFEST-*"))
 				require.NoError(t, err)
 				require.NotEmpty(t, files)
 				for _, f := range files {
+					if test == "missing-manifest" || test == "missing-active-manifest" {
+						require.NoError(t, os.Remove(f))
+						continue
+					}
 					require.NoError(t, os.WriteFile(f, []byte("broken"), 0600))
 				}
 			}
@@ -119,7 +151,7 @@ func TestMandatoryReplay(t *testing.T) {
 				require.NoError(t, it.Close())
 				require.NoError(t, raw.Set(key, value, pebble.Sync))
 				require.NoError(t, db.Close())
-			case "broken-copy":
+			case "broken-copy", "missing-manifest", "missing-table", "short-table":
 				damage()
 			case "past":
 				old := r.in(r.dir)
@@ -170,7 +202,7 @@ func TestMandatoryReplay(t *testing.T) {
 			}
 			write(file, []byte("{"))
 			switch test {
-			case "damaged-active":
+			case "damaged-active", "missing-active-manifest", "missing-active-table", "short-active-table":
 				damage()
 				gap := errors.New("missing replay block")
 				_, err := ChooseActivation(t.Context(), r.dir, "nibiru-localnet-0", false, nil, log.NewNopLogger(), func(h int64, _, _ []byte) error {
@@ -275,4 +307,29 @@ func TestRepeatedRejectedCopies(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMandatoryDiskErrors(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "application.db"), 0700))
+	path := filepath.Join(dir, "flat.db")
+	require.NoError(t, os.Mkdir(path, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, usedFile), nil, 0600))
+	check := func(want error) {
+		t.Helper()
+		flat, err := ChooseActivation(t.Context(), dir, "nibiru-localnet-0", false, nil, log.NewNopLogger(), nil)
+		require.False(t, flat)
+		require.ErrorIs(t, err, want)
+		require.NotContains(t, err.Error(), "recovery source")
+		require.DirExists(t, path)
+		require.NoDirExists(t, filepath.Join(dir, damagedName+".db"))
+	}
+	check(pebble.ErrDBDoesNotExist)
+	require.NoError(t, os.WriteFile(filepath.Join(path, "CURRENT"), []byte("MANIFEST-000001\n"), 0600))
+	original := openPebble
+	t.Cleanup(func() { openPebble = original })
+	openPebble = func(name, dir string, opts *pebble.Options) (dbm.DB, error) {
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
+	}
+	check(os.ErrPermission)
 }

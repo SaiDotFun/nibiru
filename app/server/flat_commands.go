@@ -179,6 +179,13 @@ func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, st
 		return err
 	}
 	last := blocks.Height()
+	if state.ChainID != chainID {
+		return fmt.Errorf("unexpected replay chain %q", state.ChainID)
+	}
+	// The ordinary planned halt can precede block U entirely.
+	if before != nil && stale == nil && last == first-1 && state.LastBlockHeight == last && bytes.Equal(state.AppHash, before) {
+		return nil
+	}
 	if state.IsEmpty() || first < blocks.Base() || last < first || last < state.LastBlockHeight || last > state.LastBlockHeight+1 {
 		return fmt.Errorf("replay from %d unavailable with blocks %d..%d and state %d", first, blocks.Base(), last, state.LastBlockHeight)
 	}
@@ -187,10 +194,25 @@ func checkFlatReplay(cfg *cmtcfg.Config, chainID string, first int64, before, st
 			return fmt.Errorf("missing replay block %d", h)
 		}
 	}
-	if state.ChainID != chainID {
-		return fmt.Errorf("unexpected replay chain %q", state.ChainID)
+	// A replacement replays the retained range against existing consensus.
+	// Never undo U if it already has a successor.
+	if before == nil || state.LastBlockHeight > first || last > first {
+		return nil
 	}
-	if before == nil {
+	if stale == nil {
+		if state.LastBlockHeight == first-1 {
+			return nil
+		}
+		// Only the U-1 IAVL backup remains. Require the locally persisted
+		// response to corroborate the state before making U pending.
+		response, err := states.LoadLastFinalizeBlockResponse(first)
+		if err != nil {
+			return err
+		}
+		stale = response.AppHash
+	} else if state.LastBlockHeight == first && !bytes.Equal(state.AppHash, stale) {
+		// A rejoined node can already have the flat result at U. BFT
+		// checks it against the real replay after rebuilding the store.
 		return nil
 	}
 	return restorePendingUpgrade(blocks, states, state, first, before, stale)
