@@ -197,10 +197,6 @@ func SimulateMsgEditValidator(ak types.AccountKeeper, bk types.BankKeeper, k *ke
 	return func(
 		r *rand.Rand, app *baseapp.BaseApp, ctx sdk.Context, accs []simtypes.Account, chainID string,
 	) (simtypes.OperationMsg, []simtypes.FutureOperation, error) {
-		if len(k.GetAllValidators(ctx)) == 0 {
-			return simtypes.NoOpMsg(types.ModuleName, types.TypeMsgEditValidator, "number of validators equal zero"), nil, nil
-		}
-
 		val, ok := testutil.RandSliceElem(r, k.GetAllValidators(ctx))
 		if !ok {
 			return simtypes.NoOpMsg(types.ModuleName, types.TypeMsgEditValidator, "unable to pick a validator"), nil, nil
@@ -258,10 +254,6 @@ func SimulateMsgDelegate(ak types.AccountKeeper, bk types.BankKeeper, k *keeper.
 	) (simtypes.OperationMsg, []simtypes.FutureOperation, error) {
 		denom := k.GetParams(ctx).BondDenom
 
-		if len(k.GetAllValidators(ctx)) == 0 {
-			return simtypes.NoOpMsg(types.ModuleName, types.TypeMsgDelegate, "number of validators equal zero"), nil, nil
-		}
-
 		simAccount, _ := simtypes.RandomAcc(r, accs)
 		val, ok := testutil.RandSliceElem(r, k.GetAllValidators(ctx))
 		if !ok {
@@ -316,6 +308,20 @@ func SimulateMsgDelegate(ak types.AccountKeeper, bk types.BankKeeper, k *keeper.
 	}
 }
 
+// validatorDelegations returns the same as [keeper.Keeper.GetValidatorDelegations].
+// It compares address strings, because decoding the address of every delegation
+// took a fifth of the run time.
+func validatorDelegations(ctx sdk.Context, k *keeper.Keeper, valAddr sdk.ValAddress) (delegations []types.Delegation) {
+	addr := valAddr.String()
+	k.IterateAllDelegations(ctx, func(delegation types.Delegation) bool {
+		if delegation.ValidatorAddress == addr {
+			delegations = append(delegations, delegation)
+		}
+		return false
+	})
+	return delegations
+}
+
 // SimulateMsgUndelegate generates a MsgUndelegate with random values
 func SimulateMsgUndelegate(ak types.AccountKeeper, bk types.BankKeeper, k *keeper.Keeper) simtypes.Operation {
 	return func(
@@ -327,7 +333,7 @@ func SimulateMsgUndelegate(ak types.AccountKeeper, bk types.BankKeeper, k *keepe
 		}
 
 		valAddr := val.GetOperator()
-		delegations := k.GetValidatorDelegations(ctx, val.GetOperator())
+		delegations := validatorDelegations(ctx, k, val.GetOperator())
 		if delegations == nil {
 			return simtypes.NoOpMsg(types.ModuleName, types.TypeMsgUndelegate, "keeper does have any delegation entries"), nil, nil
 		}
@@ -399,9 +405,6 @@ func SimulateMsgCancelUnbondingDelegate(ak types.AccountKeeper, bk types.BankKee
 	return func(
 		r *rand.Rand, app *baseapp.BaseApp, ctx sdk.Context, accs []simtypes.Account, chainID string,
 	) (simtypes.OperationMsg, []simtypes.FutureOperation, error) {
-		if len(k.GetAllValidators(ctx)) == 0 {
-			return simtypes.NoOpMsg(types.ModuleName, types.TypeMsgDelegate, "number of validators equal zero"), nil, nil
-		}
 		simAccount, _ := simtypes.RandomAcc(r, accs)
 		val, ok := testutil.RandSliceElem(r, k.GetAllValidators(ctx))
 		if !ok {
@@ -486,7 +489,7 @@ func SimulateMsgBeginRedelegate(ak types.AccountKeeper, bk types.BankKeeper, k *
 		}
 
 		srcAddr := srcVal.GetOperator()
-		delegations := k.GetValidatorDelegations(ctx, srcAddr)
+		delegations := validatorDelegations(ctx, k, srcAddr)
 		if delegations == nil {
 			return simtypes.NoOpMsg(types.ModuleName, types.TypeMsgBeginRedelegate, "keeper does have any delegation entries"), nil, nil
 		}

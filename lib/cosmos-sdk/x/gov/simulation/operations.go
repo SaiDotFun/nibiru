@@ -3,6 +3,7 @@ package simulation
 import (
 	"math"
 	"math/rand"
+	"sync/atomic"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
@@ -17,7 +18,11 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/simulation"
 )
 
-var initialProposalID = uint64(100000000000000)
+// initialProposalID is atomic, because simulations can run in parallel. That is
+// safe only if they use the same seed.
+var initialProposalID atomic.Uint64
+
+func init() { initialProposalID.Store(100000000000000) }
 
 // Governance message types and routes
 var (
@@ -40,6 +45,10 @@ const (
 	DefaultWeightMsgVoteWeighted = 33
 	DefaultWeightTextProposal    = 5
 )
+
+// maxVotesPerProposal limits the run time of simulations with many accounts.
+// Each vote signs and verifies a transaction.
+const maxVotesPerProposal = 100
 
 // WeightedOperations returns all the operations from the module with their respective weights
 func WeightedOperations(appParams simtypes.AppParams, cdc codec.JSONCodec, ak types.AccountKeeper, bk types.BankKeeper, k *keeper.Keeper, wMsgs []simtypes.WeightedProposalMsg, wContents []simtypes.WeightedProposalContent) simulation.WeightedOperations { //nolint:staticcheck
@@ -233,16 +242,18 @@ func simulateMsgSubmitProposal(ak types.AccountKeeper, bk types.BankKeeper, k *k
 
 		opMsg := simtypes.NewOperationMsg(msg, true, "", nil)
 
-		// get the submitted proposal ID
-		proposalID, err := k.GetProposalID(ctx)
+		// GetProposalID returns the ID of the next proposal, not the submitted one
+		nextProposalID, err := k.GetProposalID(ctx)
 		if err != nil {
 			return simtypes.NoOpMsg(types.ModuleName, msg.Type(), "unable to generate proposalID"), nil, err
 		}
+		proposalID := nextProposalID - 1
 
 		// 2) Schedule operations for votes
 		// 2.1) first pick a number of people to vote.
 		curNumVotesState = numVotesTransitionMatrix.NextState(r, curNumVotesState)
 		numVotes := int(math.Ceil(float64(len(accs)) * statePercentageArray[curNumVotesState]))
+		numVotes = min(numVotes, maxVotesPerProposal)
 
 		// 2.2) select who votes and when
 		whoVotes := r.Perm(len(accs))
@@ -251,7 +262,7 @@ func simulateMsgSubmitProposal(ak types.AccountKeeper, bk types.BankKeeper, k *k
 		whoVotes = whoVotes[:numVotes]
 		votingPeriod := k.GetParams(ctx).VotingPeriod
 
-		fops := make([]simtypes.FutureOperation, numVotes+1)
+		fops := make([]simtypes.FutureOperation, numVotes)
 		for i := 0; i < numVotes; i++ {
 			whenVote := ctx.BlockHeader().Time.Add(time.Duration(r.Int63n(int64(votingPeriod.Seconds()))) * time.Second)
 			fops[i] = simtypes.FutureOperation{
@@ -340,6 +351,11 @@ func operationSimulateMsgVote(ak types.AccountKeeper, bk types.BankKeeper, k *ke
 			}
 		default:
 			proposalID = uint64(proposalIDInt)
+			// Voting may not have started yet, or may be over
+			proposal, ok := k.GetProposal(ctx, proposalID)
+			if !ok || proposal.Status != v1.StatusVotingPeriod {
+				return simtypes.NoOpMsg(types.ModuleName, TypeMsgVote, "proposal is not in its voting period"), nil, nil
+			}
 		}
 
 		option := randomVotingOption(r)
@@ -482,14 +498,14 @@ func randomProposalID(r *rand.Rand, k *keeper.Keeper, ctx sdk.Context, status v1
 	proposalID, _ = k.GetProposalID(ctx)
 
 	switch {
-	case proposalID > initialProposalID:
+	case proposalID > initialProposalID.Load():
 		// select a random ID between [initialProposalID, proposalID]
-		proposalID = uint64(simtypes.RandIntBetween(r, int(initialProposalID), int(proposalID)))
+		proposalID = uint64(simtypes.RandIntBetween(r, int(initialProposalID.Load()), int(proposalID)))
 
 	default:
 		// This is called on the first call to this funcion
 		// in order to update the global variable
-		initialProposalID = proposalID
+		initialProposalID.Store(proposalID)
 	}
 
 	proposal, ok := k.GetProposal(ctx, proposalID)

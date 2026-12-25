@@ -57,3 +57,7 @@ because the max commission rate is set to 0.25 in the AnteHandler, but sometimes
 the random commission rate is higher than that. The random commission is set by
 the cosmos-sdk x/staking module simulation operations, so we have no control
 over injecting a manual value.
+
+It also lowers the weight of the `MsgUpdateParams` proposals from 100 to 5 per
+module. At the default weight, a third of all operations submit a proposal, and the
+votes that each proposal schedules take most of the run time.

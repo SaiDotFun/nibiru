@@ -3,7 +3,6 @@ package simulation
 import (
 	"encoding/json"
 	"math/rand"
-	"sort"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
 )
@@ -72,8 +71,9 @@ func NewOperationQueue() OperationQueue {
 	return make(OperationQueue)
 }
 
-// queueOperations adds all future operations into the operation queue.
-func queueOperations(queuedOps OperationQueue, queuedTimeOps []simulation.FutureOperation, futureOps []simulation.FutureOperation) {
+// queueOperations adds all future operations into the operation queues.
+// runQueuedTimeOperations sorts queuedTimeOps, once per block.
+func queueOperations(queuedOps OperationQueue, queuedTimeOps *[]simulation.FutureOperation, futureOps []simulation.FutureOperation) {
 	if futureOps == nil {
 		return
 	}
@@ -90,18 +90,7 @@ func queueOperations(queuedOps OperationQueue, queuedTimeOps []simulation.Future
 			continue
 		}
 
-		// TODO: Replace with proper sorted data structure, so don't have the
-		// copy entire slice
-		index := sort.Search(
-			len(queuedTimeOps),
-			func(i int) bool {
-				return queuedTimeOps[i].BlockTime.After(futureOp.BlockTime)
-			},
-		)
-
-		queuedTimeOps = append(queuedTimeOps, simulation.FutureOperation{})
-		copy(queuedTimeOps[index+1:], queuedTimeOps[index:])
-		queuedTimeOps[index] = futureOp
+		*queuedTimeOps = append(*queuedTimeOps, futureOp)
 	}
 }
 

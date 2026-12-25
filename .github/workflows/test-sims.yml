@@ -14,6 +14,11 @@ jobs:
   test-sim-nondeterminism:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each job tests one random seed.
+        run: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@just
@@ -23,7 +28,7 @@ jobs:
           cache: true
       - name: TestAppStateDeterminism
         run: |
-          just test-sim-nondeterminism
+          just test-sim-nondeterminism 1
 
   test-sim-default-genesis-fast:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'

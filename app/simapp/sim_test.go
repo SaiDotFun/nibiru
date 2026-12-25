@@ -110,7 +110,9 @@ func TestFullAppSimulation(t *testing.T) {
 	}
 }
 
-// Tests that the app state hash is deterministic when the operations are run
+// Tests that the app state hash is deterministic when the operations are run.
+// Each run uses one random seed. Run it with -count to test more seeds. The
+// attempts for a seed run in parallel, limited by the flag -parallel.
 func TestAppStateDeterminism(t *testing.T) {
 	if !simcli.FlagEnabledValue {
 		t.Skip("skipping application simulation")
@@ -122,60 +124,58 @@ func TestAppStateDeterminism(t *testing.T) {
 	config.OnOperation = false
 	config.AllInvariants = false
 	config.ChainID = SimAppChainID
-	numSeeds := 3
+	config.Seed = rand.Int63()
 	numTimesToRunPerSeed := 5
 
 	appHashList := make([]json.RawMessage, numTimesToRunPerSeed)
-	appOptions := make(simtestutil.AppOptionsMap, 0)
-	appOptions[flags.FlagHome] = app.DefaultNodeHome
-	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
-
-	for i := 0; i < numSeeds; i++ {
-		config.Seed = rand.Int63()
-
-		for j := 0; j < numTimesToRunPerSeed; j++ {
+	t.Run("attempts", func(t *testing.T) {
+		for j := range numTimesToRunPerSeed {
 			db := dbm.NewMemDB()
-			logger := log.NewNopLogger()
+			appOptions := make(simtestutil.AppOptionsMap, 0)
+			appOptions[flags.FlagHome] = t.TempDir()
+			appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
 
-			app := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
+			app := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
 			// Registers interfaces and types that are expected by default in the Cosmos-SDK
 			// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
 			// module.
 			vesting.RegisterInterfaces(app.InterfaceRegistry())
 			appCodec := app.AppCodec()
 
-			fmt.Printf(
-				"running non-determinism simulation; seed %d: %d/%d, attempt: %d/%d\n",
-				config.Seed, i+1, numSeeds, j+1, numTimesToRunPerSeed,
-			)
-
-			_, _, err := simulation.SimulateFromSeed(
-				t,
-				os.Stdout,
-				app.BaseApp,
-				AppStateFn(appCodec, app.SimulationManager()),
-				simtypes.RandomAccounts,
-				simtestutil.SimulationOperations(app, appCodec, config),
-				app.ModuleAccountAddrs(),
-				config,
-				appCodec,
-			)
-			require.NoError(t, err)
-
-			if config.Commit {
-				simtestutil.PrintStats(db)
-			}
-
-			appHash := app.LastCommitID().Hash
-			appHashList[j] = appHash
-
-			if j != 0 {
-				require.Equal(
-					t, string(appHashList[0]), string(appHashList[j]),
-					"non-determinism in seed %d: %d/%d, attempt: %d/%d\n", config.Seed, i+1, numSeeds, j+1, numTimesToRunPerSeed,
+			t.Run(fmt.Sprint(j+1), func(t *testing.T) {
+				t.Parallel()
+				fmt.Printf(
+					"running non-determinism simulation; seed %d, attempt: %d/%d\n",
+					config.Seed, j+1, numTimesToRunPerSeed,
 				)
-			}
+
+				_, _, err := simulation.SimulateFromSeed(
+					t,
+					os.Stdout,
+					app.BaseApp,
+					AppStateFn(appCodec, app.SimulationManager()),
+					simtypes.RandomAccounts,
+					simtestutil.SimulationOperations(app, appCodec, config),
+					app.ModuleAccountAddrs(),
+					config,
+					appCodec,
+				)
+				require.NoError(t, err)
+
+				if config.Commit {
+					simtestutil.PrintStats(db)
+				}
+				appHashList[j] = app.LastCommitID().Hash
+			})
 		}
+	})
+
+	for j, appHash := range appHashList {
+		require.NotEmpty(t, appHash)
+		require.Equal(
+			t, string(appHashList[0]), string(appHash),
+			"non-determinism in seed %d, attempt: %d/%d\n", config.Seed, j+1, numTimesToRunPerSeed,
+		)
 	}
 }
 
@@ -339,20 +339,19 @@ func simulateAndExport(t *testing.T, config *simtypes.Config) (*app.NibiruApp, s
 		require.NoError(t, err)
 		require.NoError(t, simErr)
 
-		// Read the bonded validators first, because the export changes staking state.
+		// Read the validators first, because the export changes staking state.
 		ctx := oldApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
-		bonded := oldApp.StakingKeeper.GetLastValidators(ctx)
+		lastVals, zeroHeightVals := lastValidators(t, oldApp, ctx), zeroHeightValidators(t, oldApp, ctx)
 
 		fmt.Printf("exporting genesis...\n")
 		exported, err := oldApp.ExportAppStateAndValidators(true, []string{}, []string{})
 		require.NoError(t, err)
-		require.Lenf(t, exported.Validators, len(bonded), "seed %d: export changed the bonded validators", config.Seed)
-		for i, val := range bonded {
-			consAddr, err := val.GetConsAddr()
-			require.NoError(t, err)
-			require.Equal(t, consAddr.Bytes(), exported.Validators[i].Address.Bytes())
+		expected := lastVals
+		if exported.Height == 0 {
+			expected = zeroHeightVals
 		}
-		if len(bonded) > 0 {
+		require.ElementsMatchf(t, expected, exportedAddrs(exported.Validators), "seed %d: export changed the bonded validators", config.Seed)
+		if len(expected) > 0 {
 			return oldApp, exported
 		}
 

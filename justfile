@@ -285,13 +285,16 @@ _go-test-pkgs group="all":
       *) echo "unknown package group: {{ group }}" >&2; exit 1 ;;
     esac
 
+# Runs three attempts at a time, because one can take over 2 GB of memory
 [private]
-test-sim-nondeterminism:
+test-sim-nondeterminism seeds="3":
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Running non-determinism test..."
     go test -mod=readonly -v ./app/simapp \
       -run TestAppStateDeterminism \
+      -count={{ seeds }} \
+      -parallel=3 \
       -Enabled=true \
       -Params=params.json \
       -NumBlocks=100 \
