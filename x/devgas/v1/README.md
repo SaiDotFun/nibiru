@@ -1,15 +1,9 @@
-# devgas
+# Historical devgas messages
 
-Module `x/devgas` is retired. It paid a contract's deployer a share of the gas
-fees on transactions that called the contract. Zero-gas transactions pay no
-fee, so there is nothing to share.
+The retirement upgrade detaches the store. The remaining types decode old
+transactions, their responses, events and governance proposals. In particular,
+`MsgUpdateParams` imports `ModuleParams` from the genesis schema. Keep the
+original type URLs, field numbers and Amino names.
 
-- The transaction messages `MsgRegisterFeeShare`, `MsgUpdateFeeShare`,
-  `MsgCancelFeeShare`, and `MsgUpdateParams` fail with error
-  `ErrDevgasDeprecated`.
-- The ante handler pays no fee share. Fees stay in the fee collector.
-- The gRPC queries and `nibiru q devgas` still read the module's store.
-- The `v2.24.0` upgrade handler deletes the registered fee shares and sets
-  module param `enable_fee_share` to false. The store key stays.
-
-The protobuf types stay registered so that historical transactions decode.
+There is no runnable devgas module here. Use the matching historical binary
+for a database that still needs the v2.25 fee-share cleanup.

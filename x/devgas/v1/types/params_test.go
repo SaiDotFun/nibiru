@@ -7,11 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// func TestParamKeyTable(t *testing.T) {
-// 	require.IsType(t, paramtypes.KeyTable{}, ParamKeyTable())
-// 	require.NotEmpty(t, ParamKeyTable())
-// }
-
 func TestDefaultParams(t *testing.T) {
 	params := DefaultParams()
 	require.NotEmpty(t, params)
