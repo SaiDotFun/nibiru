@@ -412,6 +412,66 @@ mod integration_test {
     }
 
     #[test]
+    fn claim_skips_epoch_without_locks() -> TestResult {
+        let TestDeps { mut app, contracts } = app()?;
+        let alice = Addr::unchecked(addr!("alice"));
+        let bob = Addr::unchecked(addr!("bob"));
+        let atoms = [Coin::new(1_000u128, "ATOM")];
+        let lp = [Coin::new(100u128, "NIBI_LP")];
+        mint(&mut app, &Addr::unchecked(ADDR_ROOT), &atoms);
+        mint_and_lock(&mut app, contracts.clone(), &alice, &lp, 10);
+        create_program(
+            &mut app,
+            contracts.clone(),
+            "NIBI_LP".to_string(),
+            5,
+            20,
+            5,
+        );
+        fund_program(&mut app, contracts.clone(), 1, &atoms);
+
+        // Epoch 1 counts Alice, who then claims, unlocks and withdraws.
+        app.update_block(|block| block.height += 21);
+        process_epoch(&mut app, contracts.clone(), 1);
+        withdraw_rewards(&mut app, contracts.clone(), &alice, 1);
+        execute_lockup(
+            &mut app,
+            &contracts,
+            &alice,
+            lockup::msgs::ExecuteMsg::InitiateUnlock { id: 1 },
+        );
+        app.update_block(|block| block.height += 10);
+        execute_lockup(
+            &mut app,
+            &contracts,
+            &alice,
+            lockup::msgs::ExecuteMsg::WithdrawFunds { id: 1 },
+        );
+
+        // Epoch 2 counts no lock.
+        app.update_block(|block| block.height += 10);
+        let epoch = process_epoch(&mut app, contracts.clone(), 1);
+        assert!(epoch.total_locked.is_zero());
+
+        // Epoch 3 counts Bob, whose first claim covers all three epochs.
+        mint_and_lock(&mut app, contracts.clone(), &bob, &lp, 100);
+        app.update_block(|block| block.height += 20);
+        let epoch = process_epoch(&mut app, contracts.clone(), 1);
+        assert_eq!(epoch.total_locked.u128(), 100);
+        assert_eq!(
+            withdraw_rewards(&mut app, contracts.clone(), &bob, 1),
+            vec![Coin::new(200u128, "ATOM")],
+        );
+
+        // Alice's next claim covers epochs 2 and 3 and adds nothing.
+        assert_eq!(
+            withdraw_rewards(&mut app, contracts, &alice, 1),
+            vec![Coin::new(200u128, "ATOM"), Coin::new(100u128, "NIBI_LP")],
+        );
+        Ok(())
+    }
+
+    #[test]
     fn lock_withdrawn_before_epoch_earns_no_rewards() -> TestResult {
         let TestDeps { mut app, contracts } = app()?;
         let alice = Addr::unchecked(addr!("alice"));
