@@ -478,7 +478,11 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	// Closed after the last IAVL block, which can be before startup has finished.
 	switchDue := make(chan struct{})
 
-	// Registered first, so it runs after every database has closed.
+	// Keep the signal handler until all databases have closed.
+	sigs := make(chan os.Signal, 1)
+	defer signal.Stop(sigs)
+
+	// Record a clean stop after every database has closed.
 	committedBlock := false
 	defer func() { recordCleanStop(logger, home, err, committedBlock) }()
 
@@ -618,6 +622,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			}
 		}()
 	}
+
+	// Ethereum RPC can answer a request before startup reaches waitForStop.
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 
 	// Add the tx service to the gRPC router. We only need to register this
 	// service if API or gRPC or JSONRPC is enabled, and avoid doing so in the general
@@ -801,7 +808,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	// we do not need to start Rosetta or handle any Tendermint related processes.
 	if gRPCOnly {
 		// wait for signal capture and gracefully return
-		return sdkserver.WaitForQuitSignals()
+		return waitForStop(nil, sigs)
 	}
 
 	var rosettaSrv crgserver.Server
@@ -853,7 +860,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
 	}
-	return waitForStop(switchDue)
+	return waitForStop(switchDue, sigs)
 }
 
 // exitError is what the process exits with. After a signal that is 0.
@@ -893,10 +900,7 @@ func orSwitch(switchDue <-chan struct{}, err error) error {
 
 // waitForStop waits for SIGINT, SIGTERM or the switch to the flat store, which
 // is a clean stop with an exit code of its own.
-func waitForStop(switchDue <-chan struct{}) sdkserver.ErrorCode {
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigs)
+func waitForStop(switchDue <-chan struct{}, sigs <-chan os.Signal) sdkserver.ErrorCode {
 	select {
 	case s := <-sigs:
 		return sdkserver.ErrorCode{Code: int(s.(syscall.Signal)) + 128}

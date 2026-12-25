@@ -165,13 +165,19 @@ func TestASwitchThatIsAlreadyDueStopsTheNode(t *testing.T) {
 	require.Equal(t, failed, orSwitch(switchDue, failed))
 	close(switchDue)
 	require.Equal(t, sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}, orSwitch(switchDue, failed))
-	require.Equal(t, flatshadow.SwitchExitCode, waitForStop(switchDue).Code)
+	require.Equal(t, flatshadow.SwitchExitCode, waitForStop(switchDue, nil).Code)
 
 	// Only the switch is an exit code of the process. Signals exit with 0.
 	require.Equal(t, sdkserver.ErrorCode{Code: 75}, exitError(sdkserver.ErrorCode{Code: 75}))
 	require.NoError(t, exitError(sdkserver.ErrorCode{Code: 143}))
 	require.NoError(t, exitError(nil))
 	require.ErrorContains(t, exitError(errors.New("crashed")), "crashed")
+}
+
+func TestStopSignalDuringStartup(t *testing.T) {
+	sigs := make(chan os.Signal, 1)
+	sigs <- syscall.SIGTERM
+	require.Equal(t, 128+int(syscall.SIGTERM), waitForStop(nil, sigs).Code)
 }
 
 // A stop that hangs must not leave the node up without making blocks.
