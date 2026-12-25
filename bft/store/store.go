@@ -700,28 +700,29 @@ func saveBlockStoreStateBatchInternal(bsj *cmtstore.BlockStoreState, db dbm.DB, 
 // LoadBlockStoreState returns the BlockStoreState as loaded from disk.
 // If no BlockStoreState was previously persisted, it returns the zero value.
 func LoadBlockStoreState(db dbm.DB) cmtstore.BlockStoreState {
-	bytes, err := db.Get(blockStoreKey)
+	state, err := ReadBlockStoreState(db)
 	if err != nil {
 		panic(err)
 	}
+	return state
+}
 
-	if len(bytes) == 0 {
-		return cmtstore.BlockStoreState{
-			Base:   0,
-			Height: 0,
-		}
-	}
-
+// ReadBlockStoreState lets offline commands report read and decoding errors.
+func ReadBlockStoreState(db dbm.DB) (cmtstore.BlockStoreState, error) {
 	var bsj cmtstore.BlockStoreState
+	bytes, err := db.Get(blockStoreKey)
+	if err != nil || len(bytes) == 0 {
+		return bsj, err
+	}
 	if err := proto.Unmarshal(bytes, &bsj); err != nil {
-		panic(fmt.Sprintf("Could not unmarshal bytes: %X", bytes))
+		return cmtstore.BlockStoreState{}, fmt.Errorf("could not unmarshal bytes for block store state: %w", err)
 	}
 
 	// Backwards compatibility with persisted data from before Base existed.
 	if bsj.Height > 0 && bsj.Base == 0 {
 		bsj.Base = 1
 	}
-	return bsj
+	return bsj, nil
 }
 
 // mustEncode proto encodes a proto.message and panics if fails

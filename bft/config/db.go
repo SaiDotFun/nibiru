@@ -2,8 +2,10 @@ package config
 
 import (
 	"context"
+	"fmt"
 
 	dbm "github.com/cometbft/cometbft-db"
+	"github.com/syndtr/goleveldb/leveldb/opt"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
@@ -32,9 +34,22 @@ func DefaultDBProvider(ctx *DBContext) (dbm.DB, error) {
 // OpenDBWithLogger keeps database diagnostics in the daemon's log format.
 func OpenDBWithLogger(name string, backend dbm.BackendType, dir string, logger log.Logger) (dbm.DB, error) {
 	if backend == dbm.PebbleDBBackend && openLoggedPebble != nil && logger != nil {
-		return openLoggedPebble(name, dir, logger.With("database", name))
+		return openLoggedPebble(name, dir, logger.With("database", name), false)
 	}
 	return dbm.NewDB(name, backend, dir)
 }
 
-var openLoggedPebble func(name, dir string, logger log.Logger) (dbm.DB, error)
+// OpenDBReadOnly opens an existing consensus database without logging WAL replay.
+func OpenDBReadOnly(name string, cfg *Config) (dbm.DB, error) {
+	switch dbm.BackendType(cfg.DBBackend) {
+	case dbm.GoLevelDBBackend:
+		return dbm.NewGoLevelDBWithOpts(name, cfg.DBDir(), &opt.Options{ReadOnly: true})
+	case dbm.PebbleDBBackend:
+		if openLoggedPebble != nil {
+			return openLoggedPebble(name, cfg.DBDir(), log.NewNopLogger(), true)
+		}
+	}
+	return nil, fmt.Errorf("unsupported read-only database backend %q", cfg.DBBackend)
+}
+
+var openLoggedPebble func(name, dir string, logger log.Logger, readOnly bool) (dbm.DB, error)
