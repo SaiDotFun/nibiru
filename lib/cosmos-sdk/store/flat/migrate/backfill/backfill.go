@@ -48,6 +48,10 @@ type Config struct {
 	// written. The caller may change its rate during the run. To pause, cancel
 	// the context and call Run again later.
 	Limiter *rate.Limiter
+	// BeforeWrite can wait for disk space without holding a database lock.
+	BeforeWrite func(context.Context) error
+	// VerifyBeforePublish reads the durable span back before queries can see it.
+	VerifyBeforePublish bool
 	// OnPublish, if set, is called after each durable extension of coverage.
 	OnPublish func(Progress)
 }
@@ -169,6 +173,22 @@ func Run(ctx context.Context, cfg Config) error {
 		queue = queue[1:]
 		<-s.done
 		if s.reached < s.from {
+			if cfg.BeforeWrite != nil {
+				if err := cfg.BeforeWrite(ctx); err != nil {
+					return errors.Join(err, s.batch.Close())
+				}
+			}
+			if cfg.VerifyBeforePublish {
+				if err := errors.Join(s.batch.Commit(pebble.Sync), s.batch.Close()); err != nil {
+					return err
+				}
+				snap := cfg.Dest.NewSnapshot()
+				err := verifyTransitions(ctx, snap, cfg.Source, cfg.Limiter, s.reached, s.from)
+				if err = errors.Join(err, snap.Close()); err != nil {
+					return err
+				}
+				s.batch = cfg.Dest.NewBatch()
+			}
 			if err := publish(s); err != nil {
 				return err
 			}
@@ -221,7 +241,7 @@ func (r *runner) convert(ctx context.Context, s *span) error {
 		if err := errors.Join(s.batch.Apply(batch, nil), batch.Close()); err != nil {
 			return err
 		}
-		if err := writeAhead(s.batch); err != nil {
+		if err := r.writeAhead(ctx, s.batch); err != nil {
 			return err
 		}
 		s.records += records
@@ -246,7 +266,7 @@ func (r *runner) transition(
 		if err := batch.Set(flat.ChangedKey(h, name, key), nil, nil); err != nil {
 			return err
 		}
-		return writeAhead(batch)
+		return r.writeAhead(ctx, batch)
 	})
 	if err != nil {
 		return 0, err
@@ -255,9 +275,14 @@ func (r *runner) transition(
 }
 
 // writeAhead empties a full batch into the database without publishing it.
-func writeAhead(batch *pebble.Batch) error {
+func (r *runner) writeAhead(ctx context.Context, batch *pebble.Batch) error {
 	if batch.Len() < maxBatchBytes {
 		return nil
+	}
+	if r.BeforeWrite != nil {
+		if err := r.BeforeWrite(ctx); err != nil {
+			return err
+		}
 	}
 	if err := batch.Commit(pebble.NoSync); err != nil {
 		return err
