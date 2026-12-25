@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"sync"
 
 	"github.com/cockroachdb/pebble"
@@ -236,44 +235,21 @@ func (r *runner) convert(ctx context.Context, s *span) error {
 func (r *runner) transition(
 	ctx context.Context, batch *pebble.Batch, h int64, older, newer map[string]hash,
 ) (records int64, err error) {
-	var stores []string
-	for name := range older {
-		stores = append(stores, name)
-	}
-	for name := range newer {
-		if _, ok := older[name]; !ok {
-			stores = append(stores, name)
+	err = r.iavl.changes(ctx, h, older, newer, func(name string, key []byte, old, _ flat.Value) error {
+		if err := r.iavl.wait(ctx); err != nil {
+			return err
 		}
-	}
-	sort.Strings(stores)
-	for _, name := range stores {
-		// An upgrade adds and removes stores. Outside its life a store is empty.
-		a, ok := older[name]
-		if !ok {
-			a = emptyTree
+		records++
+		if err := batch.Set(flat.HistoryKey(name, key, h), flat.EncodeValue(old), nil); err != nil {
+			return err
 		}
-		b, ok := newer[name]
-		if !ok {
-			b = emptyTree
+		if err := batch.Set(flat.ChangedKey(h, name, key), nil, nil); err != nil {
+			return err
 		}
-		err := r.iavl.diff(ctx, tree{name, h - 1, a}, tree{name, h, b},
-			func(key []byte, old flat.Value) error {
-				if err := r.iavl.wait(ctx); err != nil {
-					return err
-				}
-				records++
-				err := batch.Set(flat.HistoryKey(name, key, h), flat.EncodeValue(old), nil)
-				if err != nil {
-					return err
-				}
-				if err := batch.Set(flat.ChangedKey(h, name, key), nil, nil); err != nil {
-					return err
-				}
-				return writeAhead(batch)
-			})
-		if err != nil {
-			return 0, err
-		}
+		return writeAhead(batch)
+	})
+	if err != nil {
+		return 0, err
 	}
 	return records, nil
 }
