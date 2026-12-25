@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/NibiruChain/nibiru/v2/eth"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/x/collections"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -82,10 +84,15 @@ func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
 		if err != nil {
 			return fmt.Errorf("encode x-mint instantiate message: %w", err)
 		}
+		restore, err := takeEmptyAccount(wasm, cache, addr)
+		if err != nil {
+			return err
+		}
 		created, _, err := bootstrap.Instantiate2(cache, codeID, creator, nil, msg, "x-mint", nil, []byte(contractSalt), false)
 		if err != nil {
 			return fmt.Errorf("instantiate x-mint: %w", err)
 		}
+		restore()
 		if !created.Equals(addr) {
 			return fmt.Errorf("x-mint address differs from prediction")
 		}
@@ -159,4 +166,18 @@ func (k Keeper) validateMintContract(ctx sdk.Context, addr sdk.AccAddress, hash 
 		return fmt.Errorf("invalid x-mint inflation account at %s", addr)
 	}
 	return nil
+}
+
+func takeEmptyAccount(wasm *wasmkeeper.Keeper, ctx sdk.Context, addr sdk.AccAddress) (func(), error) {
+	accounts := wasm.AccountKeeper()
+	acc := accounts.GetAccount(ctx, addr)
+	if acc == nil {
+		return func() {}, nil
+	}
+	ethAcc, isEth := acc.(eth.EthAccountI)
+	if acc.GetSequence() != 0 || acc.GetPubKey() != nil || (isEth && ethAcc.Type() != eth.EthAccType_EOA) {
+		return nil, fmt.Errorf("account in use at x-mint address %s", addr)
+	}
+	accounts.SetAccount(ctx, authtypes.NewBaseAccount(addr, nil, acc.GetAccountNumber(), 0))
+	return func() { accounts.SetAccount(ctx, acc) }, nil
 }

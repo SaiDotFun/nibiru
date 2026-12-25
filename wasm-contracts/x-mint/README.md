@@ -12,12 +12,8 @@ Fresh chains and imports without a registered mint contract keep native
 issuance. Genesis restores a registered instance only after validating its
 metadata and state. Only the separate `x-mint-wasm` plan creates the contract.
 
-Validators must switch to the binary containing these changes at a coordinated
-upgrade height, even if mint stays native. For example, the legacy inflation
-toggle now checks the registry. A missing seven-byte role key costs 1,021
-additional gas at default SDK prices. Wasm migration and admin changes also
-read the registry. Gas used affects the block results hash, so replay earlier
-transactions with the previous binary.
+The node leaves the upgrade unregistered by default. Mint, Wasm migration
+and admin changes check the registry without charging gas for those reads.
 
 ## Parameter Changes
 
