@@ -1,46 +1,59 @@
 # Mint System Contract
 
-This crate ports the policy and counters from the Go `x/mint` module.
-The Go node still runs the existing module. Its bank, distribution, and
-`x/sudo` keepers remain responsible for coin movements.
-The Go module and store retain the existing `inflation` identifier.
+The `x-mint-wasm` upgrade imports the mint parameters, period, and skipped
+epochs. The Wasm registry identifies the canonical instance for role
+`x/mint`. At earlier heights the Go keeper reads the original `inflation`
+store. Genesis export reads the contract state directly, so it works without
+a block timestamp.
 
-## Go Adapter Contract
+## Upgrade Boundary
 
-The upgrade handler imports the existing params, period, and skipped epoch
-counter. Params use LegacyDec strings and counters use CosmWasm `Uint64`
-strings. The host keeps the current protobuf query and transaction routes.
-It checks the caller against the live `x/sudo` root or `chain_params` role
-before routing parameter edits and toggles to the host-only `sudo` entry point.
-The inflation-rate and circulating-supply gRPC adapters still need bank supply.
+Fresh chains and imports without a registered mint contract keep native
+issuance. Genesis restores a registered instance only after validating its
+metadata and state. Only the separate `x-mint-wasm` plan creates the contract.
 
-At the existing daily epoch callback position, the host reads `plan_epoch`.
-It completes `CountSkipped` with no allocation and skips `Ignore` and
-`NoProvision`. For `Allocate`, the Go adapter preserves the existing operation
-order:
+The node leaves the upgrade unregistered by default. Mint, Wasm migration
+and admin changes check the registry without charging gas for those reads.
 
-1. Mint the unibi amount to the inflation module account.
-2. Send the truncated staking share to the fee collector.
-3. Fund the distribution community pool with the truncated community share.
-4. Send the whole remaining unibi balance to the current `x/sudo` root.
-5. Emit the typed distribution event and complete the epoch on success.
-   The contract returns the provision, minted amount, and effective epoch
-   number for the adapter's existing inflation event.
+## Parameter Changes
 
-The strategic reserve receives the actual remaining balance, including
-rounding dust or a balance already present before this mint. The Go hook
-currently logs allocation failures and returns. Earlier bank writes can
-survive when a later operation fails. The failed callback leaves the period
-counter and the final inflation event untouched. Keeping or changing that
-partial-write behavior is part of adapter review. The contract grants no
-bank permissions.
+Send a CosmWasm `MsgExecuteContract` to the registered instance without funds.
+The contract checks the sender against the live `x/sudo` root and
+`chain_params` role. Legacy parameter messages forward the caller's address.
+For example, these two execute payloads pause issuance and change the
+configured period length, respectively.
 
-The Go code checks the decimal provision for positivity before truncating
-the mint amount. A positive provision below one unibi therefore still
-produces an allocation plan with zero coins. Exercise that case against
-the native hook and its telemetry when validating the adapter.
+```json
+{"toggle_inflation":{"enabled":false}}
+```
 
-Contract tests use the existing Go calculation for expected values at
-periods 0, 1, 12, 95, and 96. Integration still needs the state import, legacy
-API adapters, and callback replay, including allocation failures and event
-ordering.
+```json
+{"edit_params":{"epochs_per_period":"30"}}
+```
+
+## Queries
+
+The gRPC adapters read parameters and counters from the contract's `state`
+item. The contract computes the provision and annualized inflation rate.
+The smart queries `{"circulating_supply":{}}` and `{"inflation_rate":{}}`
+read the bank supply through a host query. An explicit `supply` field
+overrides that input for calculation, so callers looking for the actual
+supply should omit it. The fixed gRPC queries pass the bank snapshot in
+this field because they run without callbacks.
+
+## Daily Issuance
+
+Only the chain adapter can execute `after_epoch_end`. For a daily epoch the
+contract handles pauses, evaluates the polynomial at the current period,
+and divides the period budget by the number of eligible days. It truncates
+the provision to whole unibi before calculating payouts.
+
+The contract returns ordered messages to mint into the inflation account,
+pay the fee collector, fund the community pool, and send the remainder to
+the live sudo root. The remainder includes rounding dust and the account's
+prior balance. All amounts are known before dispatch. The last message
+provides the values for the legacy SDK events.
+
+The host commits the counter changes, payouts, and events together. A failed
+message discards the entire callback. A positive provision below one unibi
+counts toward the period and emits the inflation event without moving coins.

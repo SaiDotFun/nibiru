@@ -456,6 +456,9 @@ func (k Keeper) migrate(
 	if err := k.requireActorIsAuthedDeployer(ctx, caller, authZ, wasmDeploymentMigrate); err != nil {
 		return nil, err
 	}
+	if k.xRole(ctx, contractAddress) != "" {
+		return nil, sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "contract code changes require a software upgrade")
+	}
 	migrateSetupCosts := k.gasRegister.InstantiateContractCosts(k.IsPinnedCode(ctx, newCodeID), len(msg))
 	ctx.GasMeter().ConsumeGas(migrateSetupCosts, "Loading CosmWasm module: migrate")
 
@@ -652,7 +655,9 @@ func (k Keeper) addToContractCreatorSecondaryIndex(ctx sdk.Context, creatorAddre
 // IterateContractsByCreator iterates over all contracts with given creator address in order of creation time asc.
 func (k Keeper) IterateContractsByCreator(ctx sdk.Context, creator sdk.AccAddress, cb func(address sdk.AccAddress) bool) {
 	prefixStore := prefix.NewStore(ctx.KVStore(k.storeKey), types.GetContractsByCreatorPrefix(creator))
-	for iter := prefixStore.Iterator(nil, nil); iter.Valid(); iter.Next() {
+	iter := prefixStore.Iterator(nil, nil)
+	defer iter.Close()
+	for ; iter.Valid(); iter.Next() {
 		key := iter.Key()
 		if cb(key[types.AbsoluteTxPositionLen:]) {
 			return
@@ -675,6 +680,9 @@ func (k Keeper) IterateContractsByCode(ctx sdk.Context, codeID uint64, cb func(a
 }
 
 func (k Keeper) setContractAdmin(ctx sdk.Context, contractAddress, caller, newAdmin sdk.AccAddress, authZ types.AuthorizationPolicy) error {
+	if k.xRole(ctx, contractAddress) != "" {
+		return sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "contract admin changes require a software upgrade")
+	}
 	contractInfo := k.GetContractInfo(ctx, contractAddress)
 	if contractInfo == nil {
 		return sdkioerrors.Wrap(sdkerrors.ErrInvalidRequest, "unknown contract")
@@ -772,16 +780,31 @@ func (k Keeper) getLastContractHistoryEntry(ctx sdk.Context, contractAddr sdk.Ac
 
 // QuerySmart queries the smart contract itself.
 func (k Keeper) QuerySmart(ctx sdk.Context, contractAddr sdk.AccAddress, req []byte) ([]byte, error) {
-	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "query-smart")
 	if err := k.validateContractJSON(ctx, req); err != nil {
 		return nil, err
 	}
-
-	// checks and increase query stack size
 	ctx, err := checkAndIncreaseQueryStackSize(ctx, k.maxQueryStackSize)
 	if err != nil {
 		return nil, err
 	}
+	return k.querySmart(ctx, contractAddr, req, false)
+}
+
+// QueryFixedContract runs a metered, non-recursive query for a native module
+// adapter. The contract cannot call back into the chain on this path, so it
+// does not take a frame from the caller's contract query stack.
+func (k Keeper) QueryFixedContract(ctx sdk.Context, contractAddr sdk.AccAddress, req []byte) ([]byte, error) {
+	if k.xRole(ctx, contractAddr) == "" {
+		return nil, sdkioerrors.Wrap(sdkerrors.ErrInvalidRequest, "expected an active fixed contract")
+	}
+	if err := k.validateContractJSON(ctx, req); err != nil {
+		return nil, err
+	}
+	return k.querySmart(ctx, contractAddr, req, true)
+}
+
+func (k Keeper) querySmart(ctx sdk.Context, contractAddr sdk.AccAddress, req []byte, localOnly bool) ([]byte, error) {
+	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "query-smart")
 
 	contractInfo, codeInfo, prefixStore, err := k.contractInstance(ctx, contractAddr)
 	if err != nil {
@@ -793,6 +816,11 @@ func (k Keeper) QuerySmart(ctx sdk.Context, contractAddr sdk.AccAddress, req []b
 
 	// prepare querier
 	querier := k.newQueryHandler(ctx, contractAddr)
+	if localOnly {
+		querier.Plugins = WasmVMQueryHandlerFn(func(sdk.Context, sdk.AccAddress, wvm.QueryRequest) ([]byte, error) {
+			return nil, sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "fixed contract query cannot call into the chain")
+		})
+	}
 
 	env := types.NewEnv(ctx, contractAddr)
 	queryResult, gasUsed, qErr := k.wasmVM.Query(

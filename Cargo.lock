@@ -4344,6 +4344,7 @@ dependencies = [
 name = "x-mint"
 version = "0.1.0"
 dependencies = [
+ "bech32 0.9.1",
  "bnum",
  "nibiru-std",
 ]

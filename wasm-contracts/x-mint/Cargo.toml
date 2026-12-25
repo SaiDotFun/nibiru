@@ -13,5 +13,6 @@ crate-type = ["cdylib", "rlib"]
 library = []
 
 [dependencies]
+bech32 = "0.9.1"
 bnum = "0.10"
 nibiru-std.workspace = true

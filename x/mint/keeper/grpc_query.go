@@ -27,7 +27,10 @@ var _ mint.QueryServer = querier{}
 // Params is a gRPC query for the module parameters
 func (q querier) Params(c context.Context, _ *mint.QueryParamsRequest) (*mint.QueryParamsResponse, error) {
 	ctx := sdk.UnwrapSDKContext(c)
-	params := q.GetParams(ctx)
+	params, err := q.readParams(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	return &mint.QueryParamsResponse{Params: params}, nil
 }
@@ -38,6 +41,13 @@ func (k Keeper) Period(
 	_ *mint.QueryPeriodRequest,
 ) (*mint.QueryPeriodResponse, error) {
 	ctx := sdk.UnwrapSDKContext(c)
+	if _, active := k.ContractAddr(ctx); active {
+		state, err := k.ContractState(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &mint.QueryPeriodResponse{Period: state.Period}, nil
+	}
 	period := k.CurrentPeriod.Peek(ctx)
 	return &mint.QueryPeriodResponse{Period: period}, nil
 }
@@ -48,7 +58,10 @@ func (k Keeper) EpochMintProvision(
 	_ *mint.QueryEpochMintProvisionRequest,
 ) (*mint.QueryEpochMintProvisionResponse, error) {
 	ctx := sdk.UnwrapSDKContext(c)
-	epochMintProvision := k.GetEpochMintProvision(ctx)
+	epochMintProvision, err := k.readEpochMintProvision(ctx)
+	if err != nil {
+		return nil, err
+	}
 	coin := sdk.NewDecCoinFromDec(appconst.DENOM_UNIBI, epochMintProvision)
 	return &mint.QueryEpochMintProvisionResponse{EpochMintProvision: coin}, nil
 }
@@ -59,6 +72,13 @@ func (k Keeper) SkippedEpochs(
 	_ *mint.QuerySkippedEpochsRequest,
 ) (*mint.QuerySkippedEpochsResponse, error) {
 	ctx := sdk.UnwrapSDKContext(c)
+	if _, active := k.ContractAddr(ctx); active {
+		state, err := k.ContractState(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &mint.QuerySkippedEpochsResponse{SkippedEpochs: state.SkippedEpochs}, nil
+	}
 	skippedEpochs := k.NumSkippedEpochs.Peek(ctx)
 	return &mint.QuerySkippedEpochsResponse{SkippedEpochs: skippedEpochs}, nil
 }
@@ -69,7 +89,10 @@ func (k Keeper) InflationRate(
 	_ *mint.QueryInflationRateRequest,
 ) (*mint.QueryInflationRateResponse, error) {
 	ctx := sdk.UnwrapSDKContext(c)
-	inflationRate := k.GetInflationRate(ctx, appconst.DENOM_UNIBI)
+	inflationRate, err := k.readInflationRate(ctx, appconst.DENOM_UNIBI)
+	if err != nil {
+		return nil, err
+	}
 	return &mint.QueryInflationRateResponse{InflationRate: inflationRate}, nil
 }
 
@@ -81,8 +104,16 @@ func (k Keeper) CirculatingSupply(
 ) (*mint.QueryCirculatingSupplyResponse, error) {
 	ctx := sdk.UnwrapSDKContext(c)
 
-	circulatingSupply := k.GetCirculatingSupply(ctx, appconst.DENOM_UNIBI)
-	circulatingToDec := sdkmath.LegacyNewDecFromInt(circulatingSupply)
+	var circulatingToDec sdkmath.LegacyDec
+	if _, active := k.ContractAddr(ctx); active {
+		var err error
+		circulatingToDec, err = k.supplyQuery(ctx, "circulating_supply")
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		circulatingToDec = sdkmath.LegacyNewDecFromInt(k.bankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)
+	}
 	coin := sdk.NewDecCoinFromDec(appconst.DENOM_UNIBI, circulatingToDec)
 
 	return &mint.QueryCirculatingSupplyResponse{CirculatingSupply: coin}, nil
