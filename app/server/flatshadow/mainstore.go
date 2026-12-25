@@ -271,9 +271,10 @@ type database = dbm.DB
 // ran on before the switch.
 type withFrozen struct {
 	database
-	raw    *pebble.DB
-	frozen dbm.DB
-	worker *historyWorker
+	raw             *pebble.DB
+	frozen          dbm.DB
+	worker          *historyWorker
+	optionalHistory bool
 }
 
 func (db withFrozen) DB() *pebble.DB { return db.raw }
@@ -308,7 +309,7 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 	store := multi.NewStore(backed.DB(), logger)
 	if old, ok := db.(withFrozen); ok {
 		routed, err := router.NewStore(store, old.raw, old.frozen, logger)
-		if err != nil && ScheduledEnabled() {
+		if err != nil && old.optionalHistory {
 			logger.Error("retained IAVL history failed validation, using flat state only", "err", err)
 			return func(app *baseapp.BaseApp) { app.SetCMS(store) }, nil
 		}

@@ -50,6 +50,7 @@ func WithRetainedHistory(db dbm.DB, dataDir string) (dbm.DB, error) {
 		return nil, err
 	}
 	old := both.(withFrozen)
+	old.optionalHistory = true
 	first, err := flatswitch.Recorded(old.raw)
 	if err != nil {
 		return nil, errors.Join(err, old.frozen.Close())
