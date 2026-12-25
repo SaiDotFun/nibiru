@@ -11,7 +11,6 @@ const PACKAGE_EPOCHS: &str = "nibiru.epochs.v1";
 const PACKAGE_SPOT: &str = "nibiru.spot.v1";
 const PACKAGE_PERP: &str = "nibiru.perp.v2";
 const PACKAGE_INFLATION: &str = "nibiru.inflation.v1";
-const PACKAGE_DEVGAS: &str = "nibiru.devgas.v1";
 const PACKAGE_SUDO: &str = "nibiru.sudo.v1";
 const PACKAGE_EVM: &str = "eth.evm.v1";
 
@@ -328,44 +327,6 @@ impl Name for nibiru::inflation::QueryInflationRateRequest {
 impl Name for nibiru::inflation::QueryParamsRequest {
     const NAME: &'static str = "QueryParamsRequest";
     const PACKAGE: &'static str = PACKAGE_INFLATION;
-}
-
-// DEVGAS tx msg
-
-impl Name for nibiru::devgas::MsgRegisterFeeShare {
-    const NAME: &'static str = "MsgRegisterFeeShare";
-    const PACKAGE: &'static str = PACKAGE_DEVGAS;
-}
-impl Name for nibiru::devgas::MsgUpdateFeeShare {
-    const NAME: &'static str = "MsgUpdateFeeShare";
-    const PACKAGE: &'static str = PACKAGE_DEVGAS;
-}
-impl Name for nibiru::devgas::MsgCancelFeeShare {
-    const NAME: &'static str = "MsgCancelFeeShare";
-    const PACKAGE: &'static str = PACKAGE_DEVGAS;
-}
-impl Name for nibiru::devgas::MsgUpdateParams {
-    const NAME: &'static str = "MsgUpdateParams";
-    const PACKAGE: &'static str = PACKAGE_DEVGAS;
-}
-
-// DEVGAS query
-
-impl Name for nibiru::devgas::QueryFeeSharesRequest {
-    const NAME: &'static str = "QueryFeeSharesRequest";
-    const PACKAGE: &'static str = PACKAGE_DEVGAS;
-}
-impl Name for nibiru::devgas::QueryFeeShareRequest {
-    const NAME: &'static str = "QueryFeeShareRequest";
-    const PACKAGE: &'static str = PACKAGE_DEVGAS;
-}
-impl Name for nibiru::devgas::QueryParamsRequest {
-    const NAME: &'static str = "QueryParamsRequest";
-    const PACKAGE: &'static str = PACKAGE_DEVGAS;
-}
-impl Name for nibiru::devgas::QueryFeeSharesByWithdrawerRequest {
-    const NAME: &'static str = "QueryFeeSharesByWithdrawerRequest";
-    const PACKAGE: &'static str = PACKAGE_DEVGAS;
 }
 
 // SUDO tx msg

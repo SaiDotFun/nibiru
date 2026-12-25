@@ -66,6 +66,8 @@ func TestCosmoguardImagePublishGate(t *testing.T) {
 		require.Contains(t, build.Needs, "release-tag")
 		require.Contains(t, build.If, "needs.release-tag.outputs.publish == 'true'")
 		require.Contains(t, job("merge").Needs, "build")
+		require.Contains(t, job("merge").Needs, "bounded-l2")
+		require.Contains(t, job("merge").If, "github.ref == 'refs/heads/main' || needs.bounded-l2.result == 'success'")
 	})
 
 	gate := job("release-tag")

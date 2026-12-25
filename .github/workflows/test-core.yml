@@ -15,57 +15,52 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref }}
   cancel-in-progress: ${{ ! (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
 
+env:
+  # Share compiled objects, but always execute tests against the current node.
+  BLACKSMITH_GOCACHEPROG_DISABLE_TEST_SHARING: "1"
+
 jobs:
   build-cranelift-test-library:
     needs: changes-nibiru-go
-    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' || needs.changes-nibiru-go.outputs.ibc-go == 'true'
-    runs-on: ubuntu-latest
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' || needs.changes-nibiru-go.outputs.ibc-go == 'true' || needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.95.0
-      - uses: taiki-e/install-action@just
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: lib/wasmvm/libwasmvm -> target
-          shared-key: nibiru-core-test-cranelift
-          cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just wasmvm build-rust --features cranelift
+      - uses: ./.github/actions/cranelift-library
       - uses: actions/upload-artifact@v7
         with:
           name: core-test-libwasmvm-cranelift
           path: lib/wasmvm/internal/api/libwasmvm.x86_64.so
           if-no-files-found: error
 
-  unit-tests:
+  # Go packages whose tests need no localnet, in parallel groups.
+  go-tests:
+    name: go-tests (${{ matrix.group }})
     needs: [changes-nibiru-go, build-cranelift-test-library]
-    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: ubuntu-latest
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    # Tests in these two groups start whole apps, and each app compiles its
+    # contracts with Cranelift, which uses every core.
+    runs-on: ${{ contains(fromJSON('["app", "evm"]'), matrix.group) && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-4vcpu-ubuntu-2604' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [app, evm, x-n-to-z, rest]
     steps:
-      # Without this, a failed dependency skips this required check, and GitHub
-      # accepts a skipped check.
-      - name: Require the jobs before this one
-        if: needs.changes-nibiru-go.result != 'success' || needs.build-cranelift-test-library.result != 'success'
-        run: exit 1
-
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
-          echo "job: unit-tests was skipped since Nibiru Golang files were not changed."
+          echo "job: go-tests was skipped since Nibiru Golang files were not changed."
 
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -74,18 +69,24 @@ jobs:
         uses: taiki-e/install-action@just
 
       - name: "Setup Bun"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.group == 'rest'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
 
       - name: Check release library cache behavior
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.group == 'rest'
         run: bun test ./contrib/scripts/build-wasmvm-release.test.ts
 
       - name: Check source library cache behavior
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.group == 'rest'
         run: contrib/scripts/build-wasmvm-source-test.sh
+
+      - name: Check CI log groups and coverage merging
+        if: matrix.group == 'rest'
+        run: |
+          contrib/scripts/ci-go-log-test.sh
+          bash contrib/scripts/merge-go-coverage_test.sh
 
       - name: Load Cranelift for Go tests
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -94,15 +95,114 @@ jobs:
           name: core-test-libwasmvm-cranelift
           path: lib/wasmvm/internal/api
 
-      - name: Run all unit tests.
+      - name: Run Go tests
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just test-unit
+        run: just test-cover ${{ matrix.group }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.group }}
+          path: |
+            coverage.out
+            packages.txt
+            all-packages.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # Keep the daily Core cache on Blacksmith. GitHub runners use their existing caches.
+  go-cache:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru')
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: "Set up Go"
+        id: go
+        uses: ./.github/actions/setup-go
+
+      - name: "Install just"
+        if: steps.go.outputs.hit != 'true'
+        uses: taiki-e/install-action@just
+
+      - name: "Compile the nibiru binary and the Go tests"
+        if: steps.go.outputs.hit != 'true'
+        run: just warm-go-cache
+
+      - name: "Save the Go cache"
+        if: steps.go.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
+
+      # Lint reuses its analysis of every package a pull request does not affect.
+      # The golangci job reports issues, so they do not fail this one.
+      - name: "Fill the lint cache"
+        if: steps.go.outputs.hit != 'true'
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOGC: "300"
+        with:
+          version: v2.13.2
+          args: --fix=false --issues-exit-code=0
+          skip-cache: true
+
+      - name: "Save the lint cache"
+        if: steps.go.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/golangci-lint
+          key: lint-${{ hashFiles('.golangci.yml') }}-${{ steps.go.outputs.key }}
+
+  # The required check for every go-tests group.
+  unit-tests:
+    needs: [changes-nibiru-go, go-tests, heavy-tests]
+    # Not always(): a superseded run would wait for a runner and block the next one.
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    steps:
+      - name: Require every go-tests group to pass
+        env:
+          CHANGES: ${{ needs.changes-nibiru-go.result }}
+          LIVE: ${{ needs.heavy-tests.result }}
+          GO_TESTS: ${{ needs.go-tests.result }}
+        run: |
+          echo "changes-nibiru-go: $CHANGES, go-tests: $GO_TESTS, heavy-tests: $LIVE"
+          [[ "$CHANGES" == success && "$GO_TESTS" == success && "$LIVE" == success ]]
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: profiles
+
+      - name: Verify package groups and merge coverage
+        run: bash contrib/scripts/merge-go-coverage.sh profiles
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-coverage
+          path: coverage.out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Upload the combined report to Codecov
+        uses: codecov/codecov-action@v7
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          disable_search: true
+          files: coverage.out
 
   golangci:
     name: lint
     needs: changes-nibiru-go
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     steps:
       # Without this, a failed dependency skips this required check, and GitHub
       # accepts a skipped check.
@@ -118,53 +218,45 @@ jobs:
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
 
-      - uses: actions/setup-go@v7
+      - id: go
+        uses: ./.github/actions/setup-go
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+
+      - name: "Restore the lint cache"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/cache/restore@v6
         with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true # Note that golangci-lint action already caches for us (https://github.com/golangci/golangci-lint-action#performance)
+          path: ~/.cache/golangci-lint
+          key: lint-${{ hashFiles('.golangci.yml') }}-${{ steps.go.outputs.key }}
+          restore-keys: lint-${{ hashFiles('.golangci.yml') }}-
 
       - name: golangci-lint
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: golangci/golangci-lint-action@v9
+        env:
+          # Fewer garbage collections: 67 s instead of 90 s without a lint cache,
+          # with a peak of 8.5 GB of memory.
+          GOGC: "300"
         with:
-          # Optional: version of golangci-lint to use in form of v1.2 or v1.2.3 or `latest` to use the latest version
           version: v2.13.2
-
-          # Optional: working directory, useful for monorepos
-          # working-directory: somedir
-
-          # Optional: golangci-lint command line arguments.
           args: --fix=false
-
-          # Optional: show only new issues if it's a pull request. The default value is `false`.
-          # only-new-issues: true
-
-          # Optional: if set to true then the all caching functionality will be
-          #   completely disabled. Takes precedence over all other caching options.
-          skip-cache: false
-
-          # Optional: if set to true then the action won't cache or restore ~/go/pkg.
-          # skip-pkg-cache: true
-
-          # Optional: if set to true then the action won't cache or restore ~/.cache/go-build.
-          # skip-build-cache: true
+          # The action's own cache has a weekly key, so pull requests rarely find
+          # one. The go-cache job saves ours once a day.
+          skip-cache: true
 
   changes-nibiru-go:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
       ibc-go: ${{ steps.decide.outputs.ibc-go }}
-      cosmos-sdk: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
+      cosmos-sdk: ${{ steps.decide.outputs.cosmos-sdk }}
       bft: ${{ steps.decide.outputs.bft }}
       all-builds: ${{ steps.decide.outputs.all-builds }}
     steps:
+      # paths-filter lists a pull request's files over the API.
       - uses: actions/checkout@v7
+        if: github.event_name != 'pull_request'
 
       - name: "Check for Nibiru Go-related changes"
         id: check_nibiru_go
@@ -178,13 +270,35 @@ jobs:
               # Solidity inputs and generated ABI/bytecode affect embedded Go packages.
               - "evm/embeds/**"
               - "x/**/*.go"
+              # The Nibiru packages also compile from these.
+              - "bft/**/*.go"
+              - "lib/cosmos-sdk/**/*.go"
+              - "lib/ibc-go/**/*.go"
+              - "internal/**/*.go"
+              - "token-registry/**/*.go"
+              - "token-registry/*.json"
+              - "contrib/scripts/**/*.go"
+              - "go_mod_test.go"
+              # Files they embed or that tests read.
+              - "app/server/*.html"
+              - "app/**/testdata/**"
+              - "evm/**/testdata/**"
+              - "x/**/testdata/**"
+              - "x/**/*.wasm"
+              - "x/**/*.wasm.gz"
+              - "x/cli/impl/*.graphqls"
               - "proto/**/*.proto"
               - "x/**/*.proto"
               - "go.mod"
               - "go.sum"
               - "contrib/docker-compose/*"
+              - "contrib/scripts/ci-go-log*.sh"
+              - "contrib/scripts/merge-go-coverage*.sh"
               - "contrib/scripts/build-nibiru.sh"
               - "contrib/scripts/build-wasmvm-source*.sh"
+              - "contrib/scripts/build-wasmvm-release*.ts"
+              - "contrib/scripts/nibid-version-test.sh"
+              - "contrib/scripts/wasmvm-checksums.txt"
               - "contrib/docker/Dockerfile.wasmvm-source"
               - "lib/wasmer/**"
               - "lib/cosmwasm-vm/**"
@@ -195,36 +309,76 @@ jobs:
               - "Cargo.lock"
               - "rust-toolchain.toml"
               - "x/cli/localnet.sh"
+              - "contrib/scripts/ci-localnet.sh"
               - "contrib/scripts/nibid-elf-test.sh"
               - "contrib/docker/Dockerfile.release-musl"
               - "Dockerfile"
+              - ".golangci.yml"
               - "justfile"
+              - ".github/actions/setup-go/action.yml"
+              - ".github/actions/cranelift-library/action.yml"
+              - "contrib/scripts/wasmvm-reuse-library.py"
               - ".github/workflows/test-core.yml"
               - "evm/e2e/**"
-            ibc-go:
+            # Each list names every repository path that the job's packages import.
+            # Drafts: go.mod, go.sum and the justfile alone do not count.
+            ibc-go-draft: &ibc-go
               - "lib/ibc-go/**"
+              - "lib/cosmos-sdk/**/*.go"
+              - "bft/**/*.go"
+              - "lib/wasmvm/**"
+              - "app/appconst/**"
+              - "eth/*.go"
+              - "internal/eventattrs/**"
+              - "x/collections/**"
+              - "x/consensus/**"
+              - "x/mint/**"
+              - "x/nutil/set/**"
+              - "x/sudo/**"
+              - "x/upgrade/**"
+              - "x/wasm/**"
+              - ".github/actions/setup-go/action.yml"
+              - ".github/workflows/test-core.yml"
+            ibc-go:
+              - *ibc-go
               - "go.mod"
               - "go.sum"
               - "justfile"
+            cosmos-sdk-draft: &cosmos-sdk
+              - "lib/cosmos-sdk/**"
+              - "lib/ibc-go/**/*.go"
+              - "bft/**/*.go"
+              - "lib/wasmvm/**"
+              - "app/appconst/**"
+              - "eth/*.go"
+              - "internal/eventattrs/**"
+              - "x/collections/**"
+              - "x/consensus/**"
+              - "x/mint/**"
+              - "x/nutil/denoms/**"
+              - "x/nutil/set/**"
+              - "x/oracle/types/**"
+              - "x/sudo/**"
+              - "x/upgrade/**"
+              - "x/wasm/**"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/test-core.yml"
             cosmos-sdk:
-              - "lib/cosmos-sdk/**"
-              - ".github/workflows/test-core.yml"
-            bft:
+              - *cosmos-sdk
+              - "go.mod"
+              - "go.sum"
+              - "justfile"
+            bft-draft: &bft
               - "bft/**"
               # Read by bft/rpc/core/cosmoguard_contract_test.go.
               - "lib/cosmoguard/pkg/cosmoguard/testdata/nibiru_subscribe_params.json"
+              - ".github/actions/setup-go/action.yml"
+              - ".github/workflows/test-core.yml"
+            bft:
+              - *bft
               - "go.mod"
               - "go.sum"
-              - ".github/workflows/test-core.yml"
-            # Drafts: go.mod, go.sum and the justfile alone do not count.
-            ibc-go-draft:
-              - "lib/ibc-go/**"
-              - ".github/workflows/test-core.yml"
-            bft-draft:
-              - "bft/**"
-              - "lib/cosmoguard/pkg/cosmoguard/testdata/nibiru_subscribe_params.json"
-              - ".github/workflows/test-core.yml"
+              - "justfile"
             # Drafts: other changes build for Linux amd64 only.
             all-builds-draft:
               - "go.mod"
@@ -246,6 +400,8 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           IBC_GO: ${{ steps.check_nibiru_go.outputs.ibc-go }}
           IBC_GO_DRAFT: ${{ steps.check_nibiru_go.outputs.ibc-go-draft }}
+          COSMOS_SDK: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
+          COSMOS_SDK_DRAFT: ${{ steps.check_nibiru_go.outputs.cosmos-sdk-draft }}
           BFT: ${{ steps.check_nibiru_go.outputs.bft }}
           BFT_DRAFT: ${{ steps.check_nibiru_go.outputs.bft-draft }}
           ALL_BUILDS_DRAFT: ${{ steps.check_nibiru_go.outputs.all-builds-draft }}
@@ -253,11 +409,13 @@ jobs:
           ALL_BUILDS=true
           if [[ "$DRAFT" == true ]]; then
             IBC_GO="$IBC_GO_DRAFT"
+            COSMOS_SDK="$COSMOS_SDK_DRAFT"
             BFT="$BFT_DRAFT"
             ALL_BUILDS="$ALL_BUILDS_DRAFT"
           fi
           {
             echo "ibc-go=$IBC_GO"
+            echo "cosmos-sdk=$COSMOS_SDK"
             echo "bft=$BFT"
             echo "all-builds=$ALL_BUILDS"
           } >> "$GITHUB_OUTPUT"
@@ -266,7 +424,7 @@ jobs:
         env:
           NIBIRU_GO: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
           IBC_GO: ${{ steps.decide.outputs.ibc-go }}
-          COSMOS_SDK: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
+          COSMOS_SDK: ${{ steps.decide.outputs.cosmos-sdk }}
           BFT: ${{ steps.decide.outputs.bft }}
         run: |
           jq -cn \
@@ -284,29 +442,42 @@ jobs:
         run: |
           echo "Nibiru Golang files were not changed."
 
-  build:
+  # Apart from the build matrix, so jobs that need this binary do not wait for
+  # the macOS and ARM builds.
+  build-linux-amd64:
     needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # A platform left out here has no job, so needs.build.result stays success.
-        runner: ${{ fromJSON(needs.changes-nibiru-go.outputs.all-builds == 'true' && '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]' || '["ubuntu-latest"]') }}
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: skip-build
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'false'
         run: |
-          echo "job: build was skipped since Nibiru Golang files were not changed."
+          echo "job: build-linux-amd64 was skipped since Nibiru Golang files were not changed."
 
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
+        uses: ./.github/actions/setup-go
+
+      # Without a finished library, the build below compiles it from this checkout.
+      - name: Download the WasmVM library that main built from the same inputs
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && github.event_name != 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: |
+          contrib/scripts/build-wasmvm-source.sh --download linux amd64 temp/wasmvm/source-cranelift/lib/linux_amd64
+
+      # Only for a build from source: keeps the image layers and Cargo's target folder.
+      - uses: useblacksmith/setup-docker-builder@v2
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && hashFiles('temp/wasmvm/source-cranelift/lib/*/source-id') == ''
         with:
-          go-version-file: go.mod
+          cache-key: nibiru-wasmvm-source-${{ runner.arch }}
 
       - name: "Build the nibiru binary"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -324,22 +495,124 @@ jobs:
           contrib/scripts/nibid-version-test.sh --bin build/nibiru
 
       - name: "Upload nibiru artifact"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.runner == 'ubuntu-latest'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: nibiru-linux-amd64
           path: build/nibiru
           if-no-files-found: error
 
-  build-linux-static-pie:
-    name: Build Linux static PIE (${{ matrix.runner }})
+  build:
     needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && needs.changes-nibiru-go.outputs.all-builds == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        runner: [blacksmith-4vcpu-ubuntu-2604-arm, blacksmith-6vcpu-macos-latest]
+    steps:
+      - name: skip-build
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'false'
+        run: |
+          echo "job: build was skipped since Nibiru Golang files were not changed."
+
+      - uses: actions/checkout@v7
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+
+      - name: "Set up Go"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Without a finished library, the build below compiles it from this checkout.
+      - name: Download the WasmVM library that main built from the same inputs
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && github.event_name != 'schedule' && runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: |
+          contrib/scripts/build-wasmvm-source.sh --download linux arm64 temp/wasmvm/source-cranelift/lib/linux_arm64
+
+      # Only for a build from source: keeps the image layers and Cargo's target folder.
+      - uses: useblacksmith/setup-docker-builder@v2
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && runner.os == 'Linux' && hashFiles('temp/wasmvm/source-cranelift/lib/*/source-id') == ''
+        with:
+          cache-key: nibiru-wasmvm-source-${{ runner.arch }}
+
+      - name: "Build the nibiru binary"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        run: |
+          install_dir="$RUNNER_TEMP/nibiru-bin"
+          mkdir -p "$install_dir"
+          PATH="$install_dir:$PATH" GOBIN="$install_dir" \
+            contrib/scripts/build-nibiru.sh --run
+          cp "$install_dir/nibiru" build/nibiru
+          chmod 0755 build/nibiru
+
+      - name: "Verify nibiru binary"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        run: |
+          contrib/scripts/nibid-version-test.sh --bin build/nibiru
+
+  # Main compiles the static WasmVM libraries when their inputs changed, and saves
+  # them for the jobs that link one. No job waits for this one. The daily run
+  # always compiles again, also when no Go or VM file changed. The builder is new
+  # and empty, so a saved library never depends on an earlier build.
+  save-wasmvm-library:
+    needs: changes-nibiru-go
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || needs.changes-nibiru-go.outputs.nibiru-go == 'true')
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [blacksmith-4vcpu-ubuntu-2604, blacksmith-16vcpu-ubuntu-2604-arm]
+        cranelift: [true, false]
+    env:
+      NIBIRU_WASMVM_CRANELIFT: ${{ matrix.cranelift }}
+      ARCH: ${{ endsWith(matrix.runner, '-arm') && 'arm64' || 'amd64' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a library built from the same inputs
+        id: library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: contrib/scripts/build-wasmvm-source.sh --download linux "$ARCH" temp/library
+      - uses: docker/setup-buildx-action@v4 # Creates the empty builder.
+      - name: Build the library
+        id: build
+        if: github.event_name == 'schedule' || hashFiles('temp/library/source-id') == ''
+        run: |
+          rm -rf temp/library
+          contrib/scripts/build-wasmvm-source.sh linux "$ARCH" temp/library
+      - uses: actions/upload-artifact@v7
+        if: steps.build.outcome == 'success'
+        with:
+          name: ${{ steps.library.outputs.artifact }}
+          path: temp/library
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  build-linux-static-pie:
+    name: Build Linux static PIE (${{ matrix.runner }})
+    needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && needs.changes-nibiru-go.outputs.all-builds == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [blacksmith-4vcpu-ubuntu-2604, blacksmith-4vcpu-ubuntu-2604-arm]
     steps:
       - name: skip-build-linux-static-pie
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
@@ -349,14 +622,33 @@ jobs:
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
 
-      - name: Build static PIE release candidate in musl
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+      - uses: useblacksmith/setup-docker-builder@v2
+        with:
+          cache-key: nibiru-static-pie-${{ runner.arch }}
+
+      # The image build uses these, or compiles the library itself if a folder is
+      # empty. Daily runs compile without cached layers, as a release does.
+      - name: Download the WasmVM libraries that main built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          docker buildx build \
-            --file contrib/docker/Dockerfile.release-musl \
-            --build-arg VERSION=static-pie-candidate \
-            --output type=local,dest=build \
-            .
+          mkdir -p temp/cranelift temp/singlepass
+          [[ "$GITHUB_EVENT_NAME" != schedule ]] || exit 0
+          arch="${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}"
+          NIBIRU_WASMVM_CRANELIFT=true contrib/scripts/build-wasmvm-source.sh \
+            --download linux "$arch" "temp/cranelift/wasmvm/source-cranelift/lib/linux_$arch"
+          NIBIRU_WASMVM_CRANELIFT=false contrib/scripts/build-wasmvm-source.sh \
+            --download linux "$arch" "temp/singlepass/wasmvm/source/lib/linux_$arch"
+
+      - name: Build static PIE release candidate in musl
+        uses: useblacksmith/build-push-action@v2
+        with:
+          context: .
+          file: contrib/docker/Dockerfile.release-musl
+          build-args: VERSION=static-pie-candidate
+          build-contexts: wasmvm-library=temp/cranelift
+          no-cache: ${{ github.event_name == 'schedule' }}
+          outputs: type=local,dest=build
 
       - name: Install checksec
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -369,21 +661,25 @@ jobs:
           build/nibiru version
           test -s build/wasmvm/alpine-packages.txt
 
-      - name: Build and verify Singlepass static PIE candidate
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: |
-          docker buildx build \
-            --file contrib/docker/Dockerfile.release-musl \
-            --build-arg VERSION=static-pie-candidate \
-            --build-arg NIBIRU_WASMVM_CRANELIFT=false \
-            --output type=local,dest=build-singlepass \
-            .
-          contrib/scripts/nibid-elf-test.sh --require-checksec --compiler singlepass --bin build-singlepass/nibiru
+      - name: Build Singlepass static PIE candidate
+        uses: useblacksmith/build-push-action@v2
+        with:
+          context: .
+          file: contrib/docker/Dockerfile.release-musl
+          build-args: |
+            VERSION=static-pie-candidate
+            NIBIRU_WASMVM_CRANELIFT=false
+          build-contexts: wasmvm-library=temp/singlepass
+          no-cache: ${{ github.event_name == 'schedule' }}
+          outputs: type=local,dest=build-singlepass
+
+      - name: Verify Singlepass static PIE candidate
+        run: contrib/scripts/nibid-elf-test.sh --require-checksec --compiler singlepass --bin build-singlepass/nibiru
 
   localnet-scripts:
-    needs: [changes-nibiru-go, build]
+    needs: [changes-nibiru-go, build-linux-amd64]
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
       - name: skip-localnet-scripts
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
@@ -431,16 +727,17 @@ jobs:
           wait "$pid_localnet" || true
 
   heavy-tests:
-    # Job that runs all tests and publishes code coverage reports.
-    needs: [changes-nibiru-go, build, build-cranelift-test-library]
+    # Runs the Go packages whose tests need a running localnet. The go-tests
+    # job covers every other package.
+    needs: [changes-nibiru-go, build-linux-amd64, build-cranelift-test-library]
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       # Without this, a failed dependency skips this required check, and GitHub
       # accepts a skipped check.
       - name: Require the jobs before this one
-        if: needs.changes-nibiru-go.result != 'success' || needs.build.result != 'success' || needs.build-cranelift-test-library.result != 'success'
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-linux-amd64.result != 'success' || needs.build-cranelift-test-library.result != 'success'
         run: exit 1
 
       - name: skip-heavy-tests
@@ -450,25 +747,6 @@ jobs:
 
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-
-      - name: "Reclaim runner disk"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: |
-          df -h
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
-          sudo docker image prune --all --force
-          df -h
-
-      - name: "Set up Go"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -492,24 +770,25 @@ jobs:
           sudo ln -sf nibiru /usr/local/bin/nibid
           nibiru version
 
+      # The node starts while the Go cache is restored.
       - name: "Launch localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          (set -o pipefail; just localnet --no-build 2>&1 | tee log-localnet.txt) &
-          pid_localnet=$!
-          # EVM JSON-RPC (:8545) benchmarked at 20s to become ready in CI;
-          # sleep 22s to keep a small stability buffer and reduce startup races.
-          # check after 10s so startup failures fail this step instead of surfacing
-          # later as test connection errors.
-          sleep 10
-          if ! kill -0 "$pid_localnet" 2>/dev/null || ! pgrep -x 'nibid|nibiru' >/dev/null; then
-            echo "localnet failed to stay running during startup"
-            cat log-localnet.txt
-            exit 1
-          fi
+          mkdir -p logs
+          (rc=0; bash contrib/scripts/ci-localnet.sh || rc=$?; echo "$rc" >logs/start.rc) >logs/start.txt 2>&1 </dev/null &
 
-          echo "Localnet is running in the background { pid=$pid_localnet }"
-          sleep 12
+      - name: "Set up Go"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: ./.github/actions/setup-go
+
+      # Live tests skip when the RPC is not up, so do not start them before it is.
+      - name: "Wait for localnet"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        timeout-minutes: 3
+        run: |
+          until [ -s logs/start.rc ]; do sleep 0.2; done
+          cat logs/start.txt
+          exit "$(cat logs/start.rc)"
 
       - name: Load Cranelift for Go tests
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -518,9 +797,13 @@ jobs:
           name: core-test-libwasmvm-cranelift
           path: lib/wasmvm/internal/api
 
-      - name: "Run all tests."
+      - name: "Run tests that need a localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just test-cover
+        run: just test-cover live
+
+      - name: Show recent node errors
+        if: failure() && hashFiles('log-localnet.txt') != ''
+        run: tail -n 100 log-localnet.txt | jq -Rr 'fromjson? | objects | select(.level == "error") | {time,module,message,error,err}'
 
       - name: Collect localnet node logs on failure
         if: failure()
@@ -537,21 +820,20 @@ jobs:
           path: localnet-node.jsonl
           if-no-files-found: ignore
 
-      - name: "Upload coverage reports to Codecov"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: codecov/codecov-action@v7
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-        # Docs on usable "with" flags for codecov/codecov-action v5:
-        # https://github.com/codecov/codecov-action?tab=readme-ov-file#example-workflowyml-with-codecov-action
+      - uses: actions/upload-artifact@v7
         with:
-          disable_search: true
-          files: coverage.out
+          name: coverage-live
+          path: |
+            coverage.out
+            packages.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
   test-ibc:
     needs: [changes-nibiru-go, build-cranelift-test-library]
     if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - name: skip-test-ibc
@@ -564,10 +846,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
@@ -586,14 +865,14 @@ jobs:
 
   e2e-evm:
     name: EVM E2E tests
-    needs: [changes-nibiru-go, build]
+    needs: [changes-nibiru-go, build-linux-amd64]
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       # Without this, a failed dependency skips this required check, and GitHub
       # accepts a skipped check.
       - name: Require the jobs before this one
-        if: needs.changes-nibiru-go.result != 'success' || needs.build.result != 'success'
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-linux-amd64.result != 'success'
         run: exit 1
 
       - name: skip-e2e-evm
@@ -632,35 +911,36 @@ jobs:
         with:
           bun-version: 1.4.2
 
-      - name: "Install E2E dependencies"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just install-e2e
-
-      - name: "Launch localnet"
+      # The node takes about as long to start as the dependencies to install.
+      - name: "Launch localnet and install E2E dependencies"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          (set -o pipefail; just localnet --no-build 2>&1 | tee log-localnet.txt) &
+          bash contrib/scripts/ci-localnet.sh &
           pid_localnet=$!
-          # EVM JSON-RPC (:8545) benchmarked at 20s to become ready in CI;
-          # sleep 22s to keep a small stability buffer and reduce startup races.
-          # check after 10s so startup failures fail this step instead of surfacing
-          # later as test connection errors.
-          sleep 10
-          if ! kill -0 "$pid_localnet" 2>/dev/null || ! pgrep -x 'nibid|nibiru' >/dev/null; then
-            echo "localnet failed to stay running during startup"
-            cat log-localnet.txt
-            exit 1
-          fi
-
-          echo "Localnet is running in the background { pid=$pid_localnet }"
-          sleep 12
+          just install-e2e
+          wait "$pid_localnet"
 
       - name: "Run E2E tests"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just test-e2e
+        working-directory: evm/e2e
+        run: bun test
         env:
+          NIBIRU_E2E_FAST: "1"
+          NIBIRU_E2E_TRACE: ${{ runner.temp }}/evm-e2e.jsonl
           JSON_RPC_ENDPOINT: http://127.0.0.1:8545
           MNEMONIC: guard cream sadness conduct invite crumble clock pudding hole grit liar hotel maid produce squeeze return argue turtle know drive eight casino maze host
+
+      - name: Show recent node errors
+        if: failure() && hashFiles('log-localnet.txt') != ''
+        run: tail -n 100 log-localnet.txt | jq -Rr 'fromjson? | objects | select(.level == "error") | {time,module,message,error,err}'
+
+      - name: Upload EVM transaction timings
+        if: always() && needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: evm-e2e-trace
+          path: ${{ runner.temp }}/evm-e2e.jsonl
+          retention-days: 7
 
   # proto-gen-rs: Tests the script that generates protobuf bindings in Rust
   proto-gen-rs:
@@ -713,10 +993,15 @@ jobs:
           bash proto/buf.gen.rs.sh
 
   cosmos-sdk:
-    needs: changes-nibiru-go
-    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
-    runs-on: ubuntu-latest
+    needs: [changes-nibiru-go, build-cranelift-test-library]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.cosmos-sdk == 'true') }}
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
+      # Without this, a failed library build skips the SDK tests without a failure.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-cranelift-test-library.result != 'success'
+        run: exit 1
+
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.cosmos-sdk != 'true'
         run: |
@@ -727,20 +1012,21 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
         # casey/just: https://just.systems/man/en/chapter_6.html
         # taiki-e/install-action: https://github.com/taiki-e/install-action
         uses: taiki-e/install-action@just
+
+      # Tests that start the app load the library from this directory.
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
 
       - name: Run tests for lib/cosmos-sdk
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
@@ -750,7 +1036,7 @@ jobs:
   bft:
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.bft == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.bft != 'true'
@@ -762,14 +1048,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.bft == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.bft == 'true'
@@ -789,7 +1068,7 @@ jobs:
     name: bft-race (${{ matrix.group.name }})
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.bft == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -817,7 +1096,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false # The shared cache has no -race builds.
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.bft == 'true'
