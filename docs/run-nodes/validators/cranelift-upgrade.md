@@ -29,19 +29,25 @@ are for development.
 
 ## Switch at the Governance Height
 
+Plan for at least 5 GB of free disk space before the switch. The first
+start adds about 2.1 GB of compiled modules under `data/wasm/cache` and
+leaves the old cache in place. Keep `data/wasm` intact. It also contains
+the contracts.
+
 1. Keep running v2.25 with Singlepass until it reaches the scheduled
    upgrade height. When it stops for plan `v2.26.0`, keep the node's state
    and Wasm directories and start the verified v2.26.0 Cranelift binary
    for Linux x86_64 or aarch64. That binary processes the upgrade height
    and subsequent blocks.
-2. On first start, the node compiles missing modules from stored contracts
-   before starting consensus. Startup logs show the count checked and the
-   count that failed. Earlier Homebox measurements totaled about 86 seconds
-   across the 289 distinct mainnet codes under Cranelift. That sum measures
-   checked storage, compilation, and serialization on one x86_64 host.
-   Allow for local disk and CPU differences. Startup uses a five-minute
-   warmup budget and logs an early exit if it reaches that budget.
-3. Check that the startup log reports `compiler=cranelift` and the expected
+2. Allow about four minutes for the first start on four processors.
+   In a rehearsal with 298 contracts, the first block arrived after
+   229 seconds with an empty cache and 3.8 seconds with a warm cache.
+   Times vary with CPU and disk speed.
+3. Leave the node running when it logs `warming Wasm module cache`.
+   It compiles missing modules before joining consensus. After five
+   minutes it stops waiting and logs an early exit. Any modules still
+   missing compile on first use. Later starts reuse the compiled files.
+4. Check that the startup log reports `compiler=cranelift` and the expected
    validator identity. Compare app hashes at the same heights with other
    operators after the first committed blocks.
 
