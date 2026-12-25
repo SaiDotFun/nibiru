@@ -977,7 +977,9 @@ func (app *BaseApp) ProcessProposalVerifyTx(txBz []byte) (sdk.Tx, error) {
 	return tx, nil
 }
 
-// Close is called in start cmd to gracefully cleanup resources.
+// Close cancels a running state sync snapshot and waits for it. Call it after the
+// last Commit and before closing the database.
 func (app *BaseApp) Close() error {
+	app.snapshotManager.Close()
 	return nil
 }

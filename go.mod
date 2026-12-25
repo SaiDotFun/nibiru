@@ -106,6 +106,7 @@ require (
 	golang.org/x/mod v0.42.0
 	golang.org/x/net v0.60.0
 	golang.org/x/sync v0.25.0
+	golang.org/x/sys v0.48.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
 	gonum.org/v1/gonum v0.17.0
@@ -304,7 +305,6 @@ require (
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/arch v0.17.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/term v0.46.0 // indirect
 	google.golang.org/api v0.299.0 // indirect
 	google.golang.org/genproto v0.0.0-20260715232425-e75dac1f907d // indirect
@@ -329,6 +329,9 @@ replace (
 	//   managing the full stack of deps as a monorepo. Left here intentionally
 	//   for book keeping:
 	// github.com/cosmos/cosmos-sdk => github.com/NibiruChain/nibiru-cosmos v0.47.11-nibiru.6
+
+	// The fork starts at upstream v1.1.5 and preserves read errors during compaction.
+	github.com/cockroachdb/pebble v1.1.5 => github.com/SaiDotFun/pebble v1.1.2-0.20261225115447-2e62379068cb
 
 	github.com/cosmos/iavl => github.com/cosmos/iavl v0.20.0
 

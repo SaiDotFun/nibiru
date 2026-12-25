@@ -16,7 +16,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/pruning"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/rpc"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
@@ -142,7 +141,7 @@ func initRootCmd(rootCmd *cobra.Command, encodingConfig app.EncodingConfig) {
 		version.NewVersionCommand(),
 
 		// add keybase, auxiliary RPC, query, and tx child commands
-		rpc.StatusCommand(),
+		statusCommand(),
 		nibidcmd.QueryCmd(),
 		nibidcmd.TxCmd(),
 		keysCommand(app.DefaultNodeHome),

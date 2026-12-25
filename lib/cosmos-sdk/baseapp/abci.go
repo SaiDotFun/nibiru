@@ -718,6 +718,11 @@ func (app *BaseApp) OfferSnapshot(req abci.RequestOfferSnapshot) abci.ResponseOf
 	defer app.checkStateMu.Unlock()
 	app.commitInfoMu.Lock()
 	defer app.commitInfoMu.Unlock()
+	// Only an unfinished restore can start over. Info keeps reporting committed state.
+	if !app.restoring && app.LastBlockHeight() != 0 {
+		app.logger.Error("cannot restore a snapshot over committed state")
+		return abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_ABORT}
+	}
 	err = app.snapshotManager.RestoreWithAppHash(snapshot, req.AppHash)
 	switch {
 	case err == nil:

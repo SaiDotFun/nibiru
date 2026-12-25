@@ -10,6 +10,7 @@ import (
 	protoio "github.com/cosmos/gogoproto/io"
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
@@ -51,9 +52,9 @@ func (s flatStore) RestoreVerified(
 	return s.node.RestoreVerified(h, appHash, dir, r)
 }
 
-// newPeer returns a state sync reactor for an app on n. A height above zero
-// commits state there and takes its snapshot.
-func newPeer(t *testing.T, n snapshot.TestNode, height int64, value string) *statesync.Reactor {
+// newApp returns an app on n. A height above zero commits state there and
+// takes its snapshot.
+func newApp(t *testing.T, n snapshot.TestNode, height int64, value string) *baseapp.BaseApp {
 	db := dbm.NewMemDB()
 	app := baseapp.NewBaseApp(t.Name(), log.NewNopLogger(), db, nil)
 	app.SetCMS(flatStore{CommitMultiStore: store.NewCommitMultiStore(db), node: n})
@@ -68,7 +69,12 @@ func newPeer(t *testing.T, n snapshot.TestNode, height int64, value string) *sta
 		_, err := app.SnapshotManager().Create(uint64(height))
 		require.NoError(t, err)
 	}
+	return app
+}
 
+// newPeer returns a state sync reactor for newApp.
+func newPeer(t *testing.T, n snapshot.TestNode, height int64, value string) *statesync.Reactor {
+	app := newApp(t, n, height, value)
 	client, err := proxy.NewLocalClientCreator(app.ABCIServer()).NewABCIClient()
 	require.NoError(t, err)
 	require.NoError(t, client.Start())
@@ -134,4 +140,42 @@ func TestStateSyncTriesAnotherSnapshot(t *testing.T) {
 	}
 	require.EqualValues(t, 7, joining.LastCommitID().Version)
 	require.Equal(t, honest.AppHash(), joining.AppHash())
+}
+
+// An unfinished restore has loaded its height, but it must take another offer.
+// A finished one must keep its state.
+func TestOfferAfterUnfinishedRestore(t *testing.T) {
+	source, target := snapshot.OpenNode(t, t.TempDir()), snapshot.OpenNode(t, t.TempDir())
+	peer, app := newApp(t, source, 7, "value"), newApp(t, target, 0, "")
+	good := peer.ListSnapshots(abci.RequestListSnapshots{}).Snapshots[0]
+	require.EqualValues(t, 1, good.Chunks)
+	chunk := peer.LoadSnapshotChunk(abci.RequestLoadSnapshotChunk{
+		Height: good.Height, Format: good.Format,
+	}).Chunk
+	offer := func(s *abci.Snapshot) abci.ResponseOfferSnapshot_Result {
+		return app.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: s, AppHash: source.AppHash()}).Result
+	}
+	apply := func(index uint32) abci.ResponseApplySnapshotChunk_Result {
+		return app.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{Index: index, Chunk: chunk}).Result
+	}
+
+	// The extra chunk fails the restore after its records are installed.
+	decoded, err := snapshottypes.SnapshotFromABCI(good)
+	require.NoError(t, err)
+	decoded.Chunks++
+	decoded.Metadata.ChunkHashes = append(decoded.Metadata.ChunkHashes, decoded.Metadata.ChunkHashes[0])
+	extra, err := decoded.ToABCI()
+	require.NoError(t, err)
+	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer(&extra))
+	require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, apply(0))
+	require.Equal(t, abci.ResponseApplySnapshotChunk_REJECT_SNAPSHOT, apply(1))
+	require.EqualValues(t, 7, app.LastBlockHeight())
+	require.Zero(t, app.Info(abci.RequestInfo{}).LastBlockHeight)
+
+	require.Equal(t, abci.ResponseOfferSnapshot_ACCEPT, offer(good))
+	require.Equal(t, abci.ResponseApplySnapshotChunk_ACCEPT, apply(0))
+	require.Equal(t, abci.ResponseOfferSnapshot_ABORT, offer(good))
+	info := app.Info(abci.RequestInfo{})
+	require.EqualValues(t, 7, info.LastBlockHeight)
+	require.Equal(t, source.AppHash(), info.LastBlockAppHash)
 }
