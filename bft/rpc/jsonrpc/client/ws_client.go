@@ -193,6 +193,20 @@ func OnReconnect(cb func()) func(*WSClient) {
 	}
 }
 
+// AddOnReconnect adds a callback to the one from OnReconnect. It is safe to use
+// on a running client.
+func (c *WSClient) AddOnReconnect(cb func()) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	previous := c.onReconnect
+	c.onReconnect = func() {
+		if previous != nil {
+			previous()
+		}
+		cb()
+	}
+}
+
 // String returns WS client full address.
 func (c *WSClient) String() string {
 	return fmt.Sprintf("WSClient{%s (%s)}", c.Address, c.Endpoint)
@@ -368,8 +382,11 @@ func (c *WSClient) reconnect() error {
 			c.Logger.Error("failed to redial", "err", err)
 		} else {
 			c.Logger.Info("reconnected")
-			if c.onReconnect != nil {
-				go c.onReconnect()
+			c.mtx.RLock()
+			onReconnect := c.onReconnect
+			c.mtx.RUnlock()
+			if onReconnect != nil {
+				go onReconnect()
 			}
 			return nil
 		}

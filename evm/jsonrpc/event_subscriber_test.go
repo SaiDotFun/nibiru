@@ -1,7 +1,6 @@
 package jsonrpc_test
 
 import (
-	"context"
 	"os"
 	"sync"
 	"testing"
@@ -36,7 +35,6 @@ func TestEventSubscriber(t *testing.T) {
 	}
 	es := &jsonrpc.EventSubscriber{
 		Logger:     log.NewTMLogger(log.NewSyncWriter(os.Stdout)),
-		Ctx:        context.Background(),
 		LightMode:  false,
 		Index:      index,
 		TopicChans: make(map[string]chan<- coretypes.ResultEvent, len(index)),
@@ -226,7 +224,6 @@ func newTestEventSubscriber() *jsonrpc.EventSubscriber {
 
 	return &jsonrpc.EventSubscriber{
 		Logger:     log.NewTMLogger(log.NewSyncWriter(os.Stdout)),
-		Ctx:        context.Background(),
 		LightMode:  false,
 		Index:      index,
 		TopicChans: make(map[string]chan<- coretypes.ResultEvent, len(index)),

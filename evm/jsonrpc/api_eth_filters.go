@@ -186,6 +186,7 @@ func (api *FiltersAPI) NewPendingTransactionFilter() gethrpc.ID {
 				api.filtersMu.Lock()
 				delete(api.filters, pendingTxSub.ID())
 				api.filtersMu.Unlock()
+				return
 			}
 		}
 	}(pendingTxSub.EventCh, pendingTxSub.Error())
@@ -204,11 +205,6 @@ func (api *FiltersAPI) NewPendingTransactions(ctx context.Context) (*gethrpc.Sub
 	}
 
 	rpcSub := notifier.CreateSubscription()
-
-	ctx, cancelFn := context.WithTimeout(context.Background(), deadlineForInactivity())
-	defer cancelFn()
-
-	api.events.WithContext(ctx)
 
 	pendingTxSub, cancelSubs, err := api.events.SubscribePendingTxs()
 	if err != nil {
@@ -316,7 +312,6 @@ func (api *FiltersAPI) NewHeads(ctx context.Context) (*gethrpc.Subscription, err
 		return &gethrpc.Subscription{}, gethrpc.ErrNotificationsUnsupported
 	}
 
-	api.events.WithContext(ctx)
 	rpcSub := notifier.CreateSubscription()
 
 	headersSub, cancelSubs, err := api.events.SubscribeNewBlocks()
@@ -379,7 +374,6 @@ func (api *FiltersAPI) Logs(
 		return &gethrpc.Subscription{}, gethrpc.ErrNotificationsUnsupported
 	}
 
-	api.events.WithContext(ctx)
 	rpcSub := notifier.CreateSubscription()
 
 	logsSub, cancelSubs, err := api.events.SubscribeLogs(crit)
