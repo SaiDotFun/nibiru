@@ -1254,20 +1254,25 @@ func newStoreParams(key types.StoreKey, db dbm.DB, typ types.StoreType, initialV
 }
 
 func GetLatestVersion(db dbm.DB) int64 {
-	bz, err := db.Get([]byte(latestVersionKey))
+	version, err := ReadLatestVersion(db)
 	if err != nil {
 		panic(err)
-	} else if bz == nil {
-		return 0
 	}
+	return version
+}
 
-	var latestVersion int64
-
-	if err := gogotypes.StdInt64Unmarshal(&latestVersion, bz); err != nil {
-		panic(err)
+// ReadLatestVersion lets callers degrade gracefully when an optional
+// historical database is unreadable. An empty store has version zero.
+func ReadLatestVersion(db dbm.DB) (int64, error) {
+	bz, err := db.Get([]byte(latestVersionKey))
+	if err != nil || bz == nil {
+		return 0, err
 	}
-
-	return latestVersion
+	var version int64
+	if err := gogotypes.StdInt64Unmarshal(&version, bz); err != nil {
+		return 0, err
+	}
+	return version, nil
 }
 
 // Commits each store and returns a new commitInfo.
