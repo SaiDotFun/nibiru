@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
@@ -156,3 +157,37 @@ type countErrors struct {
 }
 
 func (l *countErrors) Error(string, ...any) { l.n++ }
+
+// The node can reach the switch height before startup has finished.
+func TestASwitchThatIsAlreadyDueStopsTheNode(t *testing.T) {
+	switchDue := make(chan struct{})
+	failed := errors.New("the handshake failed")
+	require.Equal(t, failed, orSwitch(switchDue, failed))
+	close(switchDue)
+	require.Equal(t, sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}, orSwitch(switchDue, failed))
+	require.Equal(t, flatshadow.SwitchExitCode, waitForStop(switchDue).Code)
+
+	// Only the switch is an exit code of the process. Signals exit with 0.
+	require.Equal(t, sdkserver.ErrorCode{Code: 75}, exitError(sdkserver.ErrorCode{Code: 75}))
+	require.NoError(t, exitError(sdkserver.ErrorCode{Code: 143}))
+	require.NoError(t, exitError(nil))
+	require.ErrorContains(t, exitError(errors.New("crashed")), "crashed")
+}
+
+// A stop that hangs must not leave the node up without making blocks.
+func TestTheSwitchEndsAProcessThatDoesNotStop(t *testing.T) {
+	switchDue, code := make(chan struct{}), make(chan int, 1)
+	stopForSwitch(switchDue, 50*time.Millisecond, func(c int) { code <- c }, log.NewNopLogger())
+	select {
+	case <-switchDue:
+	default:
+		t.Fatal("the stop was not requested at once")
+	}
+	require.Empty(t, code, "it has time to stop in order")
+	select {
+	case got := <-code:
+		require.Equal(t, flatshadow.SwitchExitCode, got)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the process stays up")
+	}
+}
