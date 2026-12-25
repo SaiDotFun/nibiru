@@ -300,6 +300,35 @@ func TestManager_TakeError(t *testing.T) {
 	require.Error(t, err)
 }
 
+// An offer that cannot create its directory leaves no restore in progress, so the
+// same manager accepts the next offer.
+func TestManager_RestoreAfterDirectoryError(t *testing.T) {
+	store := setupStore(t)
+	target := &mockSnapshotter{}
+	manager := snapshots.NewManager(store, opts, target, nil, log.NewNopLogger())
+	items := [][]byte{{1, 2, 3}, {4, 5, 6}}
+	chunks := snapshotItems(items)
+	require.Len(t, chunks, 1)
+	offer := types.Snapshot{
+		Height: 101, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}
+
+	// A file in place of the height's directory makes MkdirAll fail.
+	heightDir := filepath.Dir(filepath.Dir(store.PathChunk(offer.Height, offer.Format, 0)))
+	require.NoError(t, os.WriteFile(heightDir, nil, 0o600))
+	require.ErrorContains(t, manager.Restore(offer), "failed to create snapshot directory")
+	_, err := manager.Prune(10)
+	require.NoError(t, err, "the failed offer must not stay in progress")
+
+	require.NoError(t, os.Remove(heightDir))
+	require.NoError(t, manager.Restore(offer))
+	complete, err := manager.RestoreChunk(chunks[0])
+	require.NoError(t, err)
+	require.True(t, complete)
+	require.Equal(t, items, target.items)
+}
+
 func TestManager_DuplicateExtension(t *testing.T) {
 	store, err := snapshots.NewStore(db.NewMemDB(), t.TempDir())
 	require.NoError(t, err)
