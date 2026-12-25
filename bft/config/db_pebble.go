@@ -13,8 +13,8 @@ import (
 )
 
 func init() {
-	openLoggedPebble = func(name, dir string, logger log.Logger) (dbm.DB, error) {
-		return dbm.NewPebbleDBWithOpts(name, dir, &pebble.Options{Logger: pebbleLogger{logger}})
+	openLoggedPebble = func(name, dir string, logger log.Logger, readOnly bool) (dbm.DB, error) {
+		return dbm.NewPebbleDBWithOpts(name, dir, &pebble.Options{ReadOnly: readOnly, Logger: pebbleLogger{logger}})
 	}
 }
 
