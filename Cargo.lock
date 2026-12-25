@@ -4363,6 +4363,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-staking"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "hex",
+ "nibiru-std",
+ "prost 0.12.6",
+ "prost-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "x-sudo"
 version = "0.1.0"
 dependencies = [
