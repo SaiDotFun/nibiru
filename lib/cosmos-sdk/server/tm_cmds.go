@@ -197,12 +197,13 @@ func BootstrapStateCmd(appCreator types.AppCreator) *cobra.Command {
 				return fmt.Errorf("failed to get commit: %w", err)
 			}
 
-			if err := stateStore.Bootstrap(state); err != nil {
-				return fmt.Errorf("failed to bootstrap state: %w", err)
-			}
-
+			// The node can start once the state is saved, and then it needs the commit.
 			if err := blockStore.SaveSeenCommit(state.LastBlockHeight, commit); err != nil {
 				return fmt.Errorf("failed to save seen commit: %w", err)
+			}
+
+			if err := stateStore.Bootstrap(state); err != nil {
+				return fmt.Errorf("failed to bootstrap state: %w", err)
 			}
 
 			store.SaveBlockStoreState(&cmtstore.BlockStoreState{
