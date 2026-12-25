@@ -3,6 +3,7 @@ package statesync
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -265,6 +266,17 @@ func (r *Reactor) recentSnapshots(n uint32) ([]*snapshot, error) {
 		})
 	}
 	return snapshots, nil
+}
+
+// AppHasState reports whether the app has state. Sync then takes no snapshot.
+func (r *Reactor) AppHasState() (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	info, err := r.connQuery.Info(ctx, proxy.RequestInfo)
+	if err != nil {
+		return false, fmt.Errorf("query ABCI app: %w", err)
+	}
+	return info.LastBlockHeight > 0, nil
 }
 
 // Sync runs a state sync, returning the new state and last commit at the snapshot height.

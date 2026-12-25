@@ -513,9 +513,17 @@ func startStateSync(
 	state sm.State,
 ) error {
 	// Without this check, state sync would fail later, and the node would keep
-	// running without ever syncing.
+	// running without ever syncing. An app that already has state takes no
+	// snapshot, so Sync does not use the directory.
 	if err := checkStateSyncTempDir(config.TempDir); err != nil {
-		return err
+		hasState, infoErr := ssR.AppHasState()
+		if infoErr != nil {
+			return errors.Join(err, infoErr)
+		}
+		if !hasState {
+			return err
+		}
+		ssR.Logger.Info("The app already has state, continuing without the temporary directory", "err", err)
 	}
 
 	ssR.Logger.Info("Starting state sync")
