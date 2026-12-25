@@ -83,6 +83,11 @@ func mintQueries(t *testing.T, chain *app.NibiruApp, ctx sdk.Context) []any {
 	return []any{params, period, skipped, provision, rate, supply}
 }
 
+func registerMintUpgrade(chain *app.NibiruApp) {
+	u := upgrades.UpgradeMintWasm
+	chain.UpgradeKeeper.SetUpgradeHandler(u.UpgradeName, u.Handler.Handler(chain.ModuleManager, chain.Configurator(), &chain.PublicKeepers))
+}
+
 func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	legacy, legacyCtx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	cutover, cutoverCtx := testapp.NewNibiruTestAppAndContextPreXConsensus()
@@ -95,6 +100,7 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	predicted := wasmkeeper.BuildContractAddressPredictable(hash[:], mintkeeper.ContractSender(), []byte("x-mint"), nil)
 	require.Nil(t, cutover.AccountKeeper.GetAccount(cutoverCtx, predicted))
 
+	registerMintUpgrade(cutover)
 	plan := upgradetypes.Plan{Name: upgrades.UpgradeMintWasm.UpgradeName, Height: cutoverCtx.BlockHeight()}
 	require.NoError(t, cutover.UpgradeKeeper.ScheduleUpgrade(cutoverCtx, plan))
 	_, active := cutover.InflationKeeper.ContractAddr(cutoverCtx)
@@ -150,6 +156,7 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 
 func TestMintStaysNativeOnUnregisteredGenesis(t *testing.T) {
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	require.False(t, chain.UpgradeKeeper.HasHandler(upgrades.UpgradeMintWasm.UpgradeName))
 	metered := ctx.WithGasMeter(sdk.NewGasMeter(10_000))
 	_, active := chain.InflationKeeper.ContractAddr(metered)
 	require.False(t, active)
@@ -305,6 +312,7 @@ func TestMintUpgradeAccount(t *testing.T) {
 	require.NoError(t, testapp.FundAccount(chain.BankKeeper, ctx, addr, coins))
 	before := chain.AccountKeeper.GetAccount(ctx, addr)
 	require.NotNil(t, before)
+	registerMintUpgrade(chain)
 	plan := upgradetypes.Plan{Name: upgrades.UpgradeMintWasm.UpgradeName, Height: ctx.BlockHeight()}
 	require.NoError(t, chain.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
 	chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
