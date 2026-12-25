@@ -590,11 +590,18 @@ func TestReportsFallingBehind(t *testing.T) {
 	var out bytes.Buffer // the pass writes to it; read it after Close
 	p.SetLogger(log.NewTMLogger(log.NewSyncWriter(&out)))
 	tip := c.tip()
-	next := make(chan struct{})
-	p.beforeBatchCommit = func() { <-next }
+	ready, next := make(chan struct{}), make(chan struct{})
+	p.beforeBatchCommit = func() {
+		select {
+		case ready <- struct{}{}:
+			<-next
+		case <-next: // The test has released the remaining batches.
+		}
+	}
 	require.NoError(t, p.Committed(tip))
 	// Each batch deletes at most a few heights while 30 commit.
 	for range 5 {
+		<-ready // Let the pruner sample the previous tip before advancing it.
 		for range 30 {
 			tip++
 			require.NoError(t, p.Committed(tip))
