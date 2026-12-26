@@ -55,13 +55,17 @@ older height that the node keeps.
    - From Pebble: about 4 minutes for the copy, about 8 minutes in total.
    - From GoLevelDB: about 10 minutes for the copy, about 14 minutes in total.
 
-   The totals are calculated from separate tests, with 229 seconds to compile
-   298 contracts. Slower disks and fewer processors take longer. This command
-   prints 0 for Pebble and a larger number for GoLevelDB:
+   The Pebble total was measured in one run, with 211 seconds to compile 297
+   contracts. The GoLevelDB total is calculated from its measured copy and the
+   same compile time. Slower disks and fewer processors take longer. To look up the
+   type, list these files in the home directory of your node:
 
    ```bash
-   ls ~/.nibid/data/application.db | grep -c '\.ldb$'
+   ls ~/.nibid/data/application.db | grep -E '^(CURRENT|OPTIONS)'
    ```
+
+   `CURRENT` and an `OPTIONS-` file mean Pebble. Only `CURRENT` means GoLevelDB.
+   If neither is there, the path is wrong.
 
 3. The copy starts with `importing the stopped application`, reports its
    progress as `flat import`, and ends with
