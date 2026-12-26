@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"slices"
 	"testing"
 
 	tmdb "github.com/cometbft/cometbft-db"
@@ -23,28 +24,37 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
-// Exercise application startup with synthetic legacy trees. This deliberately
-// stops below ABCI. No production upgrade declares this layout change.
-// Use an explicit chain without the localnet flat plan for the IAVL fixture.
+// Exercise the IAVL retirement and snapshot controls without selecting a public chain.
+func useIAVLRetirement(t *testing.T) {
+	t.Helper()
+	saved := app.Upgrades
+	t.Cleanup(func() { app.Upgrades = saved })
+	app.Upgrades = slices.Clone(saved)
+	for i, u := range app.Upgrades {
+		if u.UpgradeName == upgrades.Upgrade3_0_0.UpgradeName {
+			app.Upgrades[i].FlatStore = nil
+		}
+	}
+}
+
 func retirementOptions(home string) sims.AppOptionsMap {
 	return sims.AppOptionsMap{flags.FlagHome: home, flags.FlagChainID: "retirement-test"}
 }
 
 func TestInertStoreRetirement(t *testing.T) {
+	useIAVLRetirement(t)
 	db := tmdb.NewMemDB()
 	opts := retirementOptions(t.TempDir())
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	plan := upgrades.Upgrade3_0_0
 	names := plan.StoreUpgrades.Deleted
 	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant"}, names)
-	previous := app.Upgrades
-	defer func() { app.Upgrades = previous }()
 	// Copying this plan's keys into an unrelated upgrade must not authorize detachment.
 	other := upgrades.NewVanillaUpgrade("unrelated")
 	other.StoreUpgrades.Deleted = names
 	alias := plan
 	alias.UpgradeName = "other-version"
-	app.Upgrades = append([]upgrades.Upgrade{other, alias}, previous...)
+	app.Upgrades = append([]upgrades.Upgrade{other, alias}, app.Upgrades...)
 
 	before := open(false)
 	ms := before.CommitMultiStore().(*rootmulti.Store)
@@ -119,6 +129,7 @@ func TestDisabledAuthzRoutesWithoutStore(t *testing.T) {
 }
 
 func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
+	useIAVLRetirement(t)
 	retirement := upgrades.Handler_v3_0{}
 	plan := upgrades.Upgrade3_0_0
 	for _, tc := range []struct {

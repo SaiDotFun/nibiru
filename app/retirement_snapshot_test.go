@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"slices"
 	"testing"
 	"time"
 
@@ -41,15 +40,7 @@ func TestRetirementSnapshotWithUpgradeMigration(t *testing.T) {
 // Return the upgraded node and an independent IAVL control restored from its snapshot.
 func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app.NibiruApp, *app.NibiruApp, tmproto.Header) {
 	t.Helper()
-	// Keep the IAVL snapshot control independent of the public flat switch.
-	saved := app.Upgrades
-	app.Upgrades = slices.Clone(saved)
-	defer func() { app.Upgrades = saved }()
-	for i, u := range app.Upgrades {
-		if u.UpgradeName == upgrades.Upgrade3_0_0.UpgradeName {
-			app.Upgrades[i].FlatStore = nil
-		}
-	}
+	useIAVLRetirement(t)
 	open := func(db tmdb.DB, home string) *app.NibiruApp {
 		t.Helper()
 		store, err := snapshots.NewStore(tmdb.NewMemDB(), t.TempDir())
