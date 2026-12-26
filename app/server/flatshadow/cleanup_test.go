@@ -331,3 +331,22 @@ func TestWaitForLiveCheck(t *testing.T) {
 	w.reject(flat.ErrCorrupt)
 	require.ErrorIs(t, WaitForLiveCheck(t.Context(), db), flat.ErrCorrupt)
 }
+
+func TestMixedTableNeedsLiveCheck(t *testing.T) {
+	dir := t.TempDir()
+	db := openRaw(t, dir)
+	for _, ns := range []byte{flat.NSHistory, flat.NSLive} {
+		require.NoError(t, db.Set([]byte{ns, 1}, []byte("value"), nil))
+	}
+	require.NoError(t, db.Flush())
+	levels, err := db.SSTables()
+	require.NoError(t, err)
+	files := historyOnly(levels)
+	require.Len(t, files, 1)
+	for name, deferred := range files {
+		require.False(t, deferred)
+		n, err := readTable(t.Context(), filepath.Join(dir, "flat.db", name), nil)
+		require.NoError(t, err)
+		require.Positive(t, n)
+	}
+}
