@@ -450,6 +450,7 @@ func NewNibiruApp(
 	// InitChainer seeds the complete version map for both explicitly wired and
 	// depinject modules before InitGenesis.
 	app.SetInitChainer(app.InitChainer)
+	app.SetBeginBlocker(app.BeginBlocker)
 
 	// initialize custom antehandler
 	app.SetAnteHandler(NewAnteHandler(app.AppKeepers, ante.AnteHandlerOptions{
