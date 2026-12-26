@@ -5,6 +5,7 @@ package flatshadow
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 )
@@ -257,4 +260,54 @@ func TestPendingImportRestart(t *testing.T) {
 	found, err := db.Has(key)
 	require.NoError(t, err)
 	require.False(t, found)
+}
+
+func requireBlockedSigner(t *testing.T, dir string) {
+	t.Helper()
+	logger := log.NewNopLogger()
+	db, err := OpenStore(dir, false, logger)
+	require.NoError(t, err)
+	defer db.Close()
+	pv := new(countedSigner)
+	guard := GuardSigner(db, logger)(pv)
+	require.ErrorIs(t, guard.SignVote("chain", &tmproto.Vote{}), errComparisonFailed)
+	require.ErrorIs(t, guard.SignProposal("chain", &tmproto.Proposal{}), errComparisonFailed)
+	require.Zero(t, pv.calls)
+	require.Error(t, WaitForLiveCheck(t.Context(), db))
+	marked, err := ComparisonMarked(dir)
+	require.NoError(t, err)
+	require.False(t, marked)
+}
+
+func TestReplacementHistoryNotice(t *testing.T) {
+	var events bytes.Buffer
+	s := newChooser(t.TempDir(), log.NewTMJSONLoggerNoTS(&events))
+	require.NoError(t, os.Mkdir(s.path(damagedName), 0700))
+	require.NoError(t, s.keepDamaged())
+	raw, err := pebble.Open(s.path(flatName), nil)
+	require.NoError(t, err)
+	defer raw.Close()
+	set := func(key []byte, height uint64) {
+		require.NoError(t, raw.Set(key, binary.BigEndian.AppendUint64(nil, height), pebble.Sync))
+	}
+	set(history.LatestKey(), 303)
+	check := func(field string, removable bool) {
+		t.Helper()
+		events.Reset()
+		s.logReplacement(raw)
+		require.Contains(t, events.String(), field)
+		if removable {
+			require.Contains(t, events.String(), "may be removed")
+		} else {
+			require.Contains(t, events.String(), "may hold older heights")
+			require.NotContains(t, events.String(), "may be removed")
+		}
+	}
+	check(`"oldest_flat":"unknown"`, false)
+	set(backfill.OldestKey(), 137)
+	check(`"oldest_flat":137`, false)
+	set(backfill.OldestKey(), 1)
+	check(`"oldest_flat":1`, true)
+	set(flat.MetaKey("prune/cutoff"), 140)
+	check(`"oldest_flat":140`, false)
 }
