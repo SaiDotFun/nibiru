@@ -83,7 +83,7 @@ func (n *node) runFlat() []string {
 	require.NoError(n.t, err)
 	option, err := StoreOption(db, log.NewNopLogger())
 	require.NoError(n.t, err)
-	n.app = app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{}, option)
+	n.app = app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.AppOptionsMap{"chain-id": "nibiru-localnet-0"}, option)
 	closeStore, err := CloseStore(n.app)
 	require.NoError(n.t, err)
 	n.blocks(1)

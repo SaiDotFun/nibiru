@@ -1,6 +1,7 @@
 package multi
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -90,5 +91,21 @@ func (s *Store) CommittedValue(store string, key []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
+	return s.LiveValue(store, key)
+}
+
+// LiveValue reads the imported layout before the first flat commit.
+func (s *Store) LiveValue(store string, key []byte) ([]byte, error) {
 	return get(s.db, flat.LiveKey(store, key))
+}
+
+// HasLiveRecords checks an unmounted store before deleting it.
+func (s *Store) HasLiveRecords(store string) (bool, error) {
+	prefix := flat.LiveKey(store, nil)
+	it, err := s.db.NewIter(nil)
+	if err != nil {
+		return false, err
+	}
+	found := it.SeekGE(prefix) && bytes.HasPrefix(it.Key(), prefix)
+	return found, it.Close()
 }
