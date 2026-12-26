@@ -48,10 +48,21 @@ older height that the node keeps.
    for Linux x86_64 or aarch64. That binary processes the upgrade height
    and subsequent blocks.
 2. Expect several minutes without new blocks. The node first copies its state
-   to `flat.db`, which took about four minutes with mainnet state on a fast
-   SSD. It then compiles the stored contracts, which took 229 seconds for 298
-   contracts on four processors. The two were measured apart. Times vary with
-   CPU and disk speed.
+   to `flat.db` and then compiles the stored contracts. How long the copy
+   takes depends on the type of the old database. With mainnet state, four
+   processors, and a fast SSD:
+
+   - From Pebble: about 4 minutes for the copy, about 8 minutes in total.
+   - From GoLevelDB: about 10 minutes for the copy, about 14 minutes in total.
+
+   The totals are calculated from separate tests, with 229 seconds to compile
+   298 contracts. Slower disks and fewer processors take longer. This command
+   prints 0 for Pebble and a larger number for GoLevelDB:
+
+   ```bash
+   ls ~/.nibid/data/application.db | grep -c '\.ldb$'
+   ```
+
 3. The copy starts with `importing the stopped application`, reports its
    progress as `flat import`, and ends with
    `this node has switched to the flat store`. A node that is stopped during
