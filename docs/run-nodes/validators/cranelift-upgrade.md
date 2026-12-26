@@ -1,11 +1,16 @@
-# v2.26.0 Cranelift Upgrade
+# v3.0.0 Upgrade
+
+This is one upgrade from v2.25.0. The new binary compiles contracts with
+Cranelift, moves application state to a new storage format, `flat.db`, and
+removes the modules `authz`, `devgas`, `feegrant`, and `feeibc`. It needs
+no new setting.
 
 ## Prepare the Release
 
 1. Land the reviewed upgrade stack on main. Check that the candidate includes
    the compiler equivalence fixes and that the Rust and Go Cranelift checks pass
    on Linux x86_64 and aarch64.
-2. Push node tag `v2.26.0` on that commit. The Release workflow compiles
+2. Push node tag `v3.0.0` on that commit. The Release workflow compiles
    libwasmvm with feature `cranelift` from the tagged source and its Rust
    lockfile, then links a static PIE. It uses the Rust and Go images pinned
    in `contrib/docker/Dockerfile.release-musl`.
@@ -18,7 +23,7 @@
    ```bash
    docker buildx build --platform linux/amd64 \
      --file contrib/docker/Dockerfile.release-musl \
-     --build-arg VERSION=2.26.0 --output type=local,dest=build/release .
+     --build-arg VERSION=3.0.0 --output type=local,dest=build/release .
    ```
 
    Use `linux/arm64` on an aarch64 builder.
@@ -32,38 +37,63 @@ are for development.
 Plan for at least 5 GB of free disk space before the switch. The first
 start adds about 2.1 GB of compiled modules under `data/wasm/cache` and
 leaves the old cache in place. Keep `data/wasm` intact. It also contains
-the contracts.
+the contracts. The state copy needs its own space beside `application.db`:
+in one test with mainnet state, about 0.6 GB before the node began to free
+old data. An archive needs far more, because `flat.db` grows with every
+older height that the node keeps.
 
 1. Keep running v2.25 with Singlepass until it reaches the scheduled
-   upgrade height. When it stops for plan `v2.26.0`, keep the node's state
-   and Wasm directories and start the verified v2.26.0 Cranelift binary
+   upgrade height. When it stops for plan `v3.0.0`, keep the node's state
+   and Wasm directories and start the verified v3.0.0 Cranelift binary
    for Linux x86_64 or aarch64. That binary processes the upgrade height
    and subsequent blocks.
-2. Allow about four minutes for the first start on four processors.
-   In a rehearsal with 298 contracts, the first block arrived after
-   229 seconds with an empty cache and 3.8 seconds with a warm cache.
-   Times vary with CPU and disk speed.
-3. Leave the node running when it logs `warming Wasm module cache`.
+2. Expect several minutes without new blocks. The node first copies its state
+   to `flat.db` and then compiles the stored contracts. How long the copy
+   takes depends on the type of the old database. With mainnet state, four
+   processors, and a fast SSD:
+
+   - From Pebble: about 4 minutes for the copy, about 8 minutes in total.
+   - From GoLevelDB: about 10 minutes for the copy, about 14 minutes in total.
+
+   The Pebble total was measured in one run, with 211 seconds to compile 297
+   contracts. The GoLevelDB total is calculated from its measured copy and the
+   same compile time. Slower disks and fewer processors take longer. To look up the
+   type, list these files in the home directory of your node:
+
+   ```bash
+   ls ~/.nibid/data/application.db | grep -E '^(CURRENT|OPTIONS)'
+   ```
+
+   `CURRENT` and an `OPTIONS-` file mean Pebble. Only `CURRENT` means GoLevelDB.
+   If neither is there, the path is wrong.
+
+3. The copy starts with `importing the stopped application`, reports its
+   progress as `flat import`, and ends with
+   `this node has switched to the flat store`. A node that is stopped during
+   the copy continues at its next start.
+4. Leave the node running when it logs `warming Wasm module cache`.
    It compiles missing modules before joining consensus. After five
    minutes it stops waiting and logs an early exit. Any modules still
    missing compile on first use. Later starts reuse the compiled files.
-4. Check that the startup log reports `compiler=cranelift` and the expected
+5. Check that the startup log reports `compiler=cranelift` and the expected
    validator identity. Compare app hashes at the same heights with other
    operators after the first committed blocks.
 
-The upgrade handler runs the standard module version check. The compiler
-switch requires no store changes or new contract pins.
+After the upgrade the node compares the new database with the old one,
+converts the older heights that it keeps, and removes the old data by itself.
+It makes blocks and answers queries during that time. Do not delete or move
+`application.db` or `flat.db`.
 
 ## Restore and Replay
 
 For a snapshot taken while v2.25 was running, restore it with v2.25
-and replay blocks until that binary stops for `v2.26.0`. Switch to the
-v2.26.0 Cranelift binary using the restored home.
+and replay blocks until that binary stops for `v3.0.0`. Switch to the
+v3.0.0 Cranelift binary using the restored home.
 
 For an older snapshot, start with the release that was running at the
 snapshot height and follow the historical binary sequence. For a sync
 from genesis, follow that sequence from the start. A snapshot taken
-under v2.26.0 can be restored with the v2.26.0 Cranelift binary.
+under v3.0.0 can be restored with the v3.0.0 Cranelift binary.
 
 ## Mainnet Signing and Observers
 
@@ -82,10 +112,11 @@ in the locally known active validator set. It checks again after replay.
 An observer has no consensus signer even if its key joins the validator set
 later. Restart with a supported build before activating the validator.
 
-For separate BFT and ABCI processes, upgrade both binaries together.
-Both require supported Linux builds and the application requires Cranelift.
-Before signing, BFT queries the application's chain ID. A missing response
-or mismatch stops startup. Use embedded mode for development on macOS.
+This upgrade needs the ordinary `nibid start`, without
+`--with-tendermint=false`. It runs consensus and the application in one
+process. On `cataclysm-1` and `nibiru-testnet-2`, an application that is
+started separately from consensus refuses to start. Change your service
+before the upgrade height.
 
 If Cranelift fails after activation, stop and coordinate a corrected build
 with the other validators. Preserve committed state and signing records.

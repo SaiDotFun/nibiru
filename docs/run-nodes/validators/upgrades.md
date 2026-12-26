@@ -24,7 +24,7 @@ When an upgrade governance proposal is passed, it will have a version identifier
     sudo systemctl restart nibiru
     ```
 
-For the compiler transition, see the [v2.26.0 validator procedure](./cranelift-upgrade.md).
+For the next upgrade, see the [v3.0.0 validator procedure](./cranelift-upgrade.md).
 
 ## Cosmovisor
 

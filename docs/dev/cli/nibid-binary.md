@@ -203,7 +203,7 @@ independent `lib/wasmvm/vX.Y.Z` tag publishes reusable libraries.
 Singlepass assets have digests in `checksums.txt`. The Cranelift libraries
 and `checksums-cranelift.txt` are added after the Cranelift checks pass.
 
-See the [v2.26.0 validator procedure](../../run-nodes/validators/cranelift-upgrade.md)
+See the [v3.0.0 validator procedure](../../run-nodes/validators/cranelift-upgrade.md)
 for the release order, supported hosts, and automatic mainnet observer mode.
 
 ## Post-installation
