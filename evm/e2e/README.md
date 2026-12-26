@@ -79,6 +79,10 @@ compilation and time spent in the passkey subprocesses. Concurrent waits
 overlap. Use Bun's elapsed time for the whole suite. A reverted transaction
 is expected in the infinite-loop gas test.
 
+Run `NIBIRU_E2E_FAST=1 just test` for six parallel files on the disposable
+localnet. Each worker funds a separate wallet with 2,000 local NIBI. Plain
+`bun test` and the default `just test` use the original signer.
+
 ### Concurrent sends
 
 Use the shared `account` from `test/testdeps.ts` and leave the nonce unset.

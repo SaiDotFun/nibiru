@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test"
 import * as fs from "fs"
-import { Contract, Wallet } from "ethers"
+import { Contract, JsonRpcProvider, Wallet } from "ethers"
 
-import { account, provider, TEST_TIMEOUT } from "./testdeps"
+import { account, JSON_RPC_ENDPOINT, provider, TEST_TIMEOUT } from "./testdeps"
 import { txWait } from "./utils"
 
 // Load the full ABI from the artifact file
@@ -21,6 +21,15 @@ describe("StateDB corruption test", () => {
         contractArtifact.abi,
         account,
       )
+      // Ethers batches requests per provider. With a provider of their own, the
+      // simulations run beside the real transactions instead of delaying them.
+      const simulationProvider = new JsonRpcProvider(JSON_RPC_ENDPOINT)
+      const simulated = new Contract(
+        FUNTOKEN_PRECOMPILE,
+        contractArtifact.abi,
+        simulationProvider,
+      )
+      const from = account.address
       const recipient = Wallet.createRandom()
 
       // Get initial balances
@@ -30,9 +39,13 @@ describe("StateDB corruption test", () => {
       )
 
       const SIMULATION_COUNT = 100
-      const TX_COUNT = 10
+      const TX_COUNT = 10 // per round
+      const MIN_SIMULATIONS = 2000 // of each kind
+      const DEADLINE_MS = TEST_TIMEOUT * 2
       const TX_AMOUNT = 1 // 1 unibi
       const SIMULATION_AMOUNT = 1000 // 1000 unibi
+
+      const succeeded = { estimateGas: 0, staticCall: 0 }
 
       // Run aggressive simulations
       const runSimulations = async (): Promise<void> => {
@@ -41,15 +54,29 @@ describe("StateDB corruption test", () => {
         for (let i = 0; i < SIMULATION_COUNT; i++) {
           if (i % 2 === 0) {
             promises.push(
-              contract.bankMsgSend
-                .estimateGas(recipient.address, "unibi", SIMULATION_AMOUNT)
-                .catch(() => {}),
+              simulated.bankMsgSend
+                .estimateGas(recipient.address, "unibi", SIMULATION_AMOUNT, {
+                  from,
+                })
+                .then(
+                  () => {
+                    succeeded.estimateGas++
+                  },
+                  () => {},
+                ),
             )
           } else {
             promises.push(
-              contract.bankMsgSend
-                .staticCall(recipient.address, "unibi", SIMULATION_AMOUNT)
-                .catch(() => {}),
+              simulated.bankMsgSend
+                .staticCall(recipient.address, "unibi", SIMULATION_AMOUNT, {
+                  from,
+                })
+                .then(
+                  () => {
+                    succeeded.staticCall++
+                  },
+                  () => {},
+                ),
             )
           }
         }
@@ -57,7 +84,6 @@ describe("StateDB corruption test", () => {
         await Promise.all(promises)
       }
 
-      // Quote fees once for the burst before saturating RPC with simulations.
       const { maxFeePerGas, maxPriorityFeePerGas } = await provider.getFeeData()
 
       // Start continuous simulations
@@ -69,42 +95,63 @@ describe("StateDB corruption test", () => {
         }
       })()
 
-      try {
-        // Wait for simulations to start
-        await new Promise((resolve) => setTimeout(resolve, 50))
+      // Wait for simulations to start
+      await new Promise((resolve) => setTimeout(resolve, 50))
 
-        // The shared signer orders broadcasts, including sender-slot retries.
-        // Keep the receipt waits and StateDB simulations concurrent.
-        const transactions = await Promise.all(
-          Array.from({ length: TX_COUNT }, () =>
-            contract.bankMsgSend(recipient.address, "unibi", TX_AMOUNT, {
-              gasLimit: 1000000,
-              maxFeePerGas,
-              maxPriorityFeePerGas,
-            }),
-          ),
-        )
-        await Promise.all(
-          transactions.map((tx, idx) =>
-            txWait(tx, { label: `precompile_statedb bankMsgSend ${idx}` }),
-          ),
-        )
+      // Send rounds of real transactions until enough simulations have run
+      // beside them.
+      const startedAt = Date.now()
+      let rounds = 0
+      try {
+        while (
+          rounds === 0 ||
+          Math.min(succeeded.estimateGas, succeeded.staticCall) <
+            MIN_SIMULATIONS
+        ) {
+          if (Date.now() - startedAt > DEADLINE_MS) {
+            throw new Error(
+              `too few successful simulations after ${rounds} rounds: ${JSON.stringify(succeeded)}, want ${MIN_SIMULATIONS} of each`,
+            )
+          }
+          const transactions = await Promise.all(
+            Array.from({ length: TX_COUNT }, () =>
+              contract.bankMsgSend(recipient.address, "unibi", TX_AMOUNT, {
+                gasLimit: 1000000,
+                maxFeePerGas,
+                maxPriorityFeePerGas,
+              }),
+            ),
+          )
+          await Promise.all(
+            transactions.map((tx, i) =>
+              txWait(tx, {
+                label: `precompile_statedb bankMsgSend ${rounds}.${i}`,
+              }),
+            ),
+          )
+          rounds++
+        }
       } finally {
         simulationRunning = false
         await simulationPromise
+        simulationProvider.destroy()
       }
+      console.log(
+        `[statedb] ${rounds} rounds, ${JSON.stringify(succeeded)} simulations`,
+      )
 
       // Get final balances
       const senderBalanceAfter = await provider.getBalance(account.address)
       const recipientBalanceAfter = await provider.getBalance(recipient.address)
 
-      // Assert balances - expecting 10 unibi = 10 * 10^12 wei
-      const totalSentWei = BigInt(TX_AMOUNT * TX_COUNT) * BigInt(10 ** 12) // 10 unibi in wei
+      // Assert balances - 10 unibi per round, 1 unibi = 10^12 wei
+      const totalSentWei =
+        BigInt(TX_AMOUNT * TX_COUNT * rounds) * BigInt(10 ** 12)
       expect(recipientBalanceAfter - recipientBalanceBefore).toEqual(
         totalSentWei,
       )
 
-      // Sender balance should be reduced by 10 * 10^12 wei + gas fees
+      // Sender balance should be reduced by the amount sent + gas fees
       expect(senderBalanceBefore - senderBalanceAfter).toBeGreaterThan(
         totalSentWei,
       )

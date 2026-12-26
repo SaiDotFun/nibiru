@@ -34,8 +34,16 @@ bundler:
 test *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    just gen-types
-    bun test {{ args }}
+    # `just install` already compiled. Compile again only if a source changed.
+    if [ ! -d types ] || [ -n "$(find contracts hardhat.config.ts -newer cache/solidity-files-cache.json 2>&1)" ]; then
+      just gen-types
+    fi
+    # Files mostly wait for blocks, so run more of them than there are cores.
+    if [[ "${NIBIRU_E2E_FAST:-}" == "1" ]]; then
+      NIBIRU_E2E_PARALLEL=1 bun test --parallel=6 {{ args }}
+    else
+      bun test {{ args }}
+    fi
 
 # Runs tx receipt tests. Used for testnet quick check.
 test-basic:

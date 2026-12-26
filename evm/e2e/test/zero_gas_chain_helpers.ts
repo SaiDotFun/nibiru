@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { join } from "path"
 
 type TxEvent = {
   type: string
@@ -18,7 +17,7 @@ export type TxResRaw = {
 }
 
 const CONFIG = {
-  node: "http://localhost:26657",
+  node: process.env.COMET_RPC_ENDPOINT ?? "http://localhost:26657",
   chainId: "nibiru-localnet-0",
   fees: "750000unibi",
   gas: "30000000",
@@ -26,7 +25,9 @@ const CONFIG = {
   sudoFromKey: "validator",
 }
 
-const TX_FLAGS = `--fees ${CONFIG.fees} --gas ${CONFIG.gas} --yes --keyring-backend ${CONFIG.keyringBackend} --chain-id ${CONFIG.chainId} --node ${CONFIG.node}`
+const home = process.env.NIBIRU_LOCALNET_HOME
+const CLI_FLAGS = `--node ${Bun.$.escape(CONFIG.node)}${home ? " --home " + Bun.$.escape(home) : ""}`
+const TX_FLAGS = `--fees ${CONFIG.fees} --gas ${CONFIG.gas} --yes --keyring-backend ${CONFIG.keyringBackend} --chain-id ${CONFIG.chainId} ${CLI_FLAGS}`
 
 export async function execCommand(
   command: string,
@@ -56,9 +57,7 @@ export async function waitForTx(txhash: string): Promise<TxResRaw> {
   const deadline = performance.now() + 8000
   while (true) {
     try {
-      const { stdout } = await execCommand(
-        `nibid q tx ${txhash} --node ${CONFIG.node}`,
-      )
+      const { stdout } = await execCommand(`nibid q tx ${txhash} ${CLI_FLAGS}`)
       return JSON.parse(stdout) as TxResRaw
     } catch (error) {
       if (
@@ -93,7 +92,7 @@ export async function addZeroGasContract(evmAddr: string): Promise<void> {
     always_zero_gas_contracts: [evmAddr],
   })
 
-  const cmd = `nibid tx sudo edit-zero-gas '${actors}' --from ${CONFIG.sudoFromKey} ${TX_FLAGS}`
+  const cmd = `nibid tx sudo edit-zero-gas ${Bun.$.escape(actors)} --from ${CONFIG.sudoFromKey} ${TX_FLAGS}`
 
   const { stdout } = await execCommand(cmd)
   const broadcast = JSON.parse(stdout) as TxResRaw
