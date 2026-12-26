@@ -37,7 +37,10 @@ are for development.
 Plan for at least 5 GB of free disk space before the switch. The first
 start adds about 2.1 GB of compiled modules under `data/wasm/cache` and
 leaves the old cache in place. Keep `data/wasm` intact. It also contains
-the contracts.
+the contracts. The state copy needs its own space beside `application.db`:
+in one test with mainnet state, about 0.6 GB before the node began to free
+old data. An archive needs far more, because `flat.db` grows with every
+older height that the node keeps.
 
 1. Keep running v2.25 with Singlepass until it reaches the scheduled
    upgrade height. When it stops for plan `v3.0.0`, keep the node's state
@@ -94,10 +97,9 @@ in the locally known active validator set. It checks again after replay.
 An observer has no consensus signer even if its key joins the validator set
 later. Restart with a supported build before activating the validator.
 
-For separate BFT and ABCI processes, upgrade both binaries together.
-Both require supported Linux builds and the application requires Cranelift.
-Before signing, BFT queries the application's chain ID. A missing response
-or mismatch stops startup. Use embedded mode for development on macOS.
+This upgrade needs the ordinary `nibid start`, which runs consensus and the
+application in one process. On `cataclysm-1` and `nibiru-testnet-2`, an
+application that is started separately from consensus refuses to start.
 
 If Cranelift fails after activation, stop and coordinate a corrected build
 with the other validators. Preserve committed state and signing records.
