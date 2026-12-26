@@ -49,8 +49,9 @@ failure and finish, so the transaction can succeed with a different result.
 
 A transaction result depends only on the block and the chain's state. When a
 machine failure prevents a node from computing that result, the node refuses
-the block: it saves nothing from the block, logs the cause and stops. After a
-repair and a restart, the node runs the same block again.
+the block: it saves no state or results from the block, logs the cause and
+stops. The node keeps the block itself. After a repair and a restart, it runs
+the same block again.
 
 1. **Continue without optional work.** A node that cannot write a cache still
    runs the contract. It logs the error.
@@ -59,7 +60,7 @@ repair and a restart, the node runs the same block again.
    recover the panic or handle the error, but cannot remove the record.
 3. **Check once, before writing state.** Method `FinalizeBlock` checks the
    record before it writes the block's changes. It returns
-   `baseapp.RestartError`, which stops consensus without saving the block.
+   `baseapp.RestartError`, which stops consensus at the last saved state.
 4. **Stop only for a known machine failure.** The code must identify the cause,
    such as a failed read of the database or of a contract's stored bytecode. An
    unknown error stays a transaction failure. If unknown errors stopped nodes,
