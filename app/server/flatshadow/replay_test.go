@@ -236,7 +236,7 @@ func (n *node) openReplay(useFlat bool) func() {
 	n.db = db
 	option, err := StoreOption(db, logger)
 	require.NoError(t, err)
-	n.app = app.NewNibiruApp(logger, db, nil, true, sims.EmptyAppOptions{}, option)
+	n.app = app.NewNibiruApp(logger, db, nil, true, sims.AppOptionsMap{"chain-id": "nibiru-localnet-0"}, option)
 	closeStore, err := CloseStore(n.app)
 	require.NoError(t, err)
 	return func() { require.NoError(t, closeStore()); require.NoError(t, db.Close()) }

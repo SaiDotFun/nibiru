@@ -391,6 +391,14 @@ func (s *Store) write(p *prepared, info *types.CommitInfo) error {
 	if err := putLive(batch, p.delta.Stores, p.summaries); err != nil {
 		return err
 	}
+	// Retire the summaries in the same batch as the records. Empty
+	// imported stores have a summary even when there is no delta.
+	for name := range s.removed {
+		if err := batch.Delete(flat.SummaryKey(name), nil); err != nil {
+			return err
+		}
+		delete(p.summaries, name)
+	}
 	if err := putCommitInfo(batch, info); err != nil {
 		return err
 	}
