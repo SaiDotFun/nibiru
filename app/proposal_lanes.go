@@ -134,8 +134,9 @@ func proposalTxSigners(tx sdk.Tx) (signers []sdk.AccAddress) {
 // oraclePriceWriteMsgKeys are the externally tagged (snake_case serde)
 // execute variants with which the Sai oracle contract records prices.
 var oraclePriceWriteMsgKeys = map[string]struct{}{
-	"set_prices": {},
-	"set_price":  {},
+	"set_prices":                  {},
+	"set_prices_with_source_time": {},
+	"set_price":                   {},
 }
 
 // isOraclePriceWriteMsg reports whether a Wasm execute message is a JSON
@@ -173,11 +174,69 @@ func isOraclePriceWriteMsg(raw []byte) bool {
 	return err == io.EOF
 }
 
-// nonEVMProposalTx is a decoded non-EVM candidate from
-// RequestPrepareProposal.Txs with its original outer bytes.
-type nonEVMProposalTx struct {
+// proposalTx is a decoded and classified transaction with its original outer
+// bytes.
+type proposalTx struct {
 	txBytes   []byte
 	gasWanted uint64
+	// lane is the assigned lane, which [promoteProposalTxs] may move earlier.
+	lane proposalLane
+	// oracleCall reports [isOracleLaneTx]: the transaction is in
+	// [proposalLaneOracle] in its own right, not by promotion.
+	oracleCall bool
+	// signers are the tx-level signers of a non-EVM transaction. They are
+	// empty for an EVM transaction, which is therefore never promoted.
+	signers []string
+}
+
+// decodeProposalTx decodes and classifies one transaction. ok is false when
+// it does not decode or its classification panics
+// ([classifyProposalCandidate]).
+func decodeProposalTx(
+	decode sdk.TxDecoder,
+	txBytes []byte,
+	zeroGasActors sudo.ZeroGasActors,
+	oracle oracleLaneRule,
+) (item proposalTx, ok bool) {
+	tx, err := decode(txBytes)
+	if err != nil {
+		return item, false
+	}
+	lane, signers, ok := classifyProposalCandidate(tx, zeroGasActors, oracle)
+	if !ok {
+		return item, false
+	}
+	item = proposalTx{
+		txBytes:    txBytes,
+		lane:       lane,
+		oracleCall: lane == proposalLaneOracle,
+		signers:    make([]string, len(signers)),
+	}
+	for i, signer := range signers {
+		item.signers[i] = signer.String()
+	}
+	if gasTx, ok := tx.(interface{ GetGas() uint64 }); ok {
+		item.gasWanted = gasTx.GetGas()
+	}
+	return item, true
+}
+
+// promoteProposalTxs moves each transaction up to the earliest lane of any
+// later transaction that shares a signer with it.
+func promoteProposalTxs(txs []proposalTx) {
+	// earliestLater maps a signer to the lane of its nearest later
+	// transaction, which after promotion is the earliest lane of all of them.
+	earliestLater := make(map[string]proposalLane)
+	for i := len(txs) - 1; i >= 0; i-- {
+		for _, signer := range txs[i].signers {
+			if next, seen := earliestLater[signer]; seen && next < txs[i].lane {
+				txs[i].lane = next
+			}
+		}
+		for _, signer := range txs[i].signers {
+			earliestLater[signer] = txs[i].lane
+		}
+	}
 }
 
 // splitNonEVMProposalTxs decodes the CometBFT candidates once and groups the
@@ -206,10 +265,11 @@ type nonEVMProposalTx struct {
 //
 // Promotion runs over all candidates, before verification and the byte and
 // gas budgets skip any of them. A transaction promoted for an oracle call that
-// is then skipped keeps its oracle-lane position. The block stays valid, since
-// the transaction still precedes its signer's later transactions and
-// ProcessProposal does not check lane order; the transaction merely leads the
-// block without the oracle call that justified it.
+// is then skipped keeps its oracle-lane position, still ahead of its signer's
+// later transactions. Before [laneRulesUpgradeName] that block is valid. Once
+// lane rules are active, PrepareProposal orders the lane with
+// [orderOracleLane] and withholds any later oracle call that would make the
+// block break [checkProposalLanes].
 //
 // After the backward pass, lanes are non-decreasing along every signer's
 // transactions in candidate order, so no transaction at sequence N+1 is
@@ -219,52 +279,18 @@ func splitNonEVMProposalTxs(
 	candidates [][]byte,
 	zeroGasActors sudo.ZeroGasActors,
 	oracle oracleLaneRule,
-) map[proposalLane][]nonEVMProposalTx {
-	type classified struct {
-		candidate nonEVMProposalTx
-		lane      proposalLane
-		signers   []string
-	}
-	txs := make([]classified, 0, len(candidates))
+) map[proposalLane][]proposalTx {
+	txs := make([]proposalTx, 0, len(candidates))
 	for _, txBytes := range candidates {
-		tx, err := decode(txBytes)
-		if err != nil {
-			continue
-		}
-		lane, signers, ok := classifyProposalCandidate(tx, zeroGasActors, oracle)
-		if !ok || lane == proposalLaneEVM {
-			continue
-		}
-		item := classified{
-			candidate: nonEVMProposalTx{txBytes: txBytes},
-			lane:      lane,
-			signers:   make([]string, len(signers)),
-		}
-		for i, signer := range signers {
-			item.signers[i] = signer.String()
-		}
-		if gasTx, ok := tx.(interface{ GetGas() uint64 }); ok {
-			item.candidate.gasWanted = gasTx.GetGas()
-		}
-		txs = append(txs, item)
-	}
-
-	// earliestLater maps a signer to the lane of its nearest later
-	// candidate, which after promotion is the earliest lane of all of them.
-	earliestLater := make(map[string]proposalLane)
-	for i := len(txs) - 1; i >= 0; i-- {
-		for _, signer := range txs[i].signers {
-			if next, seen := earliestLater[signer]; seen && next < txs[i].lane {
-				txs[i].lane = next
-			}
-		}
-		for _, signer := range txs[i].signers {
-			earliestLater[signer] = txs[i].lane
+		item, ok := decodeProposalTx(decode, txBytes, zeroGasActors, oracle)
+		if ok && item.lane != proposalLaneEVM {
+			txs = append(txs, item)
 		}
 	}
-	lanes := make(map[proposalLane][]nonEVMProposalTx)
+	promoteProposalTxs(txs)
+	lanes := make(map[proposalLane][]proposalTx)
 	for _, item := range txs {
-		lanes[item.lane] = append(lanes[item.lane], item.candidate)
+		lanes[item.lane] = append(lanes[item.lane], item)
 	}
 	return lanes
 }

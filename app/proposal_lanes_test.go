@@ -12,8 +12,9 @@ import (
 )
 
 // TestIsOraclePriceWriteMsg pins the JSON shapes accepted as oracle price
-// writes: exactly one top-level key, `set_prices` or `set_price`, and nothing
-// else in the message.
+// writes: exactly one top-level key, `set_prices`,
+// `set_prices_with_source_time`, or `set_price`, and nothing else in the
+// message.
 func TestIsOraclePriceWriteMsg(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -21,6 +22,7 @@ func TestIsOraclePriceWriteMsg(t *testing.T) {
 		want bool
 	}{
 		{"set_prices", `{"set_prices":{"prices":[[0,"1.5"]]}}`, true},
+		{"set_prices_with_source_time", `{"set_prices_with_source_time":{"prices":[]}}`, true},
 		{"set_price", `{"set_price":{"token_id":0,"price_usd":"1.5"}}`, true},
 		{"whitespace", " { \"set_prices\" : { } } \n", true},
 		{"non-price variant", `{"update_expiration_time":{"expiration_time":1}}`, false},
