@@ -99,7 +99,7 @@ memory_cache_size = 300
 The same values can be set via CLI flags on command `start`:
 
 ```bash
---wasm.memory_cache_size uint32   # MiB (NOT bytes); 0 disables cache (default 100)
+--wasm.memory_cache_size uint32   # MiB (NOT bytes); 0 disables cache, 1 to 99 count as 100 (default 100)
 --wasm.query_gas_limit uint       # Max gas for smart queries (default 3000000)
 ```
 

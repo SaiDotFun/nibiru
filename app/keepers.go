@@ -235,6 +235,8 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	if err != nil {
 		panic("error while reading wasm config: " + err.Error())
 	}
+	app.ignoredWasmCacheSize = wasmConfig.RaiseMemoryCacheSize()
+	app.warnWasmCacheSize()
 
 	// The last arguments can contain custom message handlers, and custom query handlers,
 	// if we want to allow any custom callbacks
