@@ -693,7 +693,7 @@ func TestMissingFlatDirectory(t *testing.T) {
 		{"before U", used, all, true, 3, rebuild},
 		{"after U", used, all, true, 5, rebuild},
 		{"missing without source", used, []string{"missing"}, false, 3, "restore or mount it"},
-		{"empty without source", used, folders, false, 3, "database does not exist"},
+		{"empty without source", used, folders, false, 3, "join the chain again by state sync"},
 		{"snapshot at U", used, all, true, 5, rejoin},
 		{"later snapshot", used, all, true, 6, rejoin},
 		{"unfinished import", owned, all, true, 3, rebuild},

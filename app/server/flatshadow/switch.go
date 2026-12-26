@@ -86,7 +86,7 @@ func ChooseActivation(ctx context.Context, dataDir, chainID string, stateSync bo
 		s.tip, s.checkSource, s.firstImport = checks.Tip, checks.Source, checks.FirstImport
 	}
 	if join, err := snapshotJoin(dataDir, stateSync, s.tip); join || err != nil {
-		if errors.Is(err, ErrCommitMismatch) {
+		if errors.Is(err, ErrCommitMismatch) || noDatabase(err) || s.damagedCopy(err) {
 			return false, fmt.Errorf("%w: %s", err, joinAgain)
 		}
 		return join, err

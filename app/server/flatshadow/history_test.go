@@ -287,7 +287,7 @@ func TestOldDBReopens(t *testing.T) {
 			_, err = openSource(old, log.NewNopLogger())
 			require.ErrorContains(t, err, "has released heights")
 			require.NoError(t, old.Delete([]byte("k")))
-			require.NoError(t, old.remove(t.Context(), openCompared(t, dir), nil))
+			require.NoError(t, old.remove(t.Context(), openRaw(t, dir)))
 			require.NoDirExists(t, filepath.Join(dir, "application.db"))
 			_, err = old.Get([]byte("k"))
 			require.ErrorIs(t, err, errOldClosed)
