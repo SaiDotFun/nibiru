@@ -64,8 +64,7 @@ var AllUpgrades = []Upgrade{
 	Upgrade2_21_0,
 	Upgrade2_23_0,
 	Upgrade2_25_0,
-	NewVanillaUpgrade("v2.26.0"),
-	Upgrade2_27_0,
+	Upgrade3_0_0,
 }
 
 // HandlerImpl is a struct wrapper for custom upgrade handler implementations.

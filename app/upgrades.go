@@ -125,8 +125,8 @@ func (app *NibiruApp) setUpgradeStoreLoaders(activation *upgrades.Upgrade, offli
 					break
 				}
 				changes = u.StoreUpgrades
-				_, isV227 := u.Handler.(upgrades.Handler_v2_27)
-				retiringInertStores = isV227 && u.UpgradeName == upgrades.Upgrade2_27_0.UpgradeName
+				_, isV3 := u.Handler.(upgrades.Handler_v3_0)
+				retiringInertStores = isV3 && u.UpgradeName == upgrades.Upgrade3_0_0.UpgradeName
 				if u.FlatStore != nil {
 					retiringInertStores = len(changes.Deleted) != 0
 				}
@@ -148,7 +148,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders(activation *upgrades.Upgrade, offli
 	mounted := ms.StoreKeysByName()
 	// Keep the retired prefixes reserved on subsequent restarts, even
 	// when a different upgrade is scheduled.
-	retired := upgrades.Handler_v2_27{}.RetiredStoreNames()
+	retired := upgrades.Handler_v3_0{}.RetiredStoreNames()
 	for _, name := range retired {
 		if mounted[name] != nil {
 			panic(fmt.Sprintf("retired store %s is still mounted", name))

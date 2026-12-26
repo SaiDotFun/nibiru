@@ -3,6 +3,7 @@
 package flatshadow
 
 import (
+	"slices"
 	"testing"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -83,22 +84,25 @@ func TestFlatReleaseLayout(t *testing.T) {
 	for _, chain := range []string{"cataclysm-1", "nibiru-testnet-2"} {
 		entry, err := upgrades.FlatUpgrade(chain)
 		require.NoError(t, err)
-		require.Nil(t, entry, chain)
+		require.Equal(t, &upgrades.Upgrade3_0_0, entry, chain)
 	}
 	for _, entry := range upgrades.AllUpgrades {
 		if entry.FlatStore == nil {
 			continue
 		}
-		require.NoError(t, entry.ValidateFlatLayout(stores))
-		t.Logf("upgrade=%s chains=%v stores=%d names=%v", entry.UpgradeName, entry.FlatStore.ChainIDs, len(stores), stores)
+		// A new app mounts only the surviving stores. U-1 still has the retired trees.
+		layout := slices.Concat(stores, entry.StoreUpgrades.Deleted)
+		require.ElementsMatch(t, layout, entry.FlatStore.Stores)
+		require.NoError(t, entry.ValidateFlatLayout(layout))
+		t.Logf("upgrade=%s chains=%v stores=%d names=%v", entry.UpgradeName, entry.FlatStore.ChainIDs, len(layout), layout)
 		for _, chainID := range entry.FlatStore.ChainIDs {
 			u, err := upgrades.FlatUpgrade(chainID)
 			require.NoError(t, err)
 			require.Equal(t, &entry, u)
 		}
-		require.Error(t, entry.ValidateFlatLayout(stores[1:]))
+		require.Error(t, entry.ValidateFlatLayout(layout[1:]))
 		changed := entry
 		changed.StoreUpgrades.Added = []string{"extra"}
-		require.Error(t, changed.ValidateFlatLayout(stores))
+		require.Error(t, changed.ValidateFlatLayout(layout))
 	}
 }

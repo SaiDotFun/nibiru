@@ -94,7 +94,7 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	}
 	require.NoError(t, previous.LoadVersion(1))
 	require.Equal(t, legacy.CommitID(), previous.LastCommitID())
-	for _, name := range upgrades.Upgrade2_27_0.StoreUpgrades.Deleted {
+	for _, name := range upgrades.Upgrade3_0_0.StoreUpgrades.Deleted {
 		kv := previous.GetStoreByName(name).(storetypes.KVStore)
 		if name == "feeibc" {
 			require.Nil(t, kv.Get([]byte("legacy")))
@@ -114,9 +114,9 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	oldVersions := flat.UpgradeKeeper.GetModuleVersionMap(before)
 	oldCtx, err := flat.CreateQueryContext(2, false)
 	require.NoError(t, err)
-	require.EqualValues(t, 2, flat.UpgradeKeeper.GetDoneHeight(oldCtx, upgrades.Upgrade2_27_0.UpgradeName))
+	require.EqualValues(t, 2, flat.UpgradeKeeper.GetDoneHeight(oldCtx, upgrades.Upgrade3_0_0.UpgradeName))
 	retiredVersions := flat.UpgradeKeeper.GetModuleVersionMap(oldCtx)
-	for _, name := range upgrades.Upgrade2_27_0.StoreUpgrades.Deleted {
+	for _, name := range upgrades.Upgrade3_0_0.StoreUpgrades.Deleted {
 		require.Contains(t, oldVersions, name)
 		require.NotContains(t, retiredVersions, name)
 		require.Nil(t, flat.UnsafeFindStoreKey(name), name)
@@ -229,7 +229,7 @@ func compareRetiredState(t *testing.T, want, got *app.NibiruApp, h tmproto.Heade
 	records := 0
 	for i, s := range original.StoreInfos {
 		require.Equal(t, s.Name, flat.StoreInfos[i].Name)
-		require.NotContains(t, upgrades.Upgrade2_27_0.StoreUpgrades.Deleted, s.Name)
+		require.NotContains(t, upgrades.Upgrade3_0_0.StoreUpgrades.Deleted, s.Name)
 		left := want.CommitMultiStore().GetKVStore(want.UnsafeFindStoreKey(s.Name)).Iterator(nil, nil)
 		right := got.CommitMultiStore().GetKVStore(got.UnsafeFindStoreKey(s.Name)).Iterator(nil, nil)
 		for ; left.Valid(); left.Next() {

@@ -37,7 +37,7 @@ func TestLiveFlatLayout(t *testing.T) {
 
 	// The RPC has no store-list query. Probe the compiled stores and the
 	// retired names, then prove the entire list against a single header.
-	names := slices.Concat(entry.FlatStore.Stores, upgrades.Handler_v2_27{}.RetiredStoreNames())
+	names := slices.Concat(entry.FlatStore.Stores, upgrades.Handler_v3_0{}.RetiredStoreNames())
 	slices.Sort(names)
 	info := types.CommitInfo{Version: height}
 	var stores, extra, missing []string
