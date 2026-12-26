@@ -36,10 +36,14 @@ func NewTracer(
 	switch tracer {
 	case TracerAccessList:
 		precompileAddrs := PRECOMPILE_ADDRS
+		var to gethcommon.Address // stays zero when the message creates a contract
+		if msg.To != nil {
+			to = *msg.To
+		}
 		return logger.NewAccessListTracer(
 			msg.AccessList,
 			msg.From,
-			*msg.To,
+			to,
 			precompileAddrs,
 		).Hooks()
 	case TracerJSON:
