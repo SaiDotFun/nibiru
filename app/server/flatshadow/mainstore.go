@@ -500,6 +500,14 @@ func WithOldHeights(db dbm.DB, dataDir string) (dbm.DB, error) {
 	return withFrozen{database: db, raw: backed.DB(), frozen: frozen}, nil
 }
 
+// A failed IAVL open or router check does not prove the repair source is gone.
+type fallbackStore struct {
+	*multi.Store
+	base int64
+}
+
+func (s *fallbackStore) ReplayBaseHeight() int64 { return s.base }
+
 // StoreOption makes a BaseApp use the flat store on a database from OpenStore.
 // Pass it to NewNibiruApp before the options that configure the store.
 func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
@@ -508,6 +516,13 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 		return nil, fmt.Errorf("--%s needs Pebble, not %T", StoreFlag, db)
 	}
 	store := multi.NewStore(backed.DB(), logger)
+	if w := workerFor(db); w != nil && w.historyUnavailable {
+		first, err := flatswitch.Recorded(backed.DB())
+		if err != nil {
+			return nil, errors.Join(err, store.Close())
+		}
+		return func(app *baseapp.BaseApp) { app.SetCMS(&fallbackStore{store, max(0, first-1)}) }, nil
+	}
 	if _, ok := db.(withFrozen); !ok && store.RetainReplayBlocks() {
 		logger.Error("frozen IAVL unavailable during comparison, retaining flat history and replay blocks until the source returns")
 	}
@@ -518,7 +533,7 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 				return nil, errors.Join(fmt.Errorf("%w: %s", ErrComparisonSource, restoreComparisonSource), err, store.Close())
 			}
 			logger.Error("retained IAVL history failed validation, using flat state only", "err", err)
-			return func(app *baseapp.BaseApp) { app.SetCMS(store) }, nil
+			return func(app *baseapp.BaseApp) { app.SetCMS(&fallbackStore{store, old.worker.source.replayBase.Load()}) }, nil
 		}
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("--%s: %w", OldHeightsFlag, err), store.Close())

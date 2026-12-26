@@ -79,6 +79,9 @@ const restoreComparisonSource = "restore this node's original application.db and
 // or nonpositive rate preserves the default on existing nodes.
 func WithHistoryRate(db dbm.DB, dataDir string, operations int) (dbm.DB, error) {
 	both, err := attachHistory(db, dataDir, operations)
+	if w := workerFor(db); w != nil {
+		w.historyUnavailable = err != nil
+	}
 	if _, attached := both.(withFrozen); !attached {
 		if backed, ok := db.(pebbleBacked); ok {
 			height, readErr := prune.PendingComparison(backed.DB())
@@ -151,8 +154,9 @@ func attachHistory(db dbm.DB, dataDir string, operations int) (dbm.DB, error) {
 // Both shutdown paths join the same worker, including startup failures before
 // the server obtains the application's Close function.
 type historyWorker struct {
-	retryUntil atomic.Pointer[time.Time]
-	retryKey   string // comparison goroutine only, empty for errors outside point reads
+	historyUnavailable bool // startup fell back before the router could open
+	retryUntil         atomic.Pointer[time.Time]
+	retryKey           string // comparison goroutine only, empty for errors outside point reads
 
 	liveReady atomic.Bool
 
