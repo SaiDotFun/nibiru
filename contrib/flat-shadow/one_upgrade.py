@@ -16,15 +16,15 @@ consensus has saved it, and one starts only when the others are past U. A second
 repeats this from the same halted homes with the nodes swapped, so that both stops hit
 both databases.
 
-A failed check is recorded and the run goes on. The exit code is then nonzero.
+Failed checks accumulate. An unexpected query error stops the run. Either gives a nonzero exit.
 """
 import argparse
 import base64
 import hashlib
-import json
 import os
 import re
 import shutil
+import signal
 import time
 
 import localnet4 as lab
@@ -35,6 +35,8 @@ STORES = RETIRED | {
     "08-wasm", "acc", "bank", "capability", "consensus", "crisis", "distribution", "epochs", "evidence",
     "evm", "gov", "ibc", "icacontroller", "icahost", "inflation", "oracle", "params", "slashing", "staking",
     "sudo", "tokenfactory", "transfer", "upgrade", "wasm"}
+SWITCHED = "this node has switched to the flat store"
+STOPPED = "*** fail-test 2 ***"
 COMPARED = "compared the flat copy with IAVL"
 VOTED = "validator signed its first vote on flat state"
 REMOVED = "removed the old application.db"
@@ -43,7 +45,19 @@ REMOVED = "removed the old application.db"
 def ask(net, store, data, height, path="key"):
     """(code, value) for one key, or for all records under a prefix with path subspace."""
     r = net.rpc(f"abci_query?path=%22/store/{store}/{path}%22&data=0x{data}&height={height}")["response"]
-    return r.get("code", 0), r.get("value")
+    code, value = r.get("code", 0), r.get("value")
+    if code:
+        if code == 6 and store in RETIRED and re.search(rf"no such store: {store}\b", r.get("log", "")):
+            return code, None
+        raise lab.Failed(f"{net.signer} {store} at {height}: {code} {r.get('log')}")
+    return code, value
+
+
+def bank_hash(net, height):
+    _, value = ask(net, "bank", "02", height, "subspace")
+    if not value:
+        raise lab.Failed(f"{net.signer} returned no bank balances at {height}")
+    return hashlib.sha256(base64.b64decode(value, validate=True)).hexdigest()
 
 
 def fields(raw):
@@ -88,7 +102,8 @@ def same_answers(net, answers, when):
     for (store, key, h), want in answers.items():
         got = ask(net, store, key, h)
         # A deleted store may only be refused, also at a height before U.
-        if (got[0] == 0) if store in RETIRED else (got != want):
+        expected = (6, None) if store in RETIRED else want
+        if got != expected:
             wrong.append((store, key[:16], h, got[0]))
     lab.check(not wrong, f"{net.signer} {when}: {len(answers)} answers for old heights, {len(wrong)} wrong {wrong[:5]}")
 
@@ -101,32 +116,53 @@ def private(nets):
             raise lab.Failed(f"{net.signer} has a peer outside: {peers}")
 
 
+def interrupted_copy(log):
+    counts = re.findall(r"\bphase=copy\b.*\brecords=(\d+)\b.*\btotal=(\d+)\b", log)
+    if not counts or any(int(done) >= int(total) for done, total in counts):
+        return False
+    return not any(marker in log for marker in (
+        "phase=verify", SWITCHED, "starting node with ABCI", VOTED, COMPARED))
+
+
+def verified_handoff(log, reuse=False):
+    # net.output() covers one process. A restart inside U can reuse its first handoff.
+    before, switched, _ = log.partition(SWITCHED)
+    if not switched or VOTED in before:
+        return False
+    if reuse and "phase=" not in before:
+        return True
+    return bool(re.search(r"\bphase=verify\b.*\brecords=([1-9]\d*)\b.*\btotal=\1\b", before))
+
+
 def killed_at_import(net):
     net.start_node()
     lab.until(net, lambda: "phase=copy" in net.output(), "imports", limit=120)
     net.node.kill()
-    net.node.wait()
-    lab.check(COMPARED not in net.output(), f"{net.signer} was killed before its import had been compared")
+    killed = net.node.wait() == -signal.SIGKILL
+    lab.check(killed and interrupted_copy(net.output()), f"{net.signer} was killed during copy")
 
 
 def stopped_in_u(net):
     net.start_node(env={"FAIL_TEST_INDEX": "2"})
     net.node.wait(180)
-    lab.check("*** fail-test 2 ***" in net.output(), f"{net.signer} stopped inside U, exit code {net.node.poll()}")
+    before, stopped, _ = net.output().partition(STOPPED)
+    lab.check(bool(stopped) and verified_handoff(before), f"{net.signer} stopped inside U after verified handoff")
+    return before
 
 
 def turn(nets, U, name, answers):
     plain, imports, in_u, late = nets
-    marks = {net: os.path.getsize(net.log) for net in nets}
     begin = time.monotonic()
     plain.start_node()
     killed_at_import(imports)
-    stopped_in_u(in_u)
+    before_stop = stopped_in_u(in_u)
     lab.check(plain.height() <= U, "no block after U with one of four validators")
     for net in (imports, in_u):
         net.start_node()
     early = [plain, imports, in_u]
     lab.wait_all(early, U + 5)
+    lab.check("importing the stopped application mode=resume" in imports.output(),
+              f"{imports.signer} resumed the interrupted import")
     print(f"three validators are at {U + 5} after {time.monotonic() - begin:.1f} s", flush=True)
     late.start_node()
     lab.wait_all(nets, U + 8)
@@ -142,7 +178,8 @@ def turn(nets, U, name, answers):
         lab.check(versions and not versions & RETIRED, f"{net.signer} has {len(versions)} module versions")
         kept = {s for s in STORES if ask(net, s, "00", U + 1)[0] == 0}
         lab.equal(sorted(STORES - kept), sorted(RETIRED), f"{net.signer} stores that are gone after U")
-        same_answers(net, answers, "while it indexes or after")
+        same_answers(net, answers, "first sample")
+        print(f"{net.signer} application.db removal logged by end of first sample: {REMOVED in net.output()}")
 
     for net in nets:
         lab.until(net, lambda: REMOVED in net.output(), "removes application.db", limit=240)
@@ -150,15 +187,14 @@ def turn(nets, U, name, answers):
         lab.check("flat.db" in data and "application.db" not in data and not any("recovery" in x for x in data),
                   f"{net.signer} has flat.db only")
         same_answers(net, answers, "after its index")
-        with open(net.log) as f:
-            f.seek(marks[net])
-            log = re.sub(r"\x1b\[[0-9;]*m", "", f.read())
-        # The import checks itself before the node votes. The comparison with all of IAVL runs
-        # beside the first blocks, and application.db stays until it has passed.
-        lab.check(0 <= log.find("phase=verify") < log.find(VOTED), f"{net.signer} verified its import, then voted")
+        log = net.output()
+        lab.check(VOTED in log and verified_handoff(log, reuse=net is in_u),
+                  f"{net.signer} verified its import, then voted")
+        if net is in_u:
+            log = before_stop + log
         lab.check(0 <= log.find(COMPARED) < log.find(REMOVED), f"{net.signer} compared, then removed application.db")
     for h in (U - 1, U):
-        sums = [hashlib.sha256(str(ask(n, "bank", "02", h, "subspace")).encode()).hexdigest() for n in nets]
+        sums = [bank_hash(n, h) for n in nets]
         lab.same(sums, f"all bank balances at {h}")
 
     top = max(net.height() for net in nets)
