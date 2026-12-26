@@ -27,7 +27,7 @@ description: >-
 
 ## Smart Contract Address
 
-- **On Nibiru:** [[View on Nibiscan](https://nibiscan.io/token/0xcdA5b77E2E2268D9E09c874c1b9A4c3F07b37555?type=erc20&chainid=6900)]
+- **On Nibiru:** [[View on Sai Explore](https://sai.fun/explore/account/0xcda5b77e2e2268d9e09c874c1b9a4c3f07b37555)]
     ```
     0xcdA5b77E2E2268D9E09c874c1b9A4c3F07b37555
     ```

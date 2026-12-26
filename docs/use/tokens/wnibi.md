@@ -36,12 +36,12 @@ across applications that require ERC-20 tokens.
 
 ## Smart Contract Addresses
 
-- **On Nibiru:** [[View on Nibiscan](https://nibiscan.io/address/0x0CaCF669f8446BeCA826913a3c6B96aCD4b02a97)]
+- **On Nibiru:** [[View on Sai Explore](https://sai.fun/explore/account/0x0cacf669f8446beca826913a3c6b96acd4b02a97)]
     ```
     0x0CaCF669f8446BeCA826913a3c6B96aCD4b02a97
     ```
 
-- **OFT Adapter (Nibiru):** [[View on Nibiscan](https://nibiscan.io/address/0x4DF4eFa0a3707b6Cc964F62042E8a303A0376F54)]
+- **OFT Adapter (Nibiru):** [[View on Sai Explore](https://sai.fun/explore/account/0x4df4efa0a3707b6cc964f62042e8a303a0376f54)]
     ```
     0x4DF4eFa0a3707b6Cc964F62042E8a303A0376F54
     ```

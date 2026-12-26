@@ -10,7 +10,7 @@ title: "Nibiru EVM | FAQ"
 ### What is the EVM Explorer for Nibiru?
 
 **Nibiru:**  
-📎 [https://nibiscan.io](https://nibiscan.io)
+📎 [https://sai.fun/explore](https://sai.fun/explore)
 
 **Nibiru Testnet:**  
 📎 [https://testnet.nibiscan.io](https://testnet.nibiscan.io)

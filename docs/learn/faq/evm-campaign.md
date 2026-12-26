@@ -27,7 +27,7 @@ Mainnet defaults:
 - RPC: `https://evm-rpc.nibiru.fi`
 - Chain ID: `6900` (`0x1AF4`)
 
-Block explorer: [nibiscan.io](https://nibiscan.io)
+Block explorer: [sai.fun/explore](https://sai.fun/explore)
 
 ## Where can I read about the launch timeline?
 
