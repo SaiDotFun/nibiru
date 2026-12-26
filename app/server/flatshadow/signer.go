@@ -33,6 +33,8 @@ type guardedSigner struct {
 
 var errComparisonFailed = errors.New("signing stopped after confirmed flat store damage")
 
+var errLivePending = errors.New("signing paused until the flat store check succeeds")
+
 var errComparisonDelayed = errors.New("signing paused until the frozen IAVL comparison succeeds")
 
 func (w *historyWorker) signingError(now time.Time) error {
@@ -41,6 +43,9 @@ func (w *historyWorker) signingError(now time.Time) error {
 	}
 	if deadline := w.retryUntil.Load(); deadline != nil && !now.Before(*deadline) {
 		return errComparisonDelayed
+	}
+	if !w.liveReady.Load() {
+		return errLivePending
 	}
 	return nil
 }

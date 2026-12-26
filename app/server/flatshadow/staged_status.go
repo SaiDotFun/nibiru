@@ -1,3 +1,5 @@
+//go:build nibiru_flat_staged
+
 package flatshadow
 
 import (

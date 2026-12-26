@@ -12,6 +12,7 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	"golang.org/x/time/rate"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash/verify"
@@ -29,6 +30,10 @@ func workerFor(db dbm.DB) *historyWorker {
 	case activeStore:
 		return store.worker
 	case withFrozen:
+		// WithOldHeights can attach a reader without an indexing worker.
+		if store.worker == nil {
+			return workerFor(store.database)
+		}
 		return store.worker
 	}
 	return nil
@@ -422,6 +427,25 @@ func CanRepair(err error) bool { return rejected(err) && !errors.Is(err, errNotM
 
 func rejected(err error) bool {
 	return differs(err) || errors.Is(err, live.ErrCopyCorrupt) || errors.Is(err, live.ErrSourceDamage)
+}
+
+// Recheck every live record even on a node that has already retired IAVL.
+func (w *historyWorker) startLiveCheck(raw *pebble.DB, logger log.Logger) {
+	ctx, cancel := context.WithCancel(context.Background())
+	w.stopLive, w.liveDone = cancel, make(chan struct{})
+	go func() {
+		defer close(w.liveDone)
+		retryHistory(ctx, logger, func(ctx context.Context) error {
+			err := w.checkLive(ctx, raw)
+			if err == nil {
+				w.liveReady.Store(true)
+			}
+			if w.blocked.Load() {
+				return nil
+			}
+			return err
+		}, time.Second)
+	}()
 }
 
 // Check one committed view. Confirm damage on a fresh snapshot before repair.

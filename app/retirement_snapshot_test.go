@@ -44,10 +44,10 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 		t.Helper()
 		store, err := snapshots.NewStore(tmdb.NewMemDB(), t.TempDir())
 		require.NoError(t, err)
-		return app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.NewAppOptionsWithFlagHome(home),
+		return app.NewNibiruApp(log.NewNopLogger(), db, nil, true, retirementOptions(home),
 			baseapp.SetSnapshot(store, snapshottypes.NewSnapshotOptions(0, 2)))
 	}
-	src := app.NewNibiruApp(log.NewNopLogger(), sourceDB, nil, false, sims.NewAppOptionsWithFlagHome(sourceHome))
+	src := app.NewNibiruApp(log.NewNopLogger(), sourceDB, nil, false, retirementOptions(sourceHome))
 	retire := upgrades.Upgrade2_27_0
 	var legacy []storetypes.StoreKey
 	for _, name := range retire.StoreUpgrades.Deleted {

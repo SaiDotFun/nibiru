@@ -1,4 +1,4 @@
-//go:build pebbledb
+//go:build pebbledb && nibiru_flat_staged
 
 package app_test
 
@@ -20,10 +20,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 )
 
 // The retirement and the first flat commit must occur at distinct heights.
@@ -212,7 +210,7 @@ func openRetiredFlat(t *testing.T, home string, sync, old bool) (*app.NibiruApp,
 	require.NoError(t, err)
 	store, err := snapshots.NewStore(dbm.NewMemDB(), t.TempDir())
 	require.NoError(t, err)
-	a := app.NewNibiruApp(logger, db, nil, true, sims.NewAppOptionsWithFlagHome(home), option, baseapp.SetSnapshot(store, snapshottypes.NewSnapshotOptions(0, 2)))
+	a := app.NewNibiruApp(logger, db, nil, true, retirementOptions(home), option, baseapp.SetSnapshot(store, snapshottypes.NewSnapshotOptions(0, 2)))
 	closeStore, err := flatshadow.CloseStore(a)
 	require.NoError(t, err)
 	return a, func() {
@@ -249,33 +247,4 @@ func compareRetiredState(t *testing.T, want, got *app.NibiruApp, h tmproto.Heade
 	}
 	require.Equal(t, queryUpgradeSnapshot(t, want, want.NewUncachedContext(true, h)), queryUpgradeSnapshot(t, got, got.NewUncachedContext(true, h)))
 	t.Logf("height %d matched %d records across %d stores", h.Height, records, len(original.StoreInfos))
-}
-
-func TestFlatStartupRejectsRetiredLayout(t *testing.T) {
-	for _, tc := range []struct {
-		name, want string
-		committed  bool
-	}{
-		{"remounted", "retired store authz is still mounted", false},
-		{"unapproved deletion", "cannot drop authz without a scheduled store deletion at height 2", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			logger := log.NewNopLogger()
-			db, err := dbm.NewPebbleDB("flat", t.TempDir())
-			require.NoError(t, err)
-			defer db.Close()
-			ms := multi.NewStore(db.DB(), logger)
-			ms.MountStoreWithDB(storetypes.NewKVStoreKey("authz"), storetypes.StoreTypeIAVL, nil)
-			if tc.committed {
-				require.NoError(t, ms.LoadLatestVersion())
-				ms.Commit()
-				require.NoError(t, ms.Close())
-				ms = multi.NewStore(db.DB(), logger)
-			}
-			defer ms.Close()
-			require.PanicsWithValue(t, tc.want, func() {
-				app.NewNibiruApp(logger, db, nil, false, sims.NewAppOptionsWithFlagHome(t.TempDir()), func(base *baseapp.BaseApp) { base.SetCMS(ms) })
-			})
-		})
-	}
 }

@@ -491,6 +491,7 @@ func TestInitialVersion(t *testing.T) {
 	require.Equal(t, int64(51), commit(t, s).Version, "an empty block commits too")
 	_, err := s.CacheMultiStoreWithVersion(7)
 	require.ErrorIs(t, err, flat.ErrPruned, "height 7 never existed")
+	require.ErrorContains(t, err, "flat: height is outside retained history")
 	require.ErrorIs(t, s.RollbackToVersion(49), flat.ErrPruned)
 	require.ErrorIs(t, mount(t, db, "bank").LoadVersion(0), flat.ErrPruned)
 	require.Equal(t, int64(51), load(t, db, "bank").LatestVersion())
@@ -634,6 +635,10 @@ func TestQuery(t *testing.T) {
 	require.Len(t, pairs.Pairs, 2)
 
 	require.LessOrEqual(t, openReaders(), before, "queries release their snapshots")
+	// The RPC client distinguishes unavailable proofs from other query errors.
+	proof := s.Query(abci.RequestQuery{Path: "/bank/key", Data: []byte("a"), Prove: true})
+	require.True(t, proof.IsErr())
+	require.Contains(t, proof.Log, "the flat store has no proofs")
 	for _, req := range []abci.RequestQuery{
 		{Path: "bank/key", Data: []byte("a")},
 		{Path: "/bank", Data: []byte("a")},
@@ -641,7 +646,6 @@ func TestQuery(t *testing.T) {
 		{Path: "/none/key", Data: []byte("a")},
 		{Path: "/bank/key"},
 		{Path: "/bank/key", Data: []byte("a"), Height: 3},
-		{Path: "/bank/key", Data: []byte("a"), Prove: true},
 	} {
 		require.True(t, s.Query(req).IsErr(), "%+v", req)
 	}

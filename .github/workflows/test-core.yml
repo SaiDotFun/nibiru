@@ -1002,7 +1002,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [activation, race]
+        suite: [activation, staged, race, switch-race]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-go
@@ -1016,9 +1016,18 @@ jobs:
       - name: Test all tagged activation and server cases
         if: matrix.suite == 'activation'
         run: go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -v ./app/server ./app/server/flatshadow
+      - name: Check registered and unregistered chains at CLI startup
+        if: matrix.suite == 'activation'
+        run: go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -v -run '^TestPublicFlatStart$' ./x/cli
+      - name: Test staged localnet trials
+        if: matrix.suite == 'staged'
+        run: go test -v -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade,nibiru_flat_staged ./app ./app/server ./app/server/flatshadow
       - name: Check flat storage for races
         if: matrix.suite == 'race'
-        run: go test -v -tags pebbledb -race ./lib/cosmos-sdk/store/flat/... ./app/server/flatshadow ./app/server/dbconvert
+        run: go test -v -tags pebbledb -race ./lib/cosmos-sdk/store/flat/... ./app/server/dbconvert
+      - name: Check scheduled switches and recovery for races
+        if: matrix.suite == 'switch-race'
+        run: go test -v -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -race ./app/server/flatshadow
 
   cosmos-sdk:
     needs: [changes-nibiru-go, build-cranelift-test-library]

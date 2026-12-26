@@ -14,9 +14,11 @@ import (
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
@@ -36,35 +38,116 @@ const OldHeightsFlag = "flat-old-heights"
 // usedFile exists once a node has opened the flat database as its state.
 const usedFile = "flat-store.used"
 
+// joinFile exists while a new node creates an empty flat database to join by
+// state sync. It is written before the database and removed once usedFile is.
+const joinFile = "flat-store.joining"
+
 // OpenStore opens the flat database as the application's own. It must hold an
 // adopted import, because an empty one would start a new chain. Only a node
 // that joins by state sync may start empty; if it already has blocks, the
 // handshake with consensus fails.
 func OpenStore(dataDir string, stateSync bool, logger log.Logger) (dbm.DB, error) {
 	s := &Shadow{dataDir: dataDir, logger: logger}
-	if _, err := os.Stat(s.path(flatName)); err != nil && (!stateSync || !errors.Is(err, os.ErrNotExist)) {
-		return nil, fmt.Errorf("--%s: no imported state: %w", StoreFlag, err)
+	if _, err := os.Stat(s.path(flatName)); err != nil {
+		if !stateSync || !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("--%s: no imported state: %w", StoreFlag, err)
+		}
+		if err := os.MkdirAll(dataDir, 0o755); err != nil { // as Pebble does
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, joinFile), nil, 0o600); err != nil {
+			return nil, err
+		}
+		if err := syncDir(dataDir); err != nil {
+			return nil, err
+		}
+		atStep("joining")
 	}
-	db, raw, err := s.openFlat()
+	if openPebble == nil {
+		return nil, errors.New("this build cannot open Pebble databases (build tag pebbledb)")
+	}
+	w := newHistoryWorker(dataDir)
+	opts := &pebble.Options{}
+	if logger != nil {
+		opts.Logger = activeLogger(logger, flatName)
+	}
+	opts.AddEventListener(pebble.EventListener{BackgroundError: func(err error) {
+		if pebble.IsCorruptionError(err) {
+			w.reject(fmt.Errorf("%w: background storage error: %w", live.ErrCopyCorrupt, err))
+		} else if logger != nil {
+			logger.Error("flat background error", "err", err)
+		}
+	}})
+	db, err := openPebble(flatName, dataDir, opts)
 	if err != nil {
 		return nil, err
 	}
+	raw := db.(pebbleBacked).DB()
 	if err := s.checkStore(db, raw, stateSync); err != nil {
 		return nil, errors.Join(fmt.Errorf("--%s: %s: %w", StoreFlag, s.path(flatName), err), db.Close())
 	}
-	w := newHistoryWorker(dataDir)
+	active, err := activationState(db)
+	if errors.Is(err, errMissingActivation) {
+		// Block a direct open without marking a failed comparison.
+		// That marker authorizes replay of the last consensus result.
+		if w.blocked.CompareAndSwap(false, true) {
+			w.failed <- err
+		}
+		active = true
+	} else if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
 	if err := w.restoreRetry(db, raw); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	if err := own(dataDir); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	return activeStore{db, w}, nil
+	s.logReplacement(raw)
+	if active {
+		w.startLiveCheck(raw, logger)
+	} else {
+		// Empty state sync or a verified import awaiting its first block.
+		w.liveReady.Store(true)
+	}
+	return activeStore{database: db, worker: w, logger: logger}, nil
 }
 
+var errMissingActivation = errors.New("flat commit has no activation or snapshot marker")
+
+// U writes the active marker with its commit. A pending import ends at
+// U-1 and a snapshot has its own marker instead.
+func activationState(db dbm.DB) (bool, error) {
+	if active, err := db.Has(multi.ActiveKey()); err != nil || active {
+		return active, err
+	}
+	if restored, err := db.Has(multi.RestoredKey()); err != nil || restored {
+		return restored, err
+	}
+	height, err := flatswitch.Recorded(db.(pebbleBacked).DB())
+	if err != nil {
+		return false, err
+	}
+	latest, err := latestHeight(db)
+	if err == nil && (height != 0 || latest != 0) && latest != height-1 {
+		return false, errMissingActivation
+	}
+	return false, err
+}
+
+// Keep the signer gate even if there is no frozen database to attach.
 type activeStore struct {
 	database
+	logger log.Logger
 	worker *historyWorker
+}
+
+func (db activeStore) Close() error {
+	if db.worker.stopLive != nil {
+		db.worker.stopLive()
+		<-db.worker.liveDone
+	}
+	return db.database.Close()
 }
 
 func (db activeStore) DB() *pebble.DB { return db.database.(pebbleBacked).DB() }
@@ -83,22 +166,95 @@ func own(dataDir string) error {
 	if err := os.WriteFile(filepath.Join(dataDir, usedFile), nil, 0o600); err != nil {
 		return err
 	}
-	return syncDir(dataDir)
+	if err := syncDir(dataDir); err != nil {
+		return err
+	}
+	atStep("used")
+	// usedFile decides from here on, also if a crash brings joinFile back.
+	if err := os.Remove(filepath.Join(dataDir, joinFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
-// RequireLocalnet refuses flag unless the genesis file is a localnet's. It is
-// the one rule for running on the flat store and for switching to it: a node
-// that could switch where it cannot start on flat would never start again.
+// interruptedJoin reports whether flat.db is what OpenStore leaves when a new
+// node stops before own. Nothing writes a record until then, so a database that
+// has one, or that an import owns, came from somewhere else.
+func interruptedJoin(dataDir string) (bool, error) {
+	if started, err := exists(filepath.Join(dataDir, joinFile)); err != nil || !started {
+		return false, err
+	}
+	s := &Shadow{dataDir: dataDir}
+	if owned, err := s.owned(); err != nil {
+		return false, err
+	} else if owned {
+		return false, fmt.Errorf("cannot continue state sync over the import in %s", s.path(flatName))
+	}
+	if openPebble == nil {
+		return false, errors.New("state sync needs Pebble")
+	}
+	db, err := openPebble(flatName, dataDir, &pebble.Options{ReadOnly: true})
+	if errors.Is(err, pebble.ErrDBDoesNotExist) {
+		// Before CURRENT exists, Pebble cannot tell an interrupted
+		// creation from a store whose manifest pointer was lost.
+		entries, err := os.ReadDir(s.path(flatName))
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			temporary := (strings.HasPrefix(name, "CURRENT.") || strings.HasPrefix(name, "temporary.")) && strings.HasSuffix(name, ".dbtmp")
+			if !entry.Type().IsRegular() || name != "LOCK" && !strings.HasPrefix(name, "MANIFEST-") && !temporary {
+				return false, fmt.Errorf("cannot continue state sync over %s", filepath.Join(s.path(flatName), name))
+			}
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	records, err := db.Iterator(nil, nil)
+	if err != nil {
+		return false, errors.Join(err, db.Close())
+	}
+	empty := !records.Valid()
+	if err := errors.Join(records.Error(), records.Close(), db.Close()); err != nil {
+		return false, err
+	}
+	if !empty {
+		return false, fmt.Errorf("cannot continue state sync over the records in %s", s.path(flatName))
+	}
+	return true, nil
+}
+
+// RequireLocalnet keeps manual trials on local networks.
 func RequireLocalnet(flag, genesisFile string) error {
+	return requireFlatChain(flag, genesisFile, false)
+}
+
+// RequireStoreChain also admits a scheduled chain after startup has selected flat.
+func RequireStoreChain(genesisFile string) error {
+	return requireFlatChain(StoreFlag, genesisFile, true)
+}
+
+func requireFlatChain(flag, genesisFile string, scheduled bool) error {
 	genesis, err := cmttypes.GenesisDocFromFile(genesisFile)
 	if err != nil {
 		return fmt.Errorf("--%s: read chain ID from genesis: %w", flag, err)
+	}
+	if scheduled {
+		u, err := upgrades.FlatUpgrade(genesis.ChainID)
+		if err != nil || u != nil {
+			return err
+		}
 	}
 	if !strings.HasPrefix(genesis.ChainID, "nibiru-localnet-") {
 		return fmt.Errorf("--%s cannot be used on %s: it is not a localnet", flag, genesis.ChainID)
 	}
 	return nil
 }
+
+var errMissingStore = errors.New("which is missing: restore or mount it.")
 
 // OwnsStore reports whether the node's state is in the flat database, so that
 // application.db is out of date. An import that no node has started on does not
@@ -118,8 +274,8 @@ func OwnsStore(dataDir string) (bool, error) {
 		return false, err
 	}
 	if used && !found {
-		return false, fmt.Errorf("%s says that this node's state is in %s, which is missing: "+
-			"restore or mount it. %s", marker, s.path(flatName), WayBack(dataDir))
+		return false, fmt.Errorf("%s says that this node's state is in %s, %w %s",
+			marker, s.path(flatName), errMissingStore, WayBack(dataDir))
 	}
 	if used || !found {
 		return used, nil
@@ -220,6 +376,19 @@ func (s *Shadow) keepDamaged() error {
 			return err
 		}
 	}
+	return nil
+}
+
+// Report the replacement's coverage on every open, including after a restart.
+// The damaged store may be the only remaining copy of earlier heights.
+func (s *Shadow) logReplacement(raw *pebble.DB) {
+	dir := s.path(damagedName)
+	if s.logger == nil {
+		return
+	}
+	if marked, err := exists(filepath.Join(dir, replacedFile)); err != nil || !marked {
+		return
+	}
 	var size int64
 	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -234,8 +403,17 @@ func (s *Shadow) keepDamaged() error {
 	if err != nil { // it is damaged, and the node does not need it
 		s.logger.Error("cannot read the size of the replaced flat store", "path", dir, "err", err)
 	}
-	s.logger.Info("the damaged flat store has been replaced; its directory may be removed", "path", dir, "bytes", size)
-	return nil
+	const keep = "the damaged flat store has been replaced. Keep its directory because it may hold older heights"
+	coverage, err := history.ReadCoverage(raw)
+	if err != nil || coverage.Oldest == 0 {
+		s.logger.Info(keep, "path", dir, "bytes", size, "oldest_flat", "unknown")
+		return
+	}
+	message := keep
+	if coverage.Oldest == 1 {
+		message = "the damaged flat store has been replaced. Its directory may be removed"
+	}
+	s.logger.Info(message, "path", dir, "bytes", size, "oldest_flat", coverage.Oldest)
 }
 
 func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
@@ -319,9 +497,15 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 		return nil, fmt.Errorf("--%s needs Pebble, not %T", StoreFlag, db)
 	}
 	store := multi.NewStore(backed.DB(), logger)
+	if _, ok := db.(withFrozen); !ok && store.RetainReplayBlocks() {
+		logger.Error("frozen IAVL unavailable during comparison, retaining flat history and replay blocks until the source returns")
+	}
 	if old, ok := db.(withFrozen); ok {
 		routed, err := router.NewStore(store, old.raw, old.frozen, logger)
 		if err != nil && old.optionalHistory {
+			if store.RetainReplayBlocks() {
+				return nil, errors.Join(fmt.Errorf("%w: %s", ErrComparisonSource, restoreComparisonSource), err, store.Close())
+			}
 			logger.Error("retained IAVL history failed validation, using flat state only", "err", err)
 			return func(app *baseapp.BaseApp) { app.SetCMS(store) }, nil
 		}
@@ -337,7 +521,9 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 			if active != nil {
 				indexed.start()
 			}
-			return func(app *baseapp.BaseApp) { app.SetCMS(indexed) }, nil
+			return func(app *baseapp.BaseApp) {
+				app.SetCMS(indexed)
+			}, nil
 		}
 		return func(app *baseapp.BaseApp) { app.SetCMS(routed) }, nil
 	}

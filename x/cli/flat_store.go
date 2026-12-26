@@ -25,7 +25,7 @@ func newFlatApp(
 	appOpts servertypes.AppOptions, options []func(*baseapp.BaseApp),
 ) servertypes.Application {
 	genesis := filepath.Join(cast.ToString(appOpts.Get(flags.FlagHome)), "config", "genesis.json")
-	if err := flatshadow.RequireLocalnet(flatshadow.StoreFlag, genesis); err != nil {
+	if err := flatshadow.RequireStoreChain(genesis); err != nil {
 		panic(err)
 	}
 	flatStore, err := flatshadow.StoreOption(db, logger)

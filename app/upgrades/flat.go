@@ -6,6 +6,7 @@ import (
 )
 
 // FlatActivation pins the chains and the full persistent layout at U-1.
+// Keep this entry and its chain IDs in every later release. Switched nodes need it.
 type FlatActivation struct {
 	ChainIDs []string
 	Stores   []string

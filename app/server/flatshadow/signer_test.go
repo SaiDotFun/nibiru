@@ -15,6 +15,7 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
@@ -22,18 +23,52 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 )
 
 type countedSigner struct {
 	cmttypes.PrivValidator
-	calls int
+	calls  int
+	during func()
 }
 
-func (s *countedSigner) SignVote(string, *tmproto.Vote) error         { s.calls++; return nil }
-func (s *countedSigner) SignProposal(string, *tmproto.Proposal) error { s.calls++; return nil }
+func (s *countedSigner) sign() error {
+	s.calls++
+	if s.during != nil {
+		s.during()
+	}
+	return nil
+}
+
+func (s *countedSigner) SignVote(string, *tmproto.Vote) error         { return s.sign() }
+func (s *countedSigner) SignProposal(string, *tmproto.Proposal) error { return s.sign() }
+
+func TestComparisonFailsDuringSigning(t *testing.T) {
+	w := new(historyWorker)
+	w.liveReady.Store(true)
+	pv := &countedSigner{during: func() { w.blocked.Store(true) }}
+	guard := GuardSigner(withFrozen{worker: w}, log.NewNopLogger())(pv)
+	require.ErrorIs(t, guard.SignVote("chain", &tmproto.Vote{Height: 4}), errComparisonFailed)
+	w.blocked.Store(false)
+	require.ErrorIs(t, guard.SignProposal("chain", &tmproto.Proposal{Height: 4}), errComparisonFailed)
+	require.Equal(t, 2, pv.calls)
+}
+
+func TestLiveCheckBlocksSigning(t *testing.T) {
+	w := new(historyWorker)
+	pv := new(countedSigner)
+	guard := GuardSigner(withFrozen{worker: w}, log.NewNopLogger())(pv)
+	require.ErrorIs(t, guard.SignVote("chain", nil), errLivePending)
+	require.ErrorIs(t, guard.SignProposal("chain", nil), errLivePending)
+	require.Zero(t, pv.calls)
+	w.liveReady.Store(true)
+	require.NoError(t, guard.SignVote("chain", &tmproto.Vote{}))
+	require.Equal(t, 1, pv.calls)
+}
 
 func TestComparisonBlocksSigning(t *testing.T) {
 	w := new(historyWorker)
+	w.liveReady.Store(true)
 	pv := new(countedSigner)
 	guard := GuardSigner(withFrozen{worker: w}, log.NewNopLogger())(pv)
 	require.NoError(t, guard.SignVote("chain", &tmproto.Vote{Height: 4}))
@@ -73,9 +108,7 @@ func TestComparisonSigningDeadline(t *testing.T) {
 	n := newNode(t)
 	n.blocks(3)
 	require.NoError(t, n.db.Close())
-	switched, err := choose(n.dir, n.height+1)
-	require.NoError(t, err)
-	require.True(t, switched)
+	n.switchDirect()
 	logger := log.NewNopLogger()
 	open := func() *historyStore {
 		db, err := OpenStore(n.dir, false, logger)
@@ -172,9 +205,7 @@ func TestComparisonRetryPlace(t *testing.T) {
 	n := newNode(t)
 	n.blocks(3)
 	require.NoError(t, n.db.Close())
-	switched, err := choose(n.dir, n.height+1)
-	require.NoError(t, err)
-	require.True(t, switched)
+	n.switchDirect()
 	logger := log.NewNopLogger()
 	open := func() *historyStore {
 		db, err := OpenStore(n.dir, false, logger)
@@ -241,15 +272,29 @@ func TestComparisonRetryPlace(t *testing.T) {
 
 func pendingStore(t *testing.T) (*historyStore, string) {
 	t.Helper()
+	return comparisonStore(t, false)
+}
+
+func comparisonStore(t *testing.T, commit bool) (*historyStore, string) {
+	t.Helper()
 	n := newNode(t)
 	n.blocks(3)
 	require.NoError(t, n.db.Close())
-	switched, err := choose(n.dir, n.height+1)
-	require.NoError(t, err)
-	require.True(t, switched)
+	n.switchDirect()
 	logger := log.NewNopLogger()
 	db, err := OpenStore(n.dir, false, logger)
 	require.NoError(t, err)
+	if commit {
+		// Commit U with its activation marker and summaries. Writing
+		// only the height would introduce a third fault on restart.
+		option, err := StoreOption(db, logger)
+		require.NoError(t, err)
+		n.app = app.NewNibiruApp(logger, db, nil, true, sims.EmptyAppOptions{}, option)
+		closeStore, err := CloseStore(n.app)
+		require.NoError(t, err)
+		n.blocks(1)
+		require.NoError(t, closeStore())
+	}
 	both, err := WithRetainedHistory(db, n.dir)
 	require.NoError(t, err)
 	s := &historyStore{db: both.(withFrozen), logger: logger}
@@ -499,13 +544,12 @@ func TestComparisonTwoFaults(t *testing.T) {
 	root := func(store string) string { return string(binary.BigEndian.AppendUint64([]byte("s/k:"+store+"/r"), 3)) }
 	for _, name := range []string{"late flat corruption", "confirmed source damage"} {
 		t.Run(name, func(t *testing.T) {
-			s, dir := pendingStore(t)
+			s, dir := comparisonStore(t, name == "late flat corruption")
 			raw := s.db.raw
 			source := s.db.frozen
 			fault := &mixedReads{DB: source, first: root("bank"), second: root("wasm")}
 			want := retryFullAudit
 			if name == "late flat corruption" {
-				require.NoError(t, raw.Set(history.LatestKey(), binary.BigEndian.AppendUint64(nil, 4), pebble.Sync))
 				broken := flat.HistoryKey("wasm", []byte{0}, 4)
 				require.NoError(t, raw.Set(broken, []byte{0xff}, pebble.Sync))
 				_, _, err := live.Audit(t.Context(), source, raw, 3)
@@ -541,6 +585,7 @@ func TestComparisonTwoFaults(t *testing.T) {
 			require.NoError(t, s.db.Close())
 			db, err := OpenStore(dir, false, log.NewNopLogger())
 			require.NoError(t, err)
+			require.NoError(t, WaitForLiveCheck(t.Context(), db))
 			both, err := WithRetainedHistory(db, dir)
 			require.NoError(t, err)
 			s.db = both.(withFrozen)

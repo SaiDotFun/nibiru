@@ -48,6 +48,9 @@ type Config struct {
 	// written. The caller may change its rate during the run. To pause, cancel
 	// the context and call Run again later.
 	Limiter *rate.Limiter
+	// BeforeSpan reports the oldest source height needed through verification
+	// before starting each worker. Earlier workers may still be reading.
+	BeforeSpan func(oldest int64)
 	// BeforeWrite can wait for disk space without holding a database lock.
 	BeforeWrite func(context.Context) error
 	// VerifyBeforePublish reads the durable span back before queries can see it.
@@ -160,6 +163,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		for len(queue) < max(cfg.Workers, 1) && next > stop {
 			s := &span{from: next, to: max(next-spanHeights, stop), done: make(chan struct{})}
+			if cfg.BeforeSpan != nil {
+				cfg.BeforeSpan(s.to)
+			}
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
