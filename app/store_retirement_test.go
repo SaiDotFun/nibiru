@@ -25,9 +25,14 @@ import (
 
 // Exercise application startup with synthetic legacy trees. This deliberately
 // stops below ABCI. No production upgrade declares this layout change.
+// Use an explicit chain without the localnet flat plan for the IAVL fixture.
+func retirementOptions(home string) sims.AppOptionsMap {
+	return sims.AppOptionsMap{flags.FlagHome: home, flags.FlagChainID: "retirement-test"}
+}
+
 func TestInertStoreRetirement(t *testing.T) {
 	db := tmdb.NewMemDB()
-	opts := sims.AppOptionsMap{flags.FlagHome: t.TempDir()}
+	opts := retirementOptions(t.TempDir())
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	plan := upgrades.Upgrade2_27_0
 	names := plan.StoreUpgrades.Deleted
@@ -129,7 +134,7 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := tmdb.NewMemDB()
-			opts := sims.NewAppOptionsWithFlagHome(t.TempDir())
+			opts := retirementOptions(t.TempDir())
 			open := func() *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, false, opts) }
 			before := open()
 			ms := before.CommitMultiStore().(*rootmulti.Store)

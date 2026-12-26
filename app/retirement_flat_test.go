@@ -22,7 +22,6 @@ import (
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 )
 
 // The retirement and the first flat commit must occur at distinct heights.
@@ -211,7 +210,7 @@ func openRetiredFlat(t *testing.T, home string, sync, old bool) (*app.NibiruApp,
 	require.NoError(t, err)
 	store, err := snapshots.NewStore(dbm.NewMemDB(), t.TempDir())
 	require.NoError(t, err)
-	a := app.NewNibiruApp(logger, db, nil, true, sims.NewAppOptionsWithFlagHome(home), option, baseapp.SetSnapshot(store, snapshottypes.NewSnapshotOptions(0, 2)))
+	a := app.NewNibiruApp(logger, db, nil, true, retirementOptions(home), option, baseapp.SetSnapshot(store, snapshottypes.NewSnapshotOptions(0, 2)))
 	closeStore, err := flatshadow.CloseStore(a)
 	require.NoError(t, err)
 	return a, func() {
