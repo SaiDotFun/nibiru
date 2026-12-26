@@ -15,9 +15,7 @@ func TestReleaseHistoryAlwaysRuns(t *testing.T) {
 	n := newNode(t)
 	n.blocks(3)
 	require.NoError(t, n.db.Close())
-	switched, switchErr := choose(n.dir, n.height+1)
-	require.NoError(t, switchErr)
-	require.True(t, switched)
+	n.switchDirect()
 	for _, budget := range []int{0, -1, 2400} {
 		db, err := OpenStore(n.dir, false, log.NewNopLogger())
 		require.NoError(t, err)

@@ -107,6 +107,40 @@ func TestImportCacheSize(t *testing.T) {
 	require.Equal(t, int64(256<<20), importCacheSize(8<<30))
 }
 
+type preloadLog struct {
+	log.Logger
+	started bool
+}
+
+func (l *preloadLog) With(...any) log.Logger { return l }
+func (l *preloadLog) Info(msg string, args ...any) {
+	if msg == "starting flat preload" {
+		l.started = true
+	}
+}
+
+func TestPreloadImport(t *testing.T) {
+	n := newNode(t)
+	defer n.db.Close()
+	n.blocks(2)
+	source, err := openSource(n.db, log.NewNopLogger())
+	require.NoError(t, err)
+	run := func(direct bool) []byte {
+		logger := &preloadLog{Logger: log.NewNopLogger()}
+		s := newChooser(n.dir, logger)
+		require.NoError(t, s.claim())
+		require.NoError(t, s.rebuild(t.Context(), n.db, source, direct))
+		require.Equal(t, direct, logger.started)
+		db, _, err := s.openFlat()
+		require.NoError(t, err)
+		id, err := flatTip(db)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+		return id.Hash
+	}
+	require.Equal(t, run(false), run(true))
+}
+
 func TestPreloadReadFailure(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "000001.sst"), 0700))

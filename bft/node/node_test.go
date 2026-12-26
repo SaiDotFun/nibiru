@@ -24,6 +24,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	"github.com/NibiruChain/nibiru/v2/bft/consensus"
+	"github.com/NibiruChain/nibiru/v2/bft/crypto"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"
 	"github.com/NibiruChain/nibiru/v2/bft/evidence"
 	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
@@ -87,6 +89,30 @@ func TestNodeStartStop(t *testing.T) {
 		fmt.Println(err)
 		t.Fatal("timed out waiting for shutdown")
 	}
+}
+
+type consensusSignerProbe struct {
+	types.PrivValidator
+	askedForKey bool
+}
+
+func (p *consensusSignerProbe) GetPubKey() (crypto.PubKey, error) {
+	p.askedForKey = true
+	return p.PrivValidator.GetPubKey()
+}
+
+func TestWithConsensusSigner(t *testing.T) {
+	pv := types.NewMockPV()
+	n := &Node{privValidator: &pv, consensusState: new(consensus.State)}
+	probe := &consensusSignerProbe{}
+	WithConsensusSigner(func(selected types.PrivValidator) types.PrivValidator {
+		require.Same(t, &pv, selected)
+		probe.PrivValidator = selected
+		return probe
+	})(n)
+	// Consensus asks its signer for the key when it installs it.
+	require.True(t, probe.askedForKey)
+	require.Same(t, &pv, n.PrivValidator())
 }
 
 // closerPV records whether the switch was still running when it was closed.

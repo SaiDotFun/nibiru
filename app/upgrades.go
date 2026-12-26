@@ -86,8 +86,18 @@ func (app *NibiruApp) setUpgradeHandlers(chainID string) {
 
 func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 	var upgradeInfo upgradetypes.Plan
-	// The isolated flat successor pins an unchanged layout from the committed plan.
-	if !flatSuccessor && !app.UpgradeKeeper.HasMandatoryUpgrade() {
+	// The first flat block keeps the imported layout. Later upgrades use
+	// the committed plan even if upgrade-info.json still names the switch.
+	flat, onFlat := app.CommitMultiStore().(interface {
+		CommittedValue(string, []byte) ([]byte, error)
+	})
+	if onFlat {
+		var err error
+		upgradeInfo, err = upgrades.ReadPending(flat.CommittedValue)
+		if err != nil {
+			panic(fmt.Errorf("read committed flat upgrade: %w", err))
+		}
+	} else if !flatSuccessor && !app.UpgradeKeeper.HasMandatoryUpgrade() {
 		var err error
 		upgradeInfo, err = app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
 		if err != nil {
@@ -140,6 +150,12 @@ func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 	detached := 0
 	for _, store := range info.StoreInfos {
 		if mounted[store.Name] != nil {
+			continue
+		}
+		if onFlat && !retiringInertStores && upgradeInfo.Height == last+1 && !slices.Contains(retired, store.Name) &&
+			(changes.IsDeleted(store.Name) || slices.ContainsFunc(changes.Renamed, func(rename storetypes.StoreRename) bool {
+				return rename.OldKey == store.Name && mounted[rename.NewKey] != nil
+			})) {
 			continue
 		}
 		if !retiringInertStores || upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) || !slices.Contains(retired, store.Name) {

@@ -1,85 +1,24 @@
-//go:build pebbledb
+//go:build pebbledb && nibiru_flat_staged
 
 package flatshadow
 
 import (
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
-	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
-
-// engine holds application.db in all tests that do not run in a child process.
-var engine = dbm.PebbleDBBackend
-
-// node is a full application that commits blocks through ABCI.
-type node struct {
-	t      *testing.T
-	dir    string
-	db     dbm.DB
-	app    *app.NibiruApp
-	height int64
-	time   time.Time
-	parent []byte
-}
-
-func newNode(t *testing.T) *node {
-	n := &node{t: t, dir: t.TempDir(), time: time.Now().UTC()}
-	n.openDB()
-	n.app, _ = testapp.NewNibiruTestAppWithDB(n.db, app.GenesisState{})
-	return n
-}
-
-func (n *node) openDB() {
-	db, err := dbm.NewDB("application", engine, n.dir)
-	require.NoError(n.t, err)
-	n.db = db
-}
-
-func (n *node) restart() {
-	require.NoError(n.t, n.db.Close())
-	n.openDB()
-	n.app = app.NewNibiruApp(log.NewNopLogger(), n.db, nil, true, sims.EmptyAppOptions{})
-}
-
-func (n *node) blocks(count int) {
-	server := n.app.ABCIServer()
-	for range count {
-		n.height++
-		// Hour-long blocks make the epoch hooks, and so mint, write too.
-		n.time = n.time.Add(time.Hour)
-		hash := binary.BigEndian.AppendUint64(make([]byte, 24), uint64(n.height))
-		_, err := server.FinalizeBlock(n.t.Context(), &abci.RequestFinalizeBlock{
-			Height: n.height, Time: n.time, Hash: hash,
-			Header: &tmproto.Header{
-				Height: n.height, Time: n.time, AppHash: n.app.LastCommitID().Hash,
-				LastBlockId: tmproto.BlockID{Hash: n.parent},
-			},
-		})
-		require.NoError(n.t, err)
-		_, err = server.Commit(n.t.Context(), &abci.RequestCommit{})
-		require.NoError(n.t, err)
-		n.parent = hash
-	}
-}
 
 func (n *node) start() *Shadow {
 	s, err := Start(n.app, n.db, n.dir, switchAt, log.NewNopLogger())
@@ -248,52 +187,6 @@ func testUnfinishedImport(t *testing.T) {
 	require.GreaterOrEqual(t, n.importHeight(s), restartedAt)
 }
 
-// openMain opens dir as the application's own store and returns its height.
-func openMain(t *testing.T, dir string, stateSync bool) int64 {
-	db, err := OpenStore(dir, stateSync, log.NewNopLogger())
-	require.NoError(t, err)
-	option, err := StoreOption(db, log.NewNopLogger())
-	require.NoError(t, err)
-	flatApp := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{}, option)
-	closeStore, err := CloseStore(flatApp)
-	require.NoError(t, err)
-	height := flatApp.LastBlockHeight()
-	require.NoError(t, closeStore())
-	require.NoError(t, db.Close())
-	return height
-}
-
-func TestOpenAnImportAsTheMainStore(t *testing.T) {
-	n := newNode(t)
-	n.blocks(3)
-	_, err := CloseStore(n.app)
-	require.ErrorContains(t, err, "did not select the flat store")
-
-	dir := t.TempDir()
-	db, _, err := (&Shadow{dataDir: dir}).openFlat()
-	require.NoError(t, err)
-	_, err = live.Import(t.Context(), n.db, db, live.Options{})
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-	_, err = OpenStore(dir, false, log.NewNopLogger())
-	require.ErrorContains(t, err, "import it first")
-	// State sync must not hide an import that was not adopted.
-	db, err = OpenStore(dir, true, log.NewNopLogger())
-	require.NoError(t, err)
-	store := multi.NewStore(db.(pebbleBacked).DB(), log.NewNopLogger())
-	require.ErrorContains(t, store.LoadLatestVersion(), "finish the import first")
-	require.NoError(t, store.Close())
-	require.NoError(t, db.Close())
-
-	db, raw, err := (&Shadow{dataDir: dir}).openFlat()
-	require.NoError(t, err)
-	_, err = multi.Adopt(raw, n.height, n.time)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-	require.Equal(t, n.height, openMain(t, dir, false))
-	require.Equal(t, n.height, openMain(t, dir, true))
-}
-
 // A live copy past its import would report a flat hash one height too early.
 func TestTheMainStoreRefusesACopyThatFollowed(t *testing.T) {
 	n := newNode(t)
@@ -364,23 +257,4 @@ func TestShadowRefusesAMainStore(t *testing.T) {
 	// Deleting the mark as well gives the flat state up.
 	require.NoError(t, os.Remove(filepath.Join(n.dir, usedFile)))
 	ownsStore(false)
-}
-
-func TestOnlyStateSyncStartsEmpty(t *testing.T) {
-	dir := t.TempDir()
-	_, err := OpenStore(dir, false, log.NewNopLogger())
-	require.ErrorContains(t, err, "no imported state")
-	require.NoDirExists(t, filepath.Join(dir, "flat.db"))
-
-	require.Zero(t, openMain(t, dir, true))
-	_, err = OpenStore(dir, false, log.NewNopLogger())
-	require.ErrorContains(t, err, "import it first")
-
-	// A restore that was cut off starts over.
-	db, raw, err := (&Shadow{dataDir: dir}).openFlat()
-	require.NoError(t, err)
-	require.NoError(t, raw.Set(flat.MetaKey("restore/unfinished"), nil, pebble.Sync))
-	require.NoError(t, raw.Set([]byte{flat.NSLive, 1}, []byte("x"), pebble.Sync))
-	require.NoError(t, db.Close())
-	require.Zero(t, openMain(t, dir, true))
 }

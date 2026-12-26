@@ -466,6 +466,26 @@ func (store dbStore) LoadFinalizeBlockResponse(height int64) (*abci.ResponseFina
 	return resp, nil
 }
 
+// HasFinalizeBlockResponse checks both writes made by SaveFinalizeBlockResponse.
+// The indexed result may be disabled, or a stop may separate the two writes.
+func HasFinalizeBlockResponse(db dbm.DB, height int64) (bool, error) {
+	if found, err := db.Has(calcABCIResponsesKey(height)); err != nil || found {
+		return found, err
+	}
+	raw, err := db.Get(lastABCIResponseKey)
+	if err != nil || raw == nil {
+		return false, err
+	}
+	var last cmtstate.ABCIResponsesInfo
+	if err := last.Unmarshal(raw); err != nil {
+		return false, err
+	}
+	if last.Height <= 0 {
+		return false, errors.New("invalid last ABCI response height")
+	}
+	return last.Height == height, nil
+}
+
 // LoadLastFinalizeBlockResponse loads the FinalizeBlockResponses from the most recent height.
 // The height parameter is used to ensure that the response corresponds to the latest height.
 // If not, an error is returned.

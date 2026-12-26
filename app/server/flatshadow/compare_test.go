@@ -1,10 +1,9 @@
-//go:build pebbledb
+//go:build pebbledb && nibiru_flat_staged
 
 package flatshadow
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,12 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
@@ -312,11 +309,4 @@ func TestRecordedDifferenceIsReported(t *testing.T) {
 	require.False(t, flat)
 	require.NoError(t, os.Remove(filepath.Join(n.dir, differsFile)))
 	n.requireSwitch()
-}
-
-func TestOnlyDamageLeadsToANewImport(t *testing.T) {
-	require.ErrorIs(t, importAfter(pebble.ErrCorruption), flatswitch.ErrNotReady)
-	difference := errors.Join(&live.Difference{Height: 2}, pebble.ErrCorruption)
-	require.NotErrorIs(t, importAfter(difference), flatswitch.ErrNotReady)
-	require.NoError(t, importAfter(nil))
 }

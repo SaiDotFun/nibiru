@@ -14,7 +14,7 @@ import (
 )
 
 // The stopped application, never the handoff file, supplies the switch height.
-func authorizeActivation(dir string, source stoppedApp, u *upgrades.Upgrade) (int64, error) {
+func authorizeActivation(dir string, source stoppedApp, u *upgrades.Upgrade, checkSource func(int64, []byte) error) (int64, error) {
 	if source.last.Version == 0 {
 		return 0, nil
 	}
@@ -37,26 +37,24 @@ func authorizeActivation(dir string, source stoppedApp, u *upgrades.Upgrade) (in
 	// Older binaries can clear a skipped plan without a completion record.
 	// Search only retained history for that case. A recorded completion above
 	// always requires its exact source, even when that source has been pruned.
-	for plan.Name != u.UpgradeName || plan.Height != h+1 {
-		h--
+	if plan.Name != u.UpgradeName || plan.Height != h+1 {
+		h, err = findPlan(source.db, h, u.UpgradeName)
+		if err != nil {
+			return 0, fmt.Errorf("search prior upgrade state: %w", err)
+		}
 		if h == 0 {
 			return 0, nil
 		}
-		// A snapshot restore starts with a single rootmulti commit. Missing
-		// older metadata ends the optional search, never a required lookup.
-		present, err := source.db.Has([]byte(fmt.Sprintf("s/%d", h)))
-		if err != nil {
-			return 0, err
-		}
-		if !present {
-			return 0, nil
-		}
+		// The search reads two stores. Authorize only from the complete layout.
 		plan, err = planAt(source.db, h)
 		if errors.Is(err, iavl.ErrVersionDoesNotExist) {
 			return 0, nil
 		}
 		if err != nil {
 			return 0, fmt.Errorf("read prior upgrade state at %d: %w", h, err)
+		}
+		if plan.Name != u.UpgradeName || plan.Height != h+1 {
+			return 0, fmt.Errorf("the committed plan at %d differs from the one the search found", h)
 		}
 	}
 	if err := plan.ValidateBasic(); err != nil {
@@ -66,6 +64,14 @@ func authorizeActivation(dir string, source stoppedApp, u *upgrades.Upgrade) (in
 	info, err := source.GetCommitInfo(h)
 	if err != nil {
 		return 0, err
+	}
+	if checkSource != nil {
+		if err := checkSource(plan.Height, info.Hash()); err != nil {
+			if errors.Is(err, ErrCommitMismatch) {
+				return 0, fmt.Errorf("%w: check application.db or %s", err, joinAgain)
+			}
+			return 0, err
+		}
 	}
 	var names []string
 	for _, entry := range info.StoreInfos {

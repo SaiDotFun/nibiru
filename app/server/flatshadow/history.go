@@ -67,11 +67,13 @@ var trialHistoryMode func() string
 // WithRetainedHistory attaches the scheduled localnet's retained source. A
 // restored flat-only node may have no application.db at all.
 func WithRetainedHistory(db dbm.DB, dataDir string) (dbm.DB, error) {
-	return WithHistoryRate(db, dataDir, 0)
+	return WithHistoryRate(db, dataDir, historyRate)
 }
 
 // ErrComparisonSource prevents startup without the tree needed for a pending comparison.
 var ErrComparisonSource = errors.New("pending flat comparison requires readable application.db")
+
+const restoreComparisonSource = "restore this node's original application.db and restart. If that is impossible, " + joinAgain
 
 // WithHistoryRate sets the shared indexing and cleanup budget. An omitted
 // or nonpositive rate preserves the default on existing nodes.
@@ -81,7 +83,7 @@ func WithHistoryRate(db dbm.DB, dataDir string, operations int) (dbm.DB, error) 
 		if backed, ok := db.(pebbleBacked); ok {
 			height, readErr := prune.PendingComparison(backed.DB())
 			if readErr != nil || height != 0 {
-				return nil, errors.Join(fmt.Errorf("%w at height %d", ErrComparisonSource, height), readErr, err)
+				return nil, errors.Join(fmt.Errorf("%w at height %d: %s", ErrComparisonSource, height, restoreComparisonSource), readErr, err)
 			}
 		}
 	}
@@ -90,15 +92,18 @@ func WithHistoryRate(db dbm.DB, dataDir string, operations int) (dbm.DB, error) 
 
 func attachHistory(db dbm.DB, dataDir string, operations int) (dbm.DB, error) {
 	if operations <= 0 {
-		operations = 500
+		operations = historyRate
 	}
 	if backed, ok := db.(pebbleBacked); ok {
-		if _, err := removeReleased(backed.DB(), dataDir); err != nil {
-			return nil, err
+		active, _ := db.(activeStore)
+		if _, err := removeReleased(backed.DB(), dataDir); err != nil && active.logger != nil {
+			active.logger.Error("cannot finish removing released IAVL directory", "path", filepath.Join(dataDir, releasedName), "err", err)
 		}
 	}
-	if found, err := exists(filepath.Join(dataDir, "application.db")); err != nil || !found {
+	if found, err := exists(filepath.Join(dataDir, "application.db")); err != nil {
 		return db, err
+	} else if !found {
+		return db, nil
 	}
 	both, err := WithOldHeights(db, dataDir)
 	if err != nil {
@@ -143,17 +148,19 @@ type historyWorker struct {
 	retryUntil atomic.Pointer[time.Time]
 	retryKey   string // comparison goroutine only, empty for errors outside point reads
 
-	liveDone chan struct{}
+	liveReady atomic.Bool
 
-	source  *oldDB
-	blocked atomic.Bool
-	dir     string
-	failed  chan error
-	mode    string
-	rate    rate.Limit
-	once    sync.Once
-	cancel  context.CancelFunc
-	done    chan struct{}
+	liveDone chan struct{}
+	stopLive context.CancelFunc
+	source   *oldDB
+	blocked  atomic.Bool
+	dir      string
+	failed   chan error
+	mode     string
+	rate     rate.Limit
+	once     sync.Once
+	cancel   context.CancelFunc
+	done     chan struct{}
 }
 
 func (w *historyWorker) stop() {
@@ -193,12 +200,14 @@ func (s *historyStore) start() {
 		go func() {
 			defer close(w.done)
 			defer cancel()
+			var checks sync.WaitGroup
+			checks.Go(func() { s.checkHistoryTables(ctx) })
+			checks.Go(func() { s.compareImport(ctx) })
+			defer checks.Wait()
 			if w.mode == "disabled" {
 				return
 			}
-			if err := s.run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				s.logger.Error("flat history stopped", "err", err)
-			}
+			retryHistory(ctx, s.logger, s.run, time.Second)
 		}()
 	})
 }
@@ -246,13 +255,34 @@ func (s *historyStore) run(ctx context.Context) error {
 		return fmt.Errorf("flat history: expected durable activation at %d", last+1)
 	}
 	start := time.Now()
-	s.logger.Info("flat history started", "last_iavl", last)
+	s.logger.Info("flat history started", "last_iavl", last, "operations_per_second", s.db.worker.rate)
 	source := &historySource{Source: s.db.frozen, ctx: ctx, logger: s.logger}
 	if s.db.worker.mode == "pause" {
 		source.pauseAt = last
 	}
-	return backfill.Run(ctx, backfill.Config{
-		Dest: s.db.raw, Source: source, Workers: 1, Limiter: rate.NewLimiter(s.db.worker.rate, 100),
+	limiter := rate.NewLimiter(s.db.worker.rate, 100)
+	clean, err := s.newCleanup(last, limiter)
+	if err != nil {
+		return err
+	}
+	// A write can run in the middle of a transition. Let Run drain its
+	// readers before retryHistory re-enters here and expires any roots.
+	if err := clean.waitForHistorySpace(ctx, s.db.worker.dir, 30*time.Second); err != nil {
+		return err
+	}
+	// With one worker, conversion and readback take turns using source.
+	// Keep both ends of every transition until readback finishes.
+	source.clean = clean
+	disk := Shadow{dataDir: s.db.worker.dir}
+	err = backfill.Run(ctx, backfill.Config{
+		Dest: s.db.raw, Source: source, Workers: 1, Limiter: limiter, VerifyBeforePublish: true,
+		BeforeSpan: func(oldest int64) { source.keep = oldest },
+		BeforeWrite: func(ctx context.Context) error {
+			if clean.withdrawn {
+				return clean.err
+			}
+			return disk.checkFree(historyReserve)
+		},
 		OnPublish: func(p backfill.Progress) {
 			snap := s.db.raw.NewSnapshot()
 			defer snap.Close()
@@ -263,20 +293,32 @@ func (s *historyStore) run(ctx context.Context) error {
 				return
 			}
 			s.logger.Info("flat history published", "oldest", p.Oldest, "tip", coverage.Tip, "cutoff", max(cutoff, 1), "records", p.Records, "lookups", p.Lookups, "elapsed_ms", time.Since(start).Milliseconds())
+			// The next span waits, so nothing reads the source meanwhile. An
+			// ordinary release error can retry at the next publication.
+			clean.step(ctx, p.Oldest)
 			if s.db.worker.mode == "interrupt" {
 				source.pauseAt = p.Oldest
 			}
 		},
 	})
+	if errors.Is(err, backfill.ErrSourcePruned) {
+		s.logger.Info("flat history reached the oldest height that IAVL kept", "err", err)
+	} else if err != nil {
+		return err
+	}
+	return clean.finish(ctx)
 }
 
 // With one worker the next span starts after OnPublish returns. Pause during
 // that span's first lookup so the harness can kill a validator deterministically.
 type historySource struct {
 	backfill.Source
-	ctx     context.Context
-	logger  log.Logger
-	pauseAt int64
+	ctx       context.Context
+	logger    log.Logger
+	pauseAt   int64
+	clean     *cleanup
+	keep      int64
+	nextCheck time.Time
 }
 
 func (s *historySource) Get(key []byte) ([]byte, error) {
@@ -285,11 +327,20 @@ func (s *historySource) Get(key []byte) ([]byte, error) {
 		<-s.ctx.Done()
 		return nil, s.ctx.Err()
 	}
+	// A pruning interval can end minutes before the next publication.
+	// Check between lookups so reopening IAVL never interrupts a read.
+	if time.Now().After(s.nextCheck) {
+		if err := s.clean.expire(s.ctx, s.keep); err != nil && s.ctx.Err() == nil {
+			s.logger.Error("cannot release expired IAVL heights", "err", err)
+		}
+		s.nextCheck = time.Now().Add(time.Second)
+	}
 	return s.Source.Get(key)
 }
 
 // Keep the import headroom for blocks while indexing.
-const historyReserve = 256 << 20
+const historyRate = 500
+const historyReserve = importReserve
 
 func (c *cleanup) waitForHistorySpace(ctx context.Context, dir string, retry time.Duration) error {
 	s := Shadow{dataDir: dir}

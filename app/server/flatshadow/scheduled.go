@@ -32,9 +32,9 @@ func authorize(dir string, source stoppedApp, _ []int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return authorizeActivation(dir, source, u)
+	return authorizeActivation(dir, source, u, nil)
 }
 
 func ChooseScheduled(ctx context.Context, dataDir string, stateSync bool, _ []int, openApp func() (dbm.DB, error), logger log.Logger) (bool, error) {
-	return ChooseActivation(ctx, dataDir, "nibiru-localnet-0", stateSync, openApp, logger, nil)
+	return ChooseActivation(ctx, dataDir, "nibiru-localnet-0", stateSync, nil, openApp, logger, nil)
 }

@@ -77,11 +77,7 @@ func TestExpireKeepsRepairSource(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, last, source.last)
 			require.NoError(t, old.Close())
-			// The legacy chooser still checks its separate staging budget.
-			d.free.Store(freeToImport)
-			switched, switchErr := choose(n.dir, n.height+1)
-			require.NoError(t, switchErr)
-			require.True(t, switched)
+			n.switchDirect()
 		})
 	}
 }

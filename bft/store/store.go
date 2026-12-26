@@ -65,14 +65,26 @@ type BlockStore struct {
 // NewBlockStore returns a new BlockStore with the given DB,
 // initialized to the last height that was committed to the DB.
 func NewBlockStore(db dbm.DB) *BlockStore {
-	bs := LoadBlockStoreState(db)
+	blocks, err := OpenBlockStore(db)
+	if err != nil {
+		panic(err)
+	}
+	return blocks
+}
+
+// OpenBlockStore lets startup report a failure reading the saved heights.
+func OpenBlockStore(db dbm.DB) (*BlockStore, error) {
+	bs, err := ReadBlockStoreState(db)
+	if err != nil {
+		return nil, err
+	}
 	bStore := &BlockStore{
 		base:   bs.Base,
 		height: bs.Height,
 		db:     db,
 	}
 	bStore.addCaches()
-	return bStore
+	return bStore, nil
 }
 
 func (bs *BlockStore) addCaches() {
@@ -147,7 +159,7 @@ var ErrCorruptBlock = errors.New("cannot decode persisted block")
 
 // ReadBlock returns a block or an error. A missing body returns nil.
 func (bs *BlockStore) ReadBlock(height int64) (*types.Block, error) {
-	blockMeta, err := bs.readBlockMeta(height)
+	blockMeta, err := bs.ReadBlockMeta(height)
 	if err != nil || blockMeta == nil {
 		return nil, err
 	}
@@ -223,14 +235,15 @@ func (bs *BlockStore) readBlockPart(height int64, index int) (*types.Part, error
 // LoadBlockMeta returns the BlockMeta for the given height.
 // If no block is found for the given height, it returns nil.
 func (bs *BlockStore) LoadBlockMeta(height int64) *types.BlockMeta {
-	meta, err := bs.readBlockMeta(height)
+	meta, err := bs.ReadBlockMeta(height)
 	if err != nil {
 		panic(err)
 	}
 	return meta
 }
 
-func (bs *BlockStore) readBlockMeta(height int64) (*types.BlockMeta, error) {
+// ReadBlockMeta reports database and decode errors. Missing metadata returns nil.
+func (bs *BlockStore) ReadBlockMeta(height int64) (*types.BlockMeta, error) {
 	bz, err := bs.db.Get(calcBlockMetaKey(height))
 	if err != nil || len(bz) == 0 {
 		return nil, err
