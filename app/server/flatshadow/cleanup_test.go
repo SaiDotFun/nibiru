@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/router"
 )
 
@@ -173,23 +174,18 @@ func TestCleanupNeedsEveryCondition(t *testing.T) {
 	pending, passed := pendingComparison, comparisonPassed
 	t.Cleanup(func() { pendingComparison, comparisonPassed = pending, passed })
 	for _, tc := range []struct {
-		name                string
-		passed, saved, want bool
-		pending             int64
+		name         string
+		passed, want bool
+		pending      int64
 	}{
-		{name: "verified local copy and comparison", passed: true, saved: true, want: true},
-		{name: "no local copy", passed: true},
-		{name: "comparison pending", passed: true, pending: 99, saved: true},
-		{name: "no receipt", saved: true},
+		{name: "comparison passed", passed: true, want: true},
+		{name: "comparison pending", passed: true, pending: 99},
+		{name: "no receipt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pendingComparison = func(pebble.Reader) (int64, error) { return tc.pending, nil }
 			comparisonPassed = func(pebble.Reader, int64, []byte) (bool, error) { return tc.passed, nil }
-			var worker *historyWorker
-			if tc.saved {
-				worker = &historyWorker{repair: repairGate{verified: true}}
-			}
-			got, err := (&cleanup{store: &router.Store{}, last: 99, worker: worker}).allowed(t.Context())
+			got, err := (&cleanup{last: 99, worker: &historyWorker{}}).compared()
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
@@ -320,4 +316,18 @@ func TestCleanupFinishesWithoutRemovingLinkedHistory(t *testing.T) {
 	source, err := openSource(old, s.logger)
 	require.NoError(t, err)
 	require.Equal(t, last, source.last)
+}
+
+func TestWaitForLiveCheck(t *testing.T) {
+	w := newHistoryWorker(t.TempDir())
+	db := withFrozen{worker: w}
+	require.NoError(t, WaitForLiveCheck(t.Context(), db))
+	w.liveDone = make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, WaitForLiveCheck(ctx, db), context.Canceled)
+	close(w.liveDone)
+	require.NoError(t, WaitForLiveCheck(t.Context(), db))
+	w.reject(flat.ErrCorrupt)
+	require.ErrorIs(t, WaitForLiveCheck(t.Context(), db), flat.ErrCorrupt)
 }

@@ -56,8 +56,6 @@ type cleanup struct {
 	from      int64 // every height from here up has been released
 	cutoff    int64 // every height below has been released
 	writable  bool
-	copying   chan struct{} // joined before the next history attempt
-	waiting   bool          // recovery copy needs more disk space
 	withdrawn bool
 	started   bool
 	linked    bool  // application.db is not a directory itself, so all of it stays
@@ -112,30 +110,6 @@ func (c *cleanup) compared() (bool, error) {
 	return true, nil
 }
 
-func (c *cleanup) allowed(ctx context.Context) (bool, error) {
-	if ok, err := c.compared(); err != nil || !ok {
-		return false, err
-	}
-	if c.worker == nil {
-		return false, nil
-	}
-	if err := c.ensureCopy(ctx); err != nil {
-		if !errors.Is(err, errLowDisk) {
-			return false, err
-		}
-		if !c.waiting {
-			c.logger.Info("waiting for space for the local recovery copy", "err", err)
-			c.waiting = true
-		}
-		return false, nil
-	}
-	if c.waiting {
-		c.logger.Info("local recovery copy verified after waiting for space")
-		c.waiting = false
-	}
-	return true, ctx.Err()
-}
-
 // step releases what it can while the index continues down from oldest, which
 // is also the height that the index reads next.
 func (c *cleanup) step(ctx context.Context, oldest int64) {
@@ -153,7 +127,7 @@ func (c *cleanup) expire(ctx context.Context, oldest int64) error {
 	if c.linked || c.worker == nil || c.worker.blocked.Load() {
 		return nil
 	}
-	// Expired roots are independent of the backup. Keep the import root,
+	// Keep the import root,
 	// the fast index, and the height the backward worker still needs.
 	cutoff, err := prune.Cutoff(c.raw)
 	if err != nil {
@@ -196,33 +170,7 @@ func (c *cleanup) release(ctx context.Context, oldest int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Waiting for a header or disk space must not stop the
-	// next span. Only this goroutine retires roots, even after the copy.
-	if c.copying != nil {
-		select {
-		case <-c.copying:
-			c.copying = nil
-		default:
-			return nil
-		}
-	}
-	if !c.worker.repair.verified {
-		if ok, err := c.compared(); err != nil || !ok {
-			if err != nil {
-				c.logger.Error("cannot confirm the import for recovery", "err", err)
-			}
-			return nil
-		}
-		c.copying = make(chan struct{})
-		go func() {
-			defer close(c.copying)
-			if _, err := c.allowed(ctx); err != nil && ctx.Err() == nil {
-				c.logger.Error("will retry the local recovery copy", "err", err)
-			}
-		}()
-		return nil
-	}
-	if ok, err := c.allowed(ctx); err != nil || !ok {
+	if ok, err := c.compared(); err != nil || !ok {
 		return err
 	}
 	cutoff, err := prune.Cutoff(c.raw)
@@ -247,7 +195,7 @@ func (c *cleanup) release(ctx context.Context, oldest int64) error {
 	return nil
 }
 
-// releaseIndexed never opens the recovery copy. It can finish an interrupted
+// releaseIndexed can finish an interrupted
 // retirement even when there is too little room for another span.
 func (c *cleanup) releaseIndexed(ctx context.Context, oldest int64) error {
 	if c.linked || c.worker == nil || c.worker.blocked.Load() || oldest >= c.from {
@@ -323,7 +271,7 @@ func (c *cleanup) finish(ctx context.Context) error {
 		if c.from < before && c.store.Newest() > oldest {
 			continue
 		}
-		if done, err := c.unneeded(ctx, oldest); err != nil {
+		if done, err := c.unneeded(oldest); err != nil {
 			return err
 		} else if done {
 			drained, err := c.store.Retire(0)
@@ -353,11 +301,11 @@ func (c *cleanup) finish(ctx context.Context) error {
 
 // unneeded reports whether every height that IAVL still has is published on
 // flat or has expired.
-func (c *cleanup) unneeded(ctx context.Context, oldest int64) (bool, error) {
-	if c.copying != nil || c.worker == nil || !c.worker.repair.verified || c.store.Newest() > oldest {
+func (c *cleanup) unneeded(oldest int64) (bool, error) {
+	if c.worker == nil || c.store.Newest() > oldest {
 		return false, nil
 	}
-	if ok, err := c.allowed(ctx); err != nil || !ok {
+	if ok, err := c.compared(); err != nil || !ok {
 		return false, err
 	}
 	cutoff, err := prune.Cutoff(c.raw)

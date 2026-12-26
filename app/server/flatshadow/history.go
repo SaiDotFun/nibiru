@@ -145,7 +145,6 @@ type historyWorker struct {
 
 	liveDone chan struct{}
 
-	repair  repairGate
 	source  *oldDB
 	blocked atomic.Bool
 	dir     string
@@ -289,7 +288,7 @@ func (s *historySource) Get(key []byte) ([]byte, error) {
 	return s.Source.Get(key)
 }
 
-// Keep the import headroom for blocks while indexing and copying.
+// Keep the import headroom for blocks while indexing.
 const historyReserve = 256 << 20
 
 func (c *cleanup) waitForHistorySpace(ctx context.Context, dir string, retry time.Duration) error {
@@ -298,17 +297,6 @@ func (c *cleanup) waitForHistorySpace(ctx context.Context, dir string, retry tim
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if !paused {
-			// A kill during the copy can leave its scratch occupying the
-			// space needed to reach the next copy attempt.
-			if found, err := exists(filepath.Join(dir, "flat-save.tmp", "flat.db")); err != nil {
-				return err
-			} else if found {
-				if _, err := repairScratch(dir, "flat-save"); err != nil {
-					return err
-				}
-			}
 		}
 		if !c.linked {
 			oldest, found, err := backfill.Oldest(c.raw)
