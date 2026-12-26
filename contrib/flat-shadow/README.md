@@ -83,6 +83,20 @@ contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
     switch, and later all four at once. In our runs the kills of all four fell
     between commits, so only the crash points of `localnet.py` hit a commit.
 
+`one_upgrade.py` upgrades four validators straight from the released v2.25.0 to the
+flat store at one governance height, without a new setting. One node is killed during its
+import, one stops inside the upgrade block and one starts late, on Pebble and on
+GoLevelDB. It compares old heights with the answers of v2.25.0. Build `--old` from the
+tag, and `--new` with an overlay that gives the upgrade the chain ID of the localnet:
+
+```sh
+sed 's/"cataclysm-1", "nibiru-testnet-2"/"nibiru-localnet-0"/' app/upgrades/v3_0_0.go >/tmp/v3_0_0.go
+echo "{\"Replace\": {\"$PWD/app/upgrades/v3_0_0.go\": \"/tmp/v3_0_0.go\"}}" >/tmp/localnet.json
+go build -tags pebbledb -overlay /tmp/localnet.json -o /tmp/bin/nibid-v3 ./x/cli
+contrib/flat-shadow/one_upgrade.py --old /tmp/bin/nibid-v2.25.0 --new /tmp/bin/nibid-v3 \
+  --home /tmp/one-upgrade
+```
+
 Header H+1 still carries the IAVL hash of H. Header H+2 is the first with a
 flat hash. Both scripts need `cast` and a new `--home`. They also need Linux,
 because the nodes listen on `127.0.0.10` to `127.0.0.14`, with peers on port 27656.
