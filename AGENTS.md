@@ -82,6 +82,15 @@ just go-fmt      # gofumpt
 4. Run relevant tests (`go test ./<pkg>/...`, command `just test-fast`, and/or command `just test-e2e`).
 5. Run command `just tidy` before opening a PR.
 
+## Notes for Block Execution
+
+- An error that only one node can have, such as a failed disk read, must not
+  become a transaction result. Read
+  [Keep Machine Failures out of Transaction Results](spec/16-machine-failures.md)
+  before you add a `recover()` or wrap an error in code that runs during a
+  block.
+- Shared terms are in file `LEXICON.md`.
+
 ## Notes for EVM Work
 
 - E2E tests live in directory `evm/e2e/` and are run via command `just test-e2e`.
