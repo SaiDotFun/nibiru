@@ -1,13 +1,15 @@
 # When Is a Module Retired?
 
-**Proposed decision.** Stop the module's services, detach its named stores
-at a scheduled block and remove its migration records. Preserve the evidence
-needed to read earlier blocks. Operators can reclaim local disk space later
-by restoring a verified snapshot into an empty database.
+The [v3.0.0 upgrade](../app/upgrades/v3_0_0.go) combines the switch to flat
+storage and module retirement at one scheduled height. On `cataclysm-1`
+and `nibiru-testnet-2`, the node imports all 28 stores from the last IAVL
+block. The first flat block retires `authz`, `devgas`, `feeibc` and `feegrant`,
+leaving 24 stores. The handler `Handler_v3_0` removes the corresponding
+module version records.
 
 The [first rehearsal](https://github.com/SaiDotFun/nibiru/pull/3284)
-covers `authz`, `devgas` and `feeibc`. The name `Handler_v2_27` identifies
-the proposed code. No activation height has been chosen.
+covered only `authz`, `devgas` and `feeibc`. The examples below use that
+smaller set to show why a store and a module version need separate checks.
 
 ## What an Empty Store Contributes
 
@@ -33,10 +35,8 @@ for `feeibc` disappears. A validator that still includes that leaf will
 compute a different app hash even though both validators report identical
 balances. Store size tells us little about the consequences of removal.
 
-Deleting keys also has a different cost. Clearing a populated tree requires
-visiting its keys. Detaching it leaves the old tree on disk and omits its
-root from future commitments. The application can do this without walking
-the old tree.
+The first flat commit removes the records and summaries of the retired stores.
+Cleanup of the old IAVL trees runs separately in the background.
 
 ## What Changes at the Upgrade Height?
 
@@ -53,15 +53,15 @@ The third gives the check that must pass before the node proceeds.
 | Table 2. Point in execution | Last committed layout | Required check |
 | --- | --- | --- |
 | Old binary stops before H | Old, at H−1 | Record the app hash and the scheduled plan. |
-| New binary opens H−1 | Old, at H−1 | Match local upgrade information to the committed name and height. Reject a skipped upgrade, an unexpected missing store or a nonempty `feeibc`. |
-| Handler runs in H | Old, at H−1 | Run migrations for surviving modules. Remove the selected version records and verify the retained records. |
+| New binary opens H−1 | Old, at H−1 | Read the committed plan. Verify all 28 stores and check that `feeibc` is empty. |
+| Handler runs in H | Old, at H−1 | Check the installed x-upgrade checksum. Run migrations for surviving modules. Remove the selected version records and verify the retained records. |
 | Node commits H | New, at H | Confirm that the retired names are absent and that the recorded commitment at H−1 is unchanged. |
 | Node restarts or restores H | New, at H | Execute the same block H+1 on both nodes and compare app hashes. |
 
-The local upgrade file tells the loader which transition to prepare.
-An old copy of that file can survive a cancelled plan. The committed
-plan at H−1 supplies the independent check. Until H commits, a restart
-must be able to repeat the transition from H−1.
+The committed plan at H−1 determines when the switch runs. A stale
+`upgrade-info.json` file cannot trigger it, and a local skip setting cannot
+cancel it. Until H commits, a restart must be able to repeat the transition
+from H−1.
 
 A tempting shortcut is to rewrite the store list recorded for H−1 to
 match the new binary. That would change the hash computed from the
@@ -99,9 +99,8 @@ that result without restoring a retired name.
 
 Both the native keeper and the [upgrade X contract](./08-contract-owned-upgrades.md)
 must support this operation. Preserve the bootstrap Wasm bytes used by
-historical replay. Migrate the live instance to compatible code before
-retiring populated records. Rehearse the failure with the original code
-and check that the old version map survives.
+historical replay. The handler checks `ContractWasmV3SHA256` before
+changing any module version. A mismatch leaves the old version map intact.
 
 Other state can still refer to a retired service. Governance proposals
 can contain encoded devgas messages, so retain their decoders. Keep the
@@ -124,14 +123,8 @@ a node. A preflight check cannot make two independent writes atomic.
 
 ## When Does Disk Space Return?
 
-A clean restore copies the live trees into a new database. Keep the old
-database until the restored node verifies the snapshot height, loads its
-Wasm code and reproduces the next app hash. Retain an archival copy where
-historical service is required. Disk space returns when the operator
-removes the superseded files. Reserve retired store names because other
-nodes can still have the old prefixes.
-
-Measure both databases with the same tool and record the snapshot height
-and pruning settings. A fresh restore also omits unrelated history.
-The difference in directory sizes measures the total saving from the
-restore. It cannot isolate the bytes attributable to these three modules.
+After the switch, new blocks advance while the node indexes older heights
+backward from H−1. [Background cleanup](../app/server/flatshadow/cleanup.go)
+releases expired or verified ranges once readers finish. It retains the data
+needed for H−1 until the second comparison passes. The four stores disappear
+from the live commitment at H even while their old IAVL data remains on disk.
