@@ -479,6 +479,6 @@ func TestPublicScheduledStart(t *testing.T) {
 	defer func() { u.FlatStore.ChainIDs = original }()
 	u.FlatStore.ChainIDs = []string{chain}
 	require.True(t, start())
-	n.runFlat()
+	n.runFlatOn(chain)
 	require.EqualValues(t, switchAt, n.height)
 }
