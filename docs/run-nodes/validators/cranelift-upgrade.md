@@ -64,8 +64,9 @@ older height that the node keeps.
    ls ~/.nibid/data/application.db | grep -E '^(CURRENT|OPTIONS)'
    ```
 
-   `CURRENT` and an `OPTIONS-` file mean Pebble. Only `CURRENT` means GoLevelDB.
-   If neither is there, the path is wrong.
+   `CURRENT` and an `OPTIONS-` file mean Pebble. `CURRENT` without an `OPTIONS-`
+   file means GoLevelDB, which can also have a `CURRENT.bak`. If neither is there,
+   the path is wrong.
 
 3. The copy starts with `importing the stopped application`, reports its
    progress as `flat import`, and ends with
