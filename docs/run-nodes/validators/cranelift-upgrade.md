@@ -97,9 +97,11 @@ in the locally known active validator set. It checks again after replay.
 An observer has no consensus signer even if its key joins the validator set
 later. Restart with a supported build before activating the validator.
 
-This upgrade needs the ordinary `nibid start`, which runs consensus and the
-application in one process. On `cataclysm-1` and `nibiru-testnet-2`, an
-application that is started separately from consensus refuses to start.
+This upgrade needs the ordinary `nibid start`, without
+`--with-tendermint=false`. It runs consensus and the application in one
+process. On `cataclysm-1` and `nibiru-testnet-2`, an application that is
+started separately from consensus refuses to start. Change your service
+before the upgrade height.
 
 If Cranelift fails after activation, stop and coordinate a corrected build
 with the other validators. Preserve committed state and signing records.
