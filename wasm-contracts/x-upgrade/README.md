@@ -48,10 +48,10 @@ historical replay.
 
 ## Module Retirement in v3.0.0
 
-The [v3.0.0 handler](../../app/upgrades/v3_0_0.go) checks the installed
-contract against `ContractWasmV3SHA256` in [wasm.go](../../x/upgrade/wasm.go).
-A missing contract or a checksum mismatch stops the handler before module
-migrations run.
+Before the v3.0.0 upgrade height, the installed x-upgrade contract must
+match `ContractWasmV3SHA256` in [wasm.go](../../x/upgrade/wasm.go).
+The bootstrap Wasm has a different checksum. The [handler](../../app/upgrades/v3_0_0.go)
+stops before module migrations if the contract is missing or the checksum differs.
 
 The first flat block retires `authz`, `devgas`, `feeibc` and `feegrant`.
 The handler removes their module versions explicitly because writing the
