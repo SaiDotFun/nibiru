@@ -456,7 +456,7 @@ func TestSupersededAhead(t *testing.T) {
 
 // The same committed plan can switch only a chain named by the binary.
 func TestPublicScheduledStart(t *testing.T) {
-	const chain = "nibiru-testnet-2"
+	const chain = "flat-test-1"
 	n := newNode(t)
 	n.blocks(switchAt - 2)
 	n.schedule(upgradetypes.Plan{Name: scheduledName, Height: switchAt})

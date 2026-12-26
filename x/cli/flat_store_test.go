@@ -18,7 +18,7 @@ import (
 )
 
 func TestPublicFlatStart(t *testing.T) {
-	const chain = "nibiru-testnet-2"
+	const chain = "flat-test-1"
 	home := t.TempDir()
 	genesis := filepath.Join(home, "config", "genesis.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(genesis), 0700))
