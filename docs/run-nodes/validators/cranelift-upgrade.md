@@ -44,19 +44,19 @@ the contracts.
    and Wasm directories and start the verified v3.0.0 Cranelift binary
    for Linux x86_64 or aarch64. That binary processes the upgrade height
    and subsequent blocks.
-2. Expect several minutes without new blocks. The node first compiles the
-   stored contracts, which took 229 seconds for 298 contracts on four
-   processors. It then copies its state to `flat.db`, which took about as
-   long with mainnet state on a fast SSD. The two were measured apart.
-   Times vary with CPU and disk speed.
-3. Leave the node running when it logs `warming Wasm module cache`.
-   It compiles missing modules before joining consensus. After five
-   minutes it stops waiting and logs an early exit. Any modules still
-   missing compile on first use. Later starts reuse the compiled files.
-4. The copy starts with `importing the stopped application`, reports its
+2. Expect several minutes without new blocks. The node first copies its state
+   to `flat.db`, which took about four minutes with mainnet state on a fast
+   SSD. It then compiles the stored contracts, which took 229 seconds for 298
+   contracts on four processors. The two were measured apart. Times vary with
+   CPU and disk speed.
+3. The copy starts with `importing the stopped application`, reports its
    progress as `flat import`, and ends with
    `this node has switched to the flat store`. A node that is stopped during
    the copy continues at its next start.
+4. Leave the node running when it logs `warming Wasm module cache`.
+   It compiles missing modules before joining consensus. After five
+   minutes it stops waiting and logs an early exit. Any modules still
+   missing compile on first use. Later starts reuse the compiled files.
 5. Check that the startup log reports `compiler=cranelift` and the expected
    validator identity. Compare app hashes at the same heights with other
    operators after the first committed blocks.
