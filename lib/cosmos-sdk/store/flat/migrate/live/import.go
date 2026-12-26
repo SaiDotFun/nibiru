@@ -61,6 +61,10 @@ type Options struct {
 	Height int64
 	// Direct marks a mandatory import at the switch, excluding repairs.
 	Direct bool
+	// Preload receives a hint before the first pending shard of each store.
+	// Its context expires when copying ends. It must not wait for disk reads.
+	// The channel closes after the last successful copy in this store.
+	Preload func(context.Context, string, <-chan struct{})
 	// Workers is the number of subtrees handled at once.
 	Workers int
 	// Progress, if set, is called after each subtree, one call at a time.
@@ -360,11 +364,36 @@ type importer struct {
 
 // run brings every job to the wanted state.
 func (im *importer) run(ctx context.Context, phase string, want byte, do func(context.Context, *job) error) error {
+	// A hint for the next store can precede completion of this store's
+	// last readers. Only the background preloader waits for them.
+	type readers struct {
+		left     int
+		finished chan struct{}
+	}
+	var stores map[string]*readers
+	if want == stateCopied && im.opts.Preload != nil {
+		stores = make(map[string]*readers)
+		for _, j := range im.jobs {
+			if j.state >= want {
+				continue
+			}
+			if stores[j.store] == nil {
+				stores[j.store] = &readers{finished: make(chan struct{})}
+			}
+			stores[j.store].left++
+		}
+	}
 	var mu sync.Mutex
 	var done, size int64
-	report := func(j *job) {
+	report := func(j *job, active *readers) {
 		mu.Lock()
 		defer mu.Unlock()
+		if active != nil {
+			active.left--
+			if active.left == 0 {
+				close(active.finished)
+			}
+		}
 		done += j.size
 		size += j.bytes
 		if im.opts.Progress != nil {
@@ -373,10 +402,16 @@ func (im *importer) run(ctx context.Context, phase string, want byte, do func(co
 	}
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(im.opts.Workers)
+	var previous string
 	for _, j := range im.jobs {
 		if j.state >= want {
-			report(j)
+			report(j, nil)
 			continue
+		}
+		active := stores[j.store]
+		if active != nil && previous != j.store {
+			previous = j.store
+			im.opts.Preload(ctx, j.store, active.finished)
 		}
 		group.Go(func() error {
 			if err := ctx.Err(); err != nil {
@@ -385,7 +420,7 @@ func (im *importer) run(ctx context.Context, phase string, want byte, do func(co
 			if err := do(ctx, j); err != nil {
 				return err
 			}
-			report(j)
+			report(j, active)
 			return nil
 		})
 	}
