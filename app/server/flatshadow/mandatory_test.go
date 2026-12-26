@@ -584,7 +584,7 @@ func TestLaterFlatStoreUpgrade(t *testing.T) {
 		require.NoError(t, err)
 		option, err := StoreOption(db, logger)
 		require.NoError(t, err)
-		n.app = app.NewNibiruApp(logger, db, nil, true, sims.EmptyAppOptions{}, option, func(base *baseapp.BaseApp) {
+		n.app = app.NewNibiruApp(logger, db, nil, true, sims.AppOptionsMap{flags.FlagChainID: "nibiru-localnet-0"}, option, func(base *baseapp.BaseApp) {
 			if extra {
 				base.MountStores(types.NewKVStoreKey("next-store"))
 			}
