@@ -394,7 +394,8 @@ where
         }
 
         let cached = self.load_or_compile(&mut cache, checksum)?;
-        cache.memory_cache.store(checksum, cached.clone())?;
+        // A module larger than the whole cache is not kept, but it still runs.
+        let _ = cache.memory_cache.store(checksum, cached.clone());
         Ok((cached.module, Store::new(cached.engine)))
     }
 
@@ -404,12 +405,23 @@ where
         checksum: &Checksum,
     ) -> VmResult<CachedModule> {
         let limit = Some(self.instance_memory_limit);
-        if let Ok(Some(cached)) = cache.fs_cache.load(checksum, limit) {
-            cache.stats.hits_fs_cache =
-                cache.stats.hits_fs_cache.saturating_add(1);
-            return Ok(cached);
+        match cache.fs_cache.load(checksum, limit) {
+            Ok(Some(cached)) => {
+                cache.stats.hits_fs_cache =
+                    cache.stats.hits_fs_cache.saturating_add(1);
+                return Ok(cached);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Could not load Wasm module {checksum} from disk, compiling it: {err}"
+                );
+            }
         }
 
+        // Compile from the original bytecode, for example after a node upgrade
+        // changed the format of the compiled module.
         let wasm = self.load_wasm_with_path(&cache.wasm_path, checksum)?;
         cache.stats.misses = cache.stats.misses.saturating_add(1);
         let compiled = compile_module(&wasm)?;
@@ -1589,7 +1601,6 @@ mod tests {
         cache.unpin(&non_id).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn unwritable_module_cache_preserves_result_and_gas() {
         let run = |writable: bool, pin: bool| {
@@ -1599,9 +1610,9 @@ mod tests {
                 unsafe { Cache::new(options).unwrap() };
             let checksum = cache.store_code(CONTRACT, true, true).unwrap();
             if !writable {
-                // A dangling link prevents recreation even when tests run as root.
+                // A file in place of the folder fails reads and writes, also as root.
                 remove_dir_all(&modules).unwrap();
-                std::os::unix::fs::symlink("missing", &modules).unwrap();
+                std::fs::write(&modules, b"").unwrap();
             }
             if pin {
                 cache.pin(&checksum).unwrap();
@@ -1610,6 +1621,13 @@ mod tests {
                 .get_instance(&checksum, mock_backend(&[]), TESTING_OPTIONS)
                 .unwrap();
             assert_eq!(cache.stats().hits_pinned_memory_cache, u32::from(pin));
+            if !pin {
+                // The next call uses the module in memory and does not compile again.
+                cache
+                    .get_instance(&checksum, mock_backend(&[]), TESTING_OPTIONS)
+                    .unwrap();
+                assert_eq!(cache.stats().hits_memory_cache, 1);
+            }
             let result = test_hackatom_instance_execution(&mut instance);
             let gas_left = instance.get_gas_left();
             assert!(instance.allocate(TESTING_MEMORY_LIMIT.0 + 1).is_err());
@@ -1618,6 +1636,23 @@ mod tests {
         let expected = run(true, false);
         assert_eq!(run(false, false), expected);
         assert_eq!(run(false, true), expected);
+    }
+
+    #[test]
+    fn module_larger_than_memory_cache_still_runs() {
+        let run = |memory_cache_size: Size| {
+            let mut options = make_testing_options();
+            options.memory_cache_size = memory_cache_size;
+            let cache: Cache<MockApi, MockStorage, MockQuerier> =
+                unsafe { Cache::new(options).unwrap() };
+            let checksum = cache.store_code(CONTRACT, true, true).unwrap();
+            let mut instance = cache
+                .get_instance(&checksum, mock_backend(&[]), TESTING_OPTIONS)
+                .unwrap();
+            let result = test_hackatom_instance_execution(&mut instance);
+            (result, instance.get_gas_left())
+        };
+        assert_eq!(run(Size::kibi(1)), run(TESTING_MEMORY_CACHE_SIZE));
     }
 
     #[test]
