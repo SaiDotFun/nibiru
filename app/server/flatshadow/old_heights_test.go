@@ -190,7 +190,9 @@ func TestPendingComparisonWithUnreadableReleasedDir(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, prune.HoldComparison(db.(pebbleBacked).DB(), 3))
 	path := filepath.Join(n.dir, releasedName)
-	require.NoError(t, os.Mkdir(path, 0))
+	require.NoError(t, os.Mkdir(path, 0700))
+	require.NoError(t, markReleased(db.(pebbleBacked).DB(), path))
+	require.NoError(t, os.Chmod(path, 0))
 	t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0700)) })
 
 	both, err := WithRetainedHistory(db, n.dir)

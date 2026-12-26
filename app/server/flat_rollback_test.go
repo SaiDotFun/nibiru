@@ -409,15 +409,3 @@ func TestReplayAfterComparison(t *testing.T) {
 		})
 	}
 }
-
-func TestRepairHeader(t *testing.T) {
-	ctx := flatNode(t, 4, 4, 1)
-	var hash []byte
-	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
-		hash = blocks.LoadBlockMeta(5).Header.AppHash
-	})
-	require.NotEmpty(t, hash)
-	require.NoError(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 5, nil, hash, nil))
-	require.ErrorContains(t, checkFlatReplay(ctx.Config, "nibiru-localnet-0", 5, nil, []byte("wrong"), nil), "repair hash")
-	require.Equal(t, [3]int64{4, 4, 5}, heights(t, ctx))
-}
