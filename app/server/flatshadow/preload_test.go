@@ -144,3 +144,13 @@ func TestPreloadCompaction(t *testing.T) {
 	}
 	require.Equal(t, map[string]bool{"application": true, flatName: false}, seen)
 }
+
+func TestPreloadOnlyForDirectPebbleImport(t *testing.T) {
+	s := &Shadow{dataDir: t.TempDir(), logger: log.NewNopLogger()}
+	db, err := OpenImportDB("application", s.dataDir, s.logger)
+	require.NoError(t, err)
+	defer db.Close()
+	require.NotNil(t, s.preload(db, true))
+	require.Nil(t, s.preload(db, false))
+	require.Nil(t, s.preload(retainedSource{DB: db}, true))
+}
