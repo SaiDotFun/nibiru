@@ -4,6 +4,7 @@ package live
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"slices"
@@ -169,8 +170,16 @@ func TestImportWalksOnce(t *testing.T) {
 			}
 			dst := dbm.NewMemDB()
 			afterCopy := -1
+			var hints []string
+			var completions []<-chan struct{}
+			var copying context.Context
 			res, err := Import(t.Context(), src, dst, Options{
 				Height: height, Workers: 3, shardRecords: testShard,
+				Preload: func(ctx context.Context, store string, finished <-chan struct{}) {
+					completions = append(completions, finished)
+					copying = ctx
+					hints = append(hints, store)
+				},
 				Progress: func(p Progress) {
 					if p.Phase == "copy" && p.Done == p.Total {
 						afterCopy = len(counts.reads) // no worker is left
@@ -178,6 +187,15 @@ func TestImportWalksOnce(t *testing.T) {
 				},
 			})
 			require.NoError(t, err)
+			require.Equal(t, []string{"bank", "bank2", "wasm"}, hints)
+			require.ErrorIs(t, copying.Err(), context.Canceled)
+			for _, finished := range completions {
+				select {
+				case <-finished:
+				default:
+					t.Fatal("store still has readers after copy")
+				}
+			}
 			require.Len(t, counts.reads, afterCopy, "read a node after the copy phase")
 			requireImported(t, c, dst, height)
 			require.Zero(t, recopied(res))
