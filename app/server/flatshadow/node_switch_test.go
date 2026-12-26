@@ -78,12 +78,14 @@ func (n *node) importedAt() int64 {
 }
 
 // runFlat runs one block on the flat store and closes it.
-func (n *node) runFlat() []string {
+func (n *node) runFlat() []string { return n.runFlatOn("nibiru-localnet-0") }
+
+func (n *node) runFlatOn(chainID string) []string {
 	db, err := OpenStore(n.dir, false, log.NewNopLogger())
 	require.NoError(n.t, err)
 	option, err := StoreOption(db, log.NewNopLogger())
 	require.NoError(n.t, err)
-	n.app = app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{}, option)
+	n.app = app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.AppOptionsMap{"chain-id": chainID}, option)
 	closeStore, err := CloseStore(n.app)
 	require.NoError(n.t, err)
 	n.blocks(1)

@@ -52,13 +52,13 @@ func (app *NibiruApp) setupUpgrades(chainID string) {
 		panic(err)
 	}
 	app.setUpgradeHandlers(chainID)
-	app.setUpgradeStoreLoaders(activation != nil)
+	app.setUpgradeStoreLoaders(activation, chainID == "")
 }
 
 func (app *NibiruApp) setUpgradeHandlers(chainID string) {
 	for _, u := range Upgrades {
 		if u.FlatStore != nil {
-			if chainID != "" && !slices.Contains(u.FlatStore.ChainIDs, chainID) {
+			if !slices.Contains(u.FlatStore.ChainIDs, chainID) {
 				continue
 			}
 			// A local skip must never clear the plan, including on IAVL.
@@ -84,12 +84,14 @@ func (app *NibiruApp) setUpgradeHandlers(chainID string) {
 	}
 }
 
-func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
+func (app *NibiruApp) setUpgradeStoreLoaders(activation *upgrades.Upgrade, offline bool) {
 	var upgradeInfo upgradetypes.Plan
-	// The first flat block keeps the imported layout. Later upgrades use
-	// the committed plan even if upgrade-info.json still names the switch.
+	// The first flat block uses the imported plan. Later blocks use the
+	// committed plan even if upgrade-info.json still names the switch.
 	flat, onFlat := app.CommitMultiStore().(interface {
 		CommittedValue(string, []byte) ([]byte, error)
+		LiveValue(string, []byte) ([]byte, error)
+		HasLiveRecords(string) (bool, error)
 	})
 	if onFlat {
 		var err error
@@ -97,7 +99,16 @@ func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 		if err != nil {
 			panic(fmt.Errorf("read committed flat upgrade: %w", err))
 		}
-	} else if !flatSuccessor && !app.UpgradeKeeper.HasMandatoryUpgrade() {
+		if upgradeInfo.Name == "" && activation != nil && len(activation.StoreUpgrades.Deleted) != 0 {
+			plan, err := upgrades.ReadPending(flat.LiveValue)
+			if err != nil {
+				panic(fmt.Errorf("read imported upgrade: %w", err))
+			}
+			if plan.Name == activation.UpgradeName {
+				upgradeInfo = plan
+			}
+		}
+	} else if activation == nil {
 		var err error
 		upgradeInfo, err = app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
 		if err != nil {
@@ -107,21 +118,25 @@ func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 
 	var changes storetypes.StoreUpgrades
 	var retiringInertStores bool
-	if !app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
+	if app.UpgradeKeeper.IsMandatoryUpgrade(upgradeInfo.Name) || !app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
 		for _, u := range Upgrades {
 			if upgradeInfo.Name == u.UpgradeName {
+				if u.FlatStore != nil && (!onFlat || activation == nil || activation.UpgradeName != u.UpgradeName) {
+					break
+				}
 				changes = u.StoreUpgrades
 				_, isV227 := u.Handler.(upgrades.Handler_v2_27)
 				retiringInertStores = isV227 && u.UpgradeName == upgrades.Upgrade2_27_0.UpgradeName
+				if u.FlatStore != nil {
+					retiringInertStores = len(changes.Deleted) != 0
+				}
 				app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes))
 				break
 			}
 		}
 	}
 
-	// Leave retired stores unmounted. The next commit excludes their roots
-	// without scanning historical keys. Only the scheduled v2.27 plan permits this
-	// transition. The old physical trees remain until a clean restore.
+	// Check the committed layout before the loader stages any deletions.
 	ms, ok := app.CommitMultiStore().(interface {
 		LastCommitID() storetypes.CommitID
 		GetCommitInfo(int64) (*storetypes.CommitInfo, error)
@@ -147,9 +162,24 @@ func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 	if err != nil {
 		panic(err)
 	}
+	if retiringInertStores && onFlat && activation != nil && upgradeInfo.Height == last+1 {
+		var names []string
+		for _, store := range info.StoreInfos {
+			names = append(names, store.Name)
+		}
+		if err := activation.ValidateFlatLayout(names); err != nil {
+			panic(err)
+		}
+	}
 	detached := 0
 	for _, store := range info.StoreInfos {
 		if mounted[store.Name] != nil {
+			continue
+		}
+		// Export and rollback have no chain ID. Preserve the IAVL layout
+		// for them without authorizing a switch from a file on disk.
+		if offline && !onFlat && !retiringInertStores && slices.Contains(retired, store.Name) {
+			app.MountStore(storetypes.NewKVStoreKey(store.Name), storetypes.StoreTypeIAVL)
 			continue
 		}
 		if onFlat && !retiringInertStores && upgradeInfo.Height == last+1 && !slices.Contains(retired, store.Name) &&
@@ -163,7 +193,15 @@ func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 		}
 		if store.Name == deprecatedIBCFeeStoreKey {
 			empty := sha256.Sum256(nil)
-			if !bytes.Equal(store.CommitId.Hash, empty[:]) {
+			if onFlat {
+				found, err := flat.HasLiveRecords(store.Name)
+				if err != nil {
+					panic(err)
+				}
+				if found {
+					panic("feeibc must be empty before retirement")
+				}
+			} else if !bytes.Equal(store.CommitId.Hash, empty[:]) {
 				panic("feeibc must be empty before retirement")
 			}
 		}
