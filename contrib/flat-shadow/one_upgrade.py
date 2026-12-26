@@ -16,7 +16,7 @@ consensus has saved it, and one starts only when the others are past U. A second
 repeats this from the same halted homes with the nodes swapped, so that both stops hit
 both databases.
 
-A failed check is recorded and the run goes on. The exit code is then nonzero.
+Failed checks accumulate. An unexpected query error stops the run. Either gives a nonzero exit.
 """
 import argparse
 import base64
@@ -117,7 +117,10 @@ def private(nets):
 
 
 def interrupted_copy(log):
-    return "phase=copy" in log and not any(marker in log for marker in (
+    counts = re.findall(r"\bphase=copy\b.*\brecords=(\d+)\b.*\btotal=(\d+)\b", log)
+    if not counts or any(int(done) >= int(total) for done, total in counts):
+        return False
+    return not any(marker in log for marker in (
         "phase=verify", SWITCHED, "starting node with ABCI", VOTED, COMPARED))
 
 
@@ -143,7 +146,8 @@ def stopped_in_u(net):
     net.start_node(env={"FAIL_TEST_INDEX": "2"})
     net.node.wait(180)
     before, stopped, _ = net.output().partition(STOPPED)
-    return lab.check(bool(stopped) and verified_handoff(before), f"{net.signer} stopped inside U after verified handoff")
+    lab.check(bool(stopped) and verified_handoff(before), f"{net.signer} stopped inside U after verified handoff")
+    return before
 
 
 def turn(nets, U, name, answers):
@@ -151,7 +155,7 @@ def turn(nets, U, name, answers):
     begin = time.monotonic()
     plain.start_node()
     killed_at_import(imports)
-    verified_in_u = stopped_in_u(in_u)
+    before_stop = stopped_in_u(in_u)
     lab.check(plain.height() <= U, "no block after U with one of four validators")
     for net in (imports, in_u):
         net.start_node()
@@ -184,8 +188,10 @@ def turn(nets, U, name, answers):
                   f"{net.signer} has flat.db only")
         same_answers(net, answers, "after its index")
         log = net.output()
-        lab.check(VOTED in log and verified_handoff(log, reuse=net is in_u and verified_in_u),
+        lab.check(VOTED in log and verified_handoff(log, reuse=net is in_u),
                   f"{net.signer} verified its import, then voted")
+        if net is in_u:
+            log = before_stop + log
         lab.check(0 <= log.find(COMPARED) < log.find(REMOVED), f"{net.signer} compared, then removed application.db")
     for h in (U - 1, U):
         sums = [bank_hash(n, h) for n in nets]

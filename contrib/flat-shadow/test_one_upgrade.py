@@ -11,7 +11,7 @@ class UpgradeChecks(unittest.TestCase):
     def test_kill_during_copy(self):
         copy = "flat import phase=copy records=1 total=2\n"
         self.assertTrue(upgrade.interrupted_copy(copy))
-        for later in ("phase=verify", upgrade.SWITCHED, "starting node with ABCI", upgrade.VOTED):
+        for later in ("phase=copy records=2 total=2", "phase=verify", upgrade.SWITCHED, "starting node with ABCI", upgrade.VOTED):
             self.assertFalse(upgrade.interrupted_copy(copy + later), later)
 
     def test_verification_before_vote(self):
