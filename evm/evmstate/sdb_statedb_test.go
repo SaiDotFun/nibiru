@@ -751,3 +751,23 @@ func (s *Suite) TestSetStateAndSetTransientState() {
 	s.Equal(v2, sdb.GetCommittedState(taddr, k2), "expect k2 -> v2")
 	s.Equal(evm.EmptyHash, sdb.GetCommittedState(taddr, k3), "expect k3 -> empty (transient)")
 }
+
+// A transient slot that is cleared after a snapshot reads as zero, also after
+// more snapshots. Only a revert brings the old value back.
+func (s *Suite) TestClearedTransientStateReadsZero() {
+	key, value := common.Hash{31: 1}, common.Hash{31: 2}
+	deps := evmtest.NewTestDeps()
+	sdb := deps.NewStateDB()
+
+	sdb.SetTransientState(taddr, key, value)
+	snapshot := sdb.Snapshot()
+	s.Equal(value, sdb.GetTransientState(taddr, key))
+
+	sdb.SetTransientState(taddr, key, common.Hash{})
+	s.Equal(common.Hash{}, sdb.GetTransientState(taddr, key))
+	sdb.Snapshot()
+	s.Equal(common.Hash{}, sdb.GetTransientState(taddr, key))
+
+	sdb.RevertToSnapshot(snapshot)
+	s.Equal(value, sdb.GetTransientState(taddr, key))
+}
