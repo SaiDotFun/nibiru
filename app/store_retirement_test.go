@@ -34,7 +34,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	db := tmdb.NewMemDB()
 	opts := retirementOptions(t.TempDir())
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
-	plan := upgrades.Upgrade2_27_0
+	plan := upgrades.Upgrade3_0_0
 	names := plan.StoreUpgrades.Deleted
 	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant"}, names)
 	previous := app.Upgrades
@@ -119,8 +119,8 @@ func TestDisabledAuthzRoutesWithoutStore(t *testing.T) {
 }
 
 func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
-	retirement := upgrades.Handler_v2_27{}
-	plan := upgrades.Upgrade2_27_0
+	retirement := upgrades.Handler_v3_0{}
+	plan := upgrades.Upgrade3_0_0
 	for _, tc := range []struct {
 		name        string
 		stores      []string

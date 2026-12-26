@@ -111,8 +111,8 @@ func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 		for _, u := range Upgrades {
 			if upgradeInfo.Name == u.UpgradeName {
 				changes = u.StoreUpgrades
-				_, isV227 := u.Handler.(upgrades.Handler_v2_27)
-				retiringInertStores = isV227 && u.UpgradeName == upgrades.Upgrade2_27_0.UpgradeName
+				_, isV3 := u.Handler.(upgrades.Handler_v3_0)
+				retiringInertStores = isV3 && u.UpgradeName == upgrades.Upgrade3_0_0.UpgradeName
 				app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes))
 				break
 			}
@@ -120,7 +120,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 	}
 
 	// Leave retired stores unmounted. The next commit excludes their roots
-	// without scanning historical keys. Only the scheduled v2.27 plan permits this
+	// without scanning historical keys. Only the scheduled v3.0.0 plan permits this
 	// transition. The old physical trees remain until a clean restore.
 	ms, ok := app.CommitMultiStore().(interface {
 		LastCommitID() storetypes.CommitID
@@ -133,7 +133,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders(flatSuccessor bool) {
 	mounted := ms.StoreKeysByName()
 	// Keep the retired prefixes reserved on subsequent restarts, even
 	// when a different upgrade is scheduled.
-	retired := upgrades.Handler_v2_27{}.RetiredStoreNames()
+	retired := upgrades.Handler_v3_0{}.RetiredStoreNames()
 	for _, name := range retired {
 		if mounted[name] != nil {
 			panic(fmt.Sprintf("retired store %s is still mounted", name))

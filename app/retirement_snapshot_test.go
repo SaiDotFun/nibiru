@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -40,6 +41,15 @@ func TestRetirementSnapshotWithUpgradeMigration(t *testing.T) {
 // Return the upgraded node and an independent IAVL control restored from its snapshot.
 func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app.NibiruApp, *app.NibiruApp, tmproto.Header) {
 	t.Helper()
+	// Keep the IAVL snapshot control independent of the public flat switch.
+	saved := app.Upgrades
+	app.Upgrades = slices.Clone(saved)
+	defer func() { app.Upgrades = saved }()
+	for i, u := range app.Upgrades {
+		if u.UpgradeName == upgrades.Upgrade3_0_0.UpgradeName {
+			app.Upgrades[i].FlatStore = nil
+		}
+	}
 	open := func(db tmdb.DB, home string) *app.NibiruApp {
 		t.Helper()
 		store, err := snapshots.NewStore(tmdb.NewMemDB(), t.TempDir())
@@ -48,7 +58,7 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 			baseapp.SetSnapshot(store, snapshottypes.NewSnapshotOptions(0, 2)))
 	}
 	src := app.NewNibiruApp(log.NewNopLogger(), sourceDB, nil, false, retirementOptions(sourceHome))
-	retire := upgrades.Upgrade2_27_0
+	retire := upgrades.Upgrade3_0_0
 	var legacy []storetypes.StoreKey
 	for _, name := range retire.StoreUpgrades.Deleted {
 		key := storetypes.NewKVStoreKey(name)
@@ -159,7 +169,7 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 		require.Equal(t, original.Admin, info.Admin)
 		code := a.WasmKeeper.GetCodeInfo(ctx, info.CodeID)
 		require.NotNil(t, code)
-		require.Equal(t, upgrade.ContractWasmV227SHA256, hex.EncodeToString(code.CodeHash))
+		require.Equal(t, upgrade.ContractWasmV3SHA256, hex.EncodeToString(code.CodeHash))
 		require.Equal(t, access, code.InstantiateConfig)
 		_, pending := a.UpgradeKeeper.GetUpgradePlan(ctx)
 		require.False(t, pending)
@@ -204,9 +214,9 @@ func TestRetirementRejectsBootstrapContract(t *testing.T) {
 	versions := k.GetModuleVersionMap(ctx)
 	versions["authz"] = 2
 	k.SetModuleVersionMap(ctx, versions)
-	plan := upgrades.Upgrade2_27_0
+	plan := upgrades.Upgrade3_0_0
 	h := plan.Handler.Handler(a.ModuleManager, a.Configurator(), &a.PublicKeepers)
 	_, err := h(ctx, upgradetypes.Plan{Name: plan.UpgradeName}, versions)
-	require.ErrorContains(t, err, upgrade.ContractWasmV227SHA256)
+	require.ErrorContains(t, err, upgrade.ContractWasmV3SHA256)
 	require.Equal(t, versions, k.GetModuleVersionMap(ctx))
 }

@@ -3,6 +3,7 @@ package upgrades
 import (
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"github.com/NibiruChain/nibiru/v2/app/keepers"
 	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -12,33 +13,38 @@ import (
 	upgrade "github.com/NibiruChain/nibiru/v2/x/upgrade"
 )
 
-// Upgrade2_27_0 retires four stores and their contract-owned module versions.
-var Upgrade2_27_0 = Upgrade{
-	UpgradeName: "v2.27.0",
-	Handler:     Handler_v2_27{},
+// Upgrade3_0_0 retires four stores and their contract-owned module versions.
+var Upgrade3_0_0 = Upgrade{
+	UpgradeName: "v3.0.0",
+	Handler:     Handler_v3_0{},
+	FlatStore: &FlatActivation{
+		ChainIDs: []string{"cataclysm-1", "nibiru-testnet-2"},
+		// Import the full layout before the first flat block retires four stores.
+		Stores: strings.Fields("08-wasm acc authz bank capability consensus crisis devgas distribution epochs evidence evm feegrant feeibc gov ibc icacontroller icahost inflation oracle params slashing staking sudo tokenfactory transfer upgrade wasm"),
+	},
 	StoreUpgrades: store.StoreUpgrades{
-		Deleted: Handler_v2_27{}.RetiredStoreNames(),
+		Deleted: Handler_v3_0{}.RetiredStoreNames(),
 	},
 }
 
-// Handler_v2_27 runs standard migrations after the loader detaches the stores.
-type Handler_v2_27 struct{}
+// Handler_v3_0 runs standard migrations after the loader detaches the stores.
+type Handler_v3_0 struct{}
 
 // Handler removes only the version records reviewed for this upgrade.
 // Each of these module names happens to equal its store name.
-func (h Handler_v2_27) Handler(mm *module.Manager, cfg module.Configurator, k *keepers.PublicKeepers) upgradetypes.UpgradeHandler {
+func (h Handler_v3_0) Handler(mm *module.Manager, cfg module.Configurator, k *keepers.PublicKeepers) upgradetypes.UpgradeHandler {
 	return func(ctx sdk.Context, _ upgradetypes.Plan, from module.VersionMap) (module.VersionMap, error) {
 		addr, ok := k.UpgradeKeeper.ContractAddr(ctx)
 		if !ok {
-			return nil, fmt.Errorf("v2.27 requires an active x-upgrade contract")
+			return nil, fmt.Errorf("v3.0.0 requires an active x-upgrade contract")
 		}
 		info := k.WasmKeeper.GetContractInfo(ctx, addr)
 		if info == nil {
 			return nil, fmt.Errorf("missing x-upgrade contract at %s", addr)
 		}
 		code := k.WasmKeeper.GetCodeInfo(ctx, info.CodeID)
-		if code == nil || hex.EncodeToString(code.CodeHash) != upgrade.ContractWasmV227SHA256 {
-			return nil, fmt.Errorf("v2.27 requires x-upgrade checksum %s at %s, found code ID %d", upgrade.ContractWasmV227SHA256, addr, info.CodeID)
+		if code == nil || hex.EncodeToString(code.CodeHash) != upgrade.ContractWasmV3SHA256 {
+			return nil, fmt.Errorf("v3.0.0 requires x-upgrade checksum %s at %s, found code ID %d", upgrade.ContractWasmV3SHA256, addr, info.CodeID)
 		}
 		versions, err := mm.RunMigrations(ctx, cfg, from)
 		if err != nil {
@@ -61,6 +67,6 @@ func (h Handler_v2_27) Handler(mm *module.Manager, cfg module.Configurator, k *k
 
 // RetiredStoreNames returns a fresh slice so plan edits cannot change the
 // expected layout. Old databases may still contain these prefixes.
-func (Handler_v2_27) RetiredStoreNames() []string {
+func (Handler_v3_0) RetiredStoreNames() []string {
 	return []string{"authz", "devgas", "feeibc", "feegrant"}
 }
