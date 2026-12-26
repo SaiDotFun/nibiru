@@ -33,10 +33,19 @@ func (u Upgrade) ValidateFlatLayout(stores []string) error {
 		return fmt.Errorf("incomplete flat activation %q", u.UpgradeName)
 	}
 	changes := u.StoreUpgrades
-	if len(changes.Added)+len(changes.Deleted)+len(changes.Renamed) != 0 {
+	var deleted []string
+	if u.UpgradeName == "v3.0.0" {
+		deleted = []string{"authz", "devgas", "feeibc", "feegrant"}
+	}
+	if len(changes.Added)+len(changes.Renamed) != 0 || !slices.Equal(changes.Deleted, deleted) {
 		return fmt.Errorf("cannot change stores during flat upgrade")
 	}
 	want := slices.Clone(u.FlatStore.Stores)
+	for _, name := range deleted {
+		if !slices.Contains(want, name) {
+			return fmt.Errorf("missing retirement store %q before the switch", name)
+		}
+	}
 	got := slices.Clone(stores)
 	slices.Sort(want)
 	slices.Sort(got)
