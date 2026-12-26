@@ -1247,6 +1247,9 @@ func (s *Shadow) recoverUnreadable(ctx context.Context, active bool, activation 
 	if height == 0 && (active || source.last.Version == 0) {
 		return errors.New("no verified pre-upgrade state for flat recovery")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := checkPredecessor(checkReplay, height, source.last.Version); err != nil {
 		return err
 	}
