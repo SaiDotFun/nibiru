@@ -3,6 +3,7 @@
 package server
 
 import (
+	"encoding/binary"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,6 +28,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
@@ -175,6 +178,19 @@ func heights(t *testing.T, ctx *sdkserver.Context) (got [3]int64) {
 		got[1], got[2] = state.LastBlockHeight, blocks.Height()
 	})
 	return got
+}
+
+func TestRollbackBeforeFirstFlatCommit(t *testing.T) {
+	ctx := flatNode(t, 3, 3, 1)
+	data := ctx.Config.DBDir()
+	db, err := dbm.NewDB("flat", dbm.PebbleDBBackend, data)
+	require.NoError(t, err)
+	// The switch is recorded for block 4, but its commit is still missing.
+	require.NoError(t, db.SetSync(flat.MetaKey("switch/height"), binary.BigEndian.AppendUint64(nil, 4)))
+	require.NoError(t, db.DeleteSync(multi.ActiveKey()))
+	require.NoError(t, db.Close())
+	require.ErrorContains(t, rollbackFlat(ctx, nil, data, true), "before the first flat block commits")
+	require.Equal(t, [3]int64{3, 3, 4}, heights(t, ctx))
 }
 
 func TestRollbackOnTheFlatStore(t *testing.T) {

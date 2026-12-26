@@ -171,7 +171,9 @@ func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
 			} else {
 				db, stop = open("default")
 			}
-			held, err := n.app.CommitMultiStore().(*historyStore).FrozenView(1)
+			store := n.app.CommitMultiStore().(*historyStore)
+			require.EqualValues(t, last, store.ReplayBaseHeight())
+			held, err := store.FrozenView(1)
 			require.NoError(t, err)
 			n.blocks(1)
 			require.DirExists(t, filepath.Join(n.dir, "application.db"), "the repair tree stays until comparison passes")
@@ -229,6 +231,7 @@ func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
 			}, time.Minute, 100*time.Millisecond, "worker did not finish")
 			require.NoDirExists(t, filepath.Join(n.dir, "application.db"))
 			require.NoDirExists(t, filepath.Join(n.dir, releasedName))
+			require.Zero(t, store.ReplayBaseHeight())
 			require.Equal(t, want, n.stateAt(1))
 			require.Equal(t, id, n.app.LastCommitID())
 			require.Equal(t, wantU, n.stateAt(last+1))
@@ -271,6 +274,7 @@ func TestOldDBReopens(t *testing.T) {
 			frozen, err := OpenFrozen(dir)
 			require.NoError(t, err)
 			old := &oldDB{dataDir: dir, db: frozen}
+			old.replayBase.Store(10)
 			it, err := old.Iterator(nil, nil)
 			require.NoError(t, err)
 			reopened := make(chan error, 1)
@@ -284,6 +288,7 @@ func TestOldDBReopens(t *testing.T) {
 			require.Empty(t, reopened)
 			require.NoError(t, it.Close())
 			require.NoError(t, <-reopened)
+			require.Zero(t, old.replayBase.Load())
 			_, err = openSource(old, log.NewNopLogger())
 			require.ErrorContains(t, err, "has released heights")
 			require.NoError(t, old.Delete([]byte("k")))

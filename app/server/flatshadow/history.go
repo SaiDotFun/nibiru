@@ -117,6 +117,12 @@ func attachHistory(db dbm.DB, dataDir string, operations int) (dbm.DB, error) {
 	if err != nil {
 		return nil, errors.Join(err, old.frozen.Close())
 	}
+	// Keep the replay window on read errors. Only a durable release ends it.
+	if first > 1 {
+		if released, err := source.Has([]byte(deletesKey)); err != nil || !released {
+			source.replayBase.Store(first - 1)
+		}
+	}
 	// The predecessor may have executed U or later blocks. The router still
 	// checks the U-1 commit against the source recorded in flat.
 	// The router validates the height and falls back to flat on error.
@@ -178,6 +184,11 @@ type historyStore struct {
 	*router.Store
 	db     withFrozen
 	logger log.Logger
+}
+
+// ReplayBaseHeight limits block pruning while the last IAVL state can repair flat.
+func (s *historyStore) ReplayBaseHeight() int64 {
+	return s.db.worker.source.replayBase.Load()
 }
 
 func (s *historyStore) Close() error {

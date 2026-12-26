@@ -113,6 +113,17 @@ func OpenStore(dataDir string, stateSync bool, logger log.Logger) (dbm.DB, error
 	return activeStore{database: db, worker: w, logger: logger}, nil
 }
 
+// AwaitingFirstBlock reports whether the switch is recorded but the
+// first flat block has yet to commit. Call it on a database from OpenStore.
+func AwaitingFirstBlock(db dbm.DB) (bool, error) {
+	first, err := flatswitch.Recorded(db.(pebbleBacked).DB())
+	if err != nil || first == 0 {
+		return false, err
+	}
+	latest, err := latestHeight(db)
+	return latest == first-1, err
+}
+
 var errMissingActivation = errors.New("flat commit has no activation or snapshot marker")
 
 // U writes the active marker with its commit. A pending import ends at

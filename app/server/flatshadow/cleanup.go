@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cockroachdb/pebble"
@@ -433,7 +434,8 @@ var errOldClosed = errors.New("the old application.db is closed")
 // oldDB is application.db after the switch. It is read-only until the cleanup
 // may start, and readers continue when that reopens it.
 type oldDB struct {
-	dataDir string
+	replayBase atomic.Int64
+	dataDir    string
 
 	mu        sync.RWMutex
 	db        dbm.DB
@@ -467,7 +469,11 @@ func (o *oldDB) allowDeletes(ctx context.Context) error {
 	if err := o.reopenWritable(ctx); err != nil {
 		return err
 	}
-	return o.SetSync([]byte(deletesKey), []byte{1})
+	if err := o.SetSync([]byte(deletesKey), []byte{1}); err != nil {
+		return err
+	}
+	o.replayBase.Store(0)
+	return nil
 }
 
 func (o *oldDB) reopenWritable(ctx context.Context) error {
@@ -531,7 +537,11 @@ func (o *oldDB) remove(ctx context.Context, raw *pebble.DB) error {
 		if err := os.Rename(o.path(), dst); err != nil {
 			return err
 		}
-		return syncDir(o.dataDir)
+		if err := syncDir(o.dataDir); err != nil {
+			return err
+		}
+		o.replayBase.Store(0)
+		return nil
 	})
 	if err != nil {
 		return err

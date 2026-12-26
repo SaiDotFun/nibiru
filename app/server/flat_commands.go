@@ -101,6 +101,11 @@ func rollbackFlatApp(
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	if pending, err := flatshadow.AwaitingFirstBlock(db); err != nil {
+		return err
+	} else if pending {
+		return errors.New("cannot roll back an imported store before the first flat block commits")
+	}
 	ctx.Viper.Set(flatshadow.StoreFlag, true) // newApp chooses the store by it
 	app := newApp(ctx.Logger, db, nil, ctx.Viper)
 	closeStore, err := flatshadow.CloseStore(app)
