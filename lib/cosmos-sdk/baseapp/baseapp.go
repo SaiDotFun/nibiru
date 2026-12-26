@@ -146,6 +146,9 @@ type BaseApp struct { //nolint: maligned
 	// recovery handler for app.runTx method
 	runTxRecoveryMiddleware recoveryMiddleware
 
+	// called when a machine failure stops the node
+	onMachineFailure func(error)
+
 	// trace set will return full stack traces for errors in ABCI Log field
 	trace bool
 

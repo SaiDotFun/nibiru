@@ -102,7 +102,7 @@ func TestASwitchThatIsAlreadyDueStopsTheNode(t *testing.T) {
 	require.Equal(t, failed, trial.orSwitch(failed))
 	close(trial.due)
 	require.Equal(t, sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}, trial.orSwitch(failed))
-	require.Equal(t, sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}, trial.waitForStop(nil, nil))
+	require.Equal(t, sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}, trial.waitForStop(nil, nil, nil))
 
 	// Only the switch is an exit code of the process. Signals exit with 0.
 	require.Equal(t, sdkserver.ErrorCode{Code: 75}, stagedExit(&cobra.Command{}, sdkserver.ErrorCode{Code: 75}))

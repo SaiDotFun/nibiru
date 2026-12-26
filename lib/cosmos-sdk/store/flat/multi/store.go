@@ -60,6 +60,8 @@ type Store struct {
 
 	// block holds the writes since the loaded height, on a reader pinned there.
 	block atomic.Pointer[delta.Block]
+	// readFailure is the first failed read of the working state.
+	readFailure atomic.Pointer[error]
 	// summaries are those of the loaded height.
 	summaries map[string]lthash.Summary
 	// prepared is the result of the last prepare call.
@@ -202,6 +204,22 @@ func (s *Store) CacheWrapWithTrace(io.Writer, types.TraceContext) types.CacheWra
 	return s.CacheWrap()
 }
 
+// failRead panics, as a store does on a failed read, and records the failure for
+// TakeReadFailure, because callers can recover the panic.
+func (s *Store) failRead(err error) {
+	s.readFailure.CompareAndSwap(nil, &err)
+	panic(err)
+}
+
+// TakeReadFailure returns the first failed read of the working state since the
+// last call, or nil. Reads of past heights are not recorded.
+func (s *Store) TakeReadFailure() error {
+	if err := s.readFailure.Swap(nil); err != nil {
+		return *err
+	}
+	return nil
+}
+
 // CacheMultiStore branches the working state.
 func (s *Store) CacheMultiStore() types.CacheMultiStore {
 	return s.branch(func(_ types.StoreKey, store types.KVStore) types.KVStore { return store })
@@ -266,7 +284,7 @@ func (s *Store) prepare() *prepared {
 	version := s.nextVersion()
 	net, err := s.block.Load().Prepare(version)
 	if err != nil {
-		panic(err)
+		s.failRead(err)
 	}
 	if s.prepared != nil && sameDelta(s.prepared.delta, net) {
 		return s.prepared

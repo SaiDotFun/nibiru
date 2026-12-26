@@ -161,5 +161,12 @@ func TestStopSignalDuringStartup(t *testing.T) {
 	sigs := make(chan os.Signal, 1)
 	sigs <- syscall.SIGTERM
 	trial := newStagedTrial()
-	require.Equal(t, sdkserver.ErrorCode{Code: 128 + int(syscall.SIGTERM)}, trial.waitForStop(nil, sigs))
+	require.Equal(t, sdkserver.ErrorCode{Code: 128 + int(syscall.SIGTERM)}, trial.waitForStop(nil, nil, sigs))
+}
+
+func TestRefusedBlockStopsProcess(t *testing.T) {
+	want := errors.New("restart the node to run block 3")
+	refused := make(chan error, 1)
+	refused <- want
+	require.Equal(t, want, newStagedTrial().waitForStop(nil, refused, nil))
 }

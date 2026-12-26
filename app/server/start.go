@@ -499,6 +499,16 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		defer func() { _ = closeStore() }()
 	}
 	defer app.Close() // after the node or server stops, before the database closes
+
+	refused := make(chan error, 1) // a block that this machine could not run
+	if a, ok := app.(interface{ SetMachineFailureHandler(func(error)) }); ok {
+		a.SetMachineFailureHandler(func(err error) {
+			select {
+			case refused <- err:
+			default: // the process is stopping already
+			}
+		})
+	}
 	if err := warmWasmCache(app, home); err != nil {
 		return err
 	}
@@ -773,7 +783,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	// we do not need to start Rosetta or handle any Tendermint related processes.
 	if gRPCOnly {
 		// wait for signal capture and gracefully return
-		return trial.waitForStop(nil, sigs)
+		return trial.waitForStop(nil, nil, sigs)
 	}
 
 	var rosettaSrv crgserver.Server
@@ -825,7 +835,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
 	}
-	return trial.waitForStop(flatshadow.ComparisonFailure(db), sigs)
+	return trial.waitForStop(flatshadow.ComparisonFailure(db), refused, sigs)
 }
 
 // OpenIndexerDB opens the custom eth indexer db, using the same db backend as the main app

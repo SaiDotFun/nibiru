@@ -183,9 +183,11 @@ func (trial stagedTrial) orSwitch(err error) error {
 
 // waitForStop waits for SIGINT, SIGTERM or the switch to the flat store, which
 // is a clean stop with an exit code of its own.
-func (trial stagedTrial) waitForStop(failure <-chan error, sigs <-chan os.Signal) error {
+func (trial stagedTrial) waitForStop(failure, refused <-chan error, sigs <-chan os.Signal) error {
 	select {
 	case err := <-failure:
+		return err
+	case err := <-refused:
 		return err
 	case s := <-sigs:
 		return sdkserver.ErrorCode{Code: int(s.(syscall.Signal)) + 128}
