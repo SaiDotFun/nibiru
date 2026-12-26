@@ -404,7 +404,7 @@ where
         checksum: &Checksum,
     ) -> VmResult<CachedModule> {
         let limit = Some(self.instance_memory_limit);
-        if let Some(cached) = cache.fs_cache.load(checksum, limit)? {
+        if let Ok(Some(cached)) = cache.fs_cache.load(checksum, limit) {
             cache.stats.hits_fs_cache =
                 cache.stats.hits_fs_cache.saturating_add(1);
             return Ok(cached);
@@ -413,26 +413,31 @@ where
         let wasm = self.load_wasm_with_path(&cache.wasm_path, checksum)?;
         cache.stats.misses = cache.stats.misses.saturating_add(1);
         let compiled = compile_module(&wasm)?;
-        if let Err(err) = cache.fs_cache.store(checksum, &compiled) {
-            let _ = writeln!(
-                std::io::stderr(),
-                "Could not cache Wasm module {checksum} on disk, using memory: {err}"
-            );
-            let bytes = compiled.serialize()?;
-            let size_estimate =
-                bytes.len() + crate::modules::engine_size_estimate();
-            let engine = make_runtime_engine(limit);
-            // Safety: these bytes came directly from our compiler in this call.
-            let module = unsafe { Module::deserialize(&engine, bytes)? };
-            return Ok(CachedModule {
-                module,
-                engine,
-                size_estimate,
-            });
+        let reload = cache
+            .fs_cache
+            .store(checksum, &compiled)
+            .and_then(|_| cache.fs_cache.load(checksum, limit));
+        match reload {
+            Ok(Some(cached)) => return Ok(cached),
+            Ok(None) => {}
+            Err(err) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Could not cache Wasm module {checksum} on disk, using memory: {err}"
+                );
+            }
         }
-        drop(compiled);
-        cache.fs_cache.load(checksum, limit)?.ok_or_else(|| {
-            VmError::generic_err("Could not reload the cached Wasm module")
+
+        // Only the runtime engine enforces the instance memory limit.
+        let bytes = compiled.serialize()?;
+        let size_estimate = bytes.len() + crate::modules::engine_size_estimate();
+        let engine = make_runtime_engine(limit);
+        // Safety: these bytes came directly from our compiler in this call.
+        let module = unsafe { Module::deserialize(&engine, bytes)? };
+        Ok(CachedModule {
+            module,
+            engine,
+            size_estimate,
         })
     }
 }
@@ -1606,7 +1611,9 @@ mod tests {
                 .unwrap();
             assert_eq!(cache.stats().hits_pinned_memory_cache, u32::from(pin));
             let result = test_hackatom_instance_execution(&mut instance);
-            (result, instance.get_gas_left())
+            let gas_left = instance.get_gas_left();
+            assert!(instance.allocate(TESTING_MEMORY_LIMIT.0 + 1).is_err());
+            (result, gas_left)
         };
         let expected = run(true, false);
         assert_eq!(run(false, false), expected);
