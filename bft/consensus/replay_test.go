@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,13 +69,41 @@ func TestMain(m *testing.M) {
 // and which ones we need the wal for - then we'd also be able to only flush the
 // wal writer when we need to, instead of with every message.
 
+// syncBuffer is a buffer that consensus goroutines can log to while a test
+// reads it.
+type syncBuffer struct {
+	mtx sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return b.buf.String()
+}
+
 func startNewStateAndWaitForBlock(
 	t *testing.T,
 	consensusReplayConfig *cfg.Config,
 	blockDB dbm.DB,
 	stateStore sm.Store,
 ) {
-	logger := log.TestingLogger()
+	// CI runs without -v, so keep the logs and print them only on failure.
+	var logs syncBuffer
+	defer func() {
+		if t.Failed() {
+			// The stacks show where the state is blocked if the logs just stop.
+			_ = pprof.Lookup("goroutine").WriteTo(&logs, 1)
+			t.Logf("restarted consensus state:\n%s", logs.String())
+		}
+	}()
+	logger := log.NewTMLogger(&logs)
 	state, _ := stateStore.LoadFromDBOrGenesisFile(consensusReplayConfig.GenesisFile())
 	privValidator := loadPrivValidator(consensusReplayConfig)
 	cs := newStateWithConfigAndBlockStore(
@@ -85,14 +115,19 @@ func startNewStateAndWaitForBlock(
 	)
 	cs.SetLogger(logger)
 
-	bytes, _ := os.ReadFile(cs.config.WalFile())
-	t.Logf("====== WAL: \n\r%X\n", bytes)
+	walBytes, _ := os.ReadFile(cs.config.WalFile())
+	t.Logf("====== WAL: \n\r%X\n", walBytes)
 
 	err := cs.Start()
 	require.NoError(t, err)
 	defer func() {
 		if err := cs.Stop(); err != nil {
 			t.Error(err)
+		}
+		// The next crash reuses this WAL path, so let the last write finish. A
+		// stalled state may never exit, so do not wait for it after a failure.
+		if !t.Failed() {
+			cs.Wait()
 		}
 	}()
 
@@ -216,6 +251,7 @@ LOOP:
 		select {
 		case err := <-walPanicked:
 			t.Logf("WAL panicked: %v", err)
+			abandonWAL(t, csWal, walFile)
 
 			// make sure we can make blocks after a crash
 			startNewStateAndWaitForBlock(t, consensusReplayConfig, blockDB, stateStore)
@@ -232,6 +268,19 @@ LOOP:
 			t.Fatal("WAL did not panic for 10 seconds (check the log)")
 		}
 	}
+}
+
+// abandonWAL stops the WAL of a crashed state and drops the writes it still
+// buffered, as the end of a process would. Left running, its flush ticker
+// reopens the file by path and appends those writes to the WAL of a later
+// state.
+func abandonWAL(t *testing.T, wal WAL, walFile string) {
+	t.Helper()
+	onDisk, err := os.ReadFile(walFile)
+	require.NoError(t, err)
+	require.NoError(t, wal.Stop())
+	wal.Wait()
+	require.NoError(t, os.WriteFile(walFile, onDisk, 0o600))
 }
 
 // crashingWAL is a WAL which crashes or rather simulates a crash during Save

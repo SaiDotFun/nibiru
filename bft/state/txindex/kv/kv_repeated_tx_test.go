@@ -39,6 +39,7 @@ func TestSearchMatchesReceiptPosition(t *testing.T) {
 					{Key: "route", Value: "/old/route", Index: true},
 					{Key: "amount", Value: "1", Index: true},
 				}},
+				{Type: "legacy", Attributes: []abci.EventAttribute{{Key: "old", Value: "yes", Index: true}}},
 			})
 			second := txResultWithEvents([]abci.Event{
 				{Type: "transfer", Attributes: []abci.EventAttribute{
@@ -49,12 +50,25 @@ func TestSearchMatchesReceiptPosition(t *testing.T) {
 					{Key: "other", Value: "x", Index: true},
 					{Key: "amount", Value: "3", Index: true},
 				}},
+				{Type: "legacy", Attributes: []abci.EventAttribute{{Key: "new", Value: "yes", Index: true}}},
 			})
 			test.write(t, idx, first, second)
 			hash := types.Tx(first.Tx).Hash()
 			hashPredicate := fmt.Sprintf("tx.hash = '%X'", hash)
 
-			// Older nodes did not append an event sequence to the key.
+			// Older nodes did not append an event sequence to the key, so
+			// replace the keys written for the legacy events.
+			var sequenced [][]byte
+			it, err := db.IteratePrefix(store, []byte("legacy."))
+			require.NoError(t, err)
+			for ; it.Valid(); it.Next() {
+				sequenced = append(sequenced, it.Key())
+			}
+			require.NoError(t, it.Close())
+			require.Len(t, sequenced, 2)
+			for _, key := range sequenced {
+				require.NoError(t, store.Delete(key))
+			}
 			for _, legacy := range []struct {
 				name   string
 				result *abci.TxResult
