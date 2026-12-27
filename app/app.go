@@ -204,6 +204,8 @@ type NibiruApp struct {
 	EvmMempool        *evm.Mempool
 	wasmVM            *wasmvm.VM
 	newWasmVM         func(string) (*wasmvm.VM, error)
+	// ignoredWasmCacheSize is a configured memory cache size below the minimum, or 0.
+	ignoredWasmCacheSize uint32
 
 	// keys to access the substores
 	keys  map[string]*storetypes.KVStoreKey
@@ -448,6 +450,7 @@ func NewNibiruApp(
 	// InitChainer seeds the complete version map for both explicitly wired and
 	// depinject modules before InitGenesis.
 	app.SetInitChainer(app.InitChainer)
+	app.SetBeginBlocker(app.BeginBlocker)
 
 	// initialize custom antehandler
 	app.SetAnteHandler(NewAnteHandler(app.AppKeepers, ante.AnteHandlerOptions{
@@ -509,7 +512,22 @@ func (app *NibiruApp) Name() string { return app.BaseApp.Name() }
 
 // BeginBlocker application updates every begin block
 func (app *NibiruApp) BeginBlocker(ctx sdk.Context, req sdk.RequestBeginBlock) sdk.ResponseBeginBlock {
+	if ctx.BlockHeight()%wasmCacheWarningBlocks == 0 {
+		app.warnWasmCacheSize()
+	}
 	return app.ModuleManager.BeginBlock(ctx, req)
+}
+
+// wasmCacheWarningBlocks is about one hour of blocks.
+const wasmCacheWarningBlocks = 5000
+
+// warnWasmCacheSize tells the operator that the node ignores a memory cache size
+// below the minimum.
+func (app *NibiruApp) warnWasmCacheSize() {
+	if app.ignoredWasmCacheSize != 0 {
+		app.Logger().Error("wasm.memory_cache_size is below the minimum and is ignored. Update app.toml",
+			"configured_mib", app.ignoredWasmCacheSize, "used_mib", wasmtypes.MinMemoryCacheSize)
+	}
 }
 
 // EndBlocker application updates every end block
