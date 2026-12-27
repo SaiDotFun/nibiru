@@ -67,7 +67,7 @@ func TestFailedReadRefusesBlock(t *testing.T) {
 		})
 		node.SetEndBlocker(func(ctx sdk.Context, req sdk.RequestEndBlock) (res sdk.ResponseEndBlock) {
 			broken.Store(part == "end" || part == "recovered end")
-			defer broken.Store(false)
+			defer func() { broken.Store(part == "hash") }()
 			if part == "recovered end" { // as in x/consensus
 				defer func() { _ = recover() }()
 			}
@@ -123,7 +123,7 @@ func TestFailedReadRefusesBlock(t *testing.T) {
 
 	var want *abci.ResponseFinalizeBlock
 	// Every part starts from block 2, because nothing below commits block 3.
-	for _, part := range []string{"", "begin", "transaction", "end", "recovered end"} {
+	for _, part := range []string{"", "begin", "transaction", "end", "recovered end", "hash"} {
 		t.Run("fault in "+part, func(t *testing.T) {
 			failed.Store(0)
 			node, stop := open(fs, part)
@@ -146,6 +146,9 @@ func TestFailedReadRefusesBlock(t *testing.T) {
 			require.Equal(t, err, stopped)
 			require.Nil(t, res)
 			require.Positive(t, failed.Load())
+			if part == "recovered end" { // nothing reached the working state
+				require.Equal(t, node.LastCommitID().Hash, node.CommitMultiStore().(interface{ WorkingHash() []byte }).WorkingHash())
+			}
 			stop()
 
 			node, stop = open(disk, "")

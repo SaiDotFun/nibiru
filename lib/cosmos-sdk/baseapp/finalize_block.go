@@ -122,7 +122,8 @@ func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 
 	_ = app.takeMachineFailure() // of a transaction check before this block
 	defer func() {
-		// Without a recorded failure, a panic continues.
+		// Covers a panic and a failed read while hashing. Without a recorded
+		// failure, a panic continues.
 		if failure := app.takeMachineFailure(); failure != nil {
 			_ = recover()
 			res, err = nil, app.refuseBlock(req.Height, failure)
@@ -155,6 +156,9 @@ func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 	events = appendPhaseEvents(events, begin.Events, "BeginBlock")
 	events = appendPhaseEvents(events, end.Events, "EndBlock")
 
+	if failure := app.takeMachineFailure(); failure != nil {
+		return nil, app.refuseBlock(req.Height, failure)
+	}
 	// Move the cached changes into the working tree before hashing. Commit
 	// persists that tree and resets CheckTx state.
 	app.deliverState.ms.Write()
