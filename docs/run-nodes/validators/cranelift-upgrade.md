@@ -82,8 +82,9 @@ older height that the node keeps.
 
 After the upgrade the node compares the new database with the old one,
 converts the older heights that it keeps, and removes the old data by itself.
-It makes blocks and answers queries during that time. Do not delete or move
-`application.db` or `flat.db`.
+It makes blocks and answers queries during that time. With default pruning,
+`application.db` shrinks early but stays for about three days. Do not delete or
+move `application.db` or `flat.db`.
 
 ## Restore and Replay
 
