@@ -94,7 +94,7 @@ func (s abciServer) ApplySnapshotChunk(_ context.Context, req *abci.RequestApply
 
 // FinalizeBlock executes the decided transactions in order. Using the SDK's
 // block phases also preserves the order of file-stream notifications.
-func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBlock) (*abci.ResponseFinalizeBlock, error) {
+func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBlock) (res *abci.ResponseFinalizeBlock, err error) {
 	header := tmproto.Header{
 		ChainID: app.chainID, Height: req.Height, Time: req.Time,
 		AppHash: app.LastCommitID().Hash, NextValidatorsHash: req.NextValidatorsHash,
@@ -119,6 +119,16 @@ func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 	}
 	app.pendingABCICommit = true
 	app.checkStateMu.Unlock()
+
+	_ = app.takeMachineFailure() // of a transaction check before this block
+	defer func() {
+		// Covers a panic and a failed read while hashing. Without a recorded
+		// failure, a panic continues.
+		if failure := app.takeMachineFailure(); failure != nil {
+			_ = recover()
+			res, err = nil, app.refuseBlock(req.Height, failure)
+		}
+	}()
 
 	beginReq := sdk.RequestBeginBlock{
 		Hash: req.Hash, Header: header, LastCommitInfo: req.DecidedLastCommit, ByzantineValidators: req.Misbehavior,
@@ -146,6 +156,9 @@ func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 	events = appendPhaseEvents(events, begin.Events, "BeginBlock")
 	events = appendPhaseEvents(events, end.Events, "EndBlock")
 
+	if failure := app.takeMachineFailure(); failure != nil {
+		return nil, app.refuseBlock(req.Height, failure)
+	}
 	// Move the cached changes into the working tree before hashing. Commit
 	// persists that tree and resets CheckTx state.
 	app.deliverState.ms.Write()

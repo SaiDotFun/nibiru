@@ -508,6 +508,12 @@ type fallbackStore struct {
 
 func (s *fallbackStore) ReplayBaseHeight() int64 { return s.base }
 
+// BaseApp finds this method by its name, on the store that StoreOption sets.
+var (
+	_ interface{ TakeReadFailure() error } = (*fallbackStore)(nil)
+	_ interface{ TakeReadFailure() error } = (*historyStore)(nil)
+)
+
 // StoreOption makes a BaseApp use the flat store on a database from OpenStore.
 // Pass it to NewNibiruApp before the options that configure the store.
 func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {

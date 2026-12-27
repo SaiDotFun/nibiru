@@ -41,9 +41,11 @@ func (stagedTrial) start(*sdkserver.Context, types.Application, dbm.DB, string) 
 
 func (stagedTrial) orSwitch(err error) error { return err }
 
-func (stagedTrial) waitForStop(failure <-chan error, sigs <-chan os.Signal) error {
+func (stagedTrial) waitForStop(failure, refused <-chan error, sigs <-chan os.Signal) error {
 	select {
 	case err := <-failure:
+		return err
+	case err := <-refused:
 		return err
 	case s := <-sigs:
 		return sdkserver.ErrorCode{Code: int(s.(syscall.Signal)) + 128}
