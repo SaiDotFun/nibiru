@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -102,7 +103,9 @@ where
             if print_debug {
                 e.set_debug_handler(Some(Rc::new(RefCell::new(
                     |msg: &str, _info: DebugInfo<'_>| {
-                        eprintln!("{msg}");
+                        // Unlike eprintln, this does not panic if stderr is
+                        // full. A panic would fail the call or stop the node.
+                        let _ = writeln!(std::io::stderr(), "{msg}");
                     },
                 ))))
             }
@@ -578,6 +581,97 @@ mod tests {
             instance_options,
             memory_limit,
         )
+        .unwrap();
+    }
+
+    /// A contract's debug message must not change the result of the call or its
+    /// gas, also when the message cannot be read. Nodes choose for themselves
+    /// whether to print these messages.
+    #[test]
+    fn debug_message_does_not_change_the_call() {
+        // Regions hold offset, capacity and length, in this order.
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "env" "debug" (func $debug (param i32)))
+                (memory (export "memory") 48)
+                (func (export "interface_version_8"))
+                (func (export "instantiate") (param i32 i32 i32) (result i32) i32.const 0)
+                (func (export "allocate") (param i32) (result i32) i32.const 0)
+                (func (export "deallocate") (param i32))
+                (func (export "print") (param i32) (result i32)
+                    (call $debug (local.get 0))
+                    i32.const 7)
+                (data (i32.const 16) "\40\00\00\00\02\00\00\00\02\00\00\00")
+                (data (i32.const 32) "\40\00\00\00\01\00\20\00\01\00\20\00")
+                (data (i32.const 48) "\00\00\ff\ff\05\00\00\00\05\00\00\00")
+                (data (i32.const 64) "hi"))"#,
+        )
+        .unwrap();
+        for (case, region, printed) in [
+            ("valid message", 16, vec!["hi".to_string()]),
+            ("message over 2 MiB", 32, vec![]),
+            ("message outside of memory", 48, vec![]),
+            ("region outside of memory", u32::MAX - 64, vec![]),
+        ] {
+            let call = |handler: Option<Rc<RefCell<Vec<String>>>>| {
+                let mut instance = mock_instance(&wasm, &[]);
+                instance.unset_debug_handler();
+                if let Some(messages) = handler {
+                    instance.set_debug_handler(move |msg, _| {
+                        messages.borrow_mut().push(msg.to_string())
+                    });
+                }
+                let result = instance
+                    .call_function1("print", &[region.into()])
+                    .map(|value| value.unwrap_i32())
+                    .map_err(|err| err.to_string());
+                (result, instance.get_gas_left())
+            };
+            let messages = Rc::new(RefCell::new(vec![]));
+            let silent = call(None);
+            assert_eq!(silent.0, Ok(7), "{case}");
+            assert_eq!(call(Some(messages.clone())), silent, "{case}");
+            assert_eq!(*messages.borrow(), printed, "{case}");
+        }
+    }
+
+    /// Runs itself again with a stderr that cannot be written, as when the logs
+    /// of a node fill the disk.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn debug_message_works_with_full_stderr() {
+        const CHILD: &str = "DEBUG_MESSAGE_WITH_FULL_STDERR";
+        if std::env::var_os(CHILD).is_none() {
+            let full = std::fs::File::options()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let child =
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "debug_message_works_with_full_stderr",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, "1")
+                    .stderr(full)
+                    .output()
+                    .unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success(), "{stdout}");
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        // The mock instance prints debug messages.
+        let mut instance =
+            mock_instance_with_gas_limit(CYBERPUNK, 70_000_000_000_000);
+        let info = mock_info("caller", &[]);
+        call_execute::<_, _, _, Empty>(
+            &mut instance,
+            &mock_env(),
+            &info,
+            br#"{"debug":{}}"#,
+        )
+        .unwrap()
         .unwrap();
     }
 
