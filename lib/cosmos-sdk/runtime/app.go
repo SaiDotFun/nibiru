@@ -51,7 +51,8 @@ type App struct {
 	appConfig         *appv1alpha1.Config
 	// initChainer is the init chainer function defined by the app config.
 	// this is only required if the chain wants to add special InitChainer logic.
-	initChainer sdk.InitChainer
+	initChainer  sdk.InitChainer
+	beginBlocker sdk.BeginBlocker // set by an app that wraps BeginBlocker
 }
 
 // RegisterModules registers the provided modules with the module manager and
@@ -114,7 +115,9 @@ func (a *App) Load(loadLatest bool) error {
 
 	if len(a.config.BeginBlockers) != 0 {
 		a.ModuleManager.SetOrderBeginBlockers(a.config.BeginBlockers...)
-		a.SetBeginBlocker(a.BeginBlocker)
+		if a.beginBlocker == nil {
+			a.SetBeginBlocker(a.BeginBlocker)
+		}
 	}
 
 	if len(a.config.EndBlockers) != 0 {
@@ -209,6 +212,13 @@ func (a *App) DefaultGenesis() map[string]json.RawMessage {
 // GetStoreKeys returns all the stored store keys.
 func (a *App) GetStoreKeys() []storetypes.StoreKey {
 	return a.storeKeys
+}
+
+// SetBeginBlocker sets the begin blocker function. It wraps
+// `BaseApp.SetBeginBlocker` so that Load keeps a begin blocker set by an app.
+func (a *App) SetBeginBlocker(beginBlocker sdk.BeginBlocker) {
+	a.beginBlocker = beginBlocker
+	a.BaseApp.SetBeginBlocker(beginBlocker)
 }
 
 // SetInitChainer sets the init chainer function

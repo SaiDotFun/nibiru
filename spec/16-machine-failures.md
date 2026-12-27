@@ -58,9 +58,11 @@ the same block again.
 2. **Record the failure where it happens.** The store or keeper that sees the
    machine failure reports it to the application. Code above it can still
    recover the panic or handle the error, but cannot remove the record.
-3. **Check once, before writing state.** Method `FinalizeBlock` checks the
-   record before it writes the block's changes. It returns
-   `baseapp.RestartError`, which stops consensus at the last saved state.
+3. **Check before saving state.** Method `FinalizeBlock` checks the record
+   before anything of the block is saved to disk. It checks before it applies
+   the block's changes in memory, and again after it computes the app hash,
+   because that reads the database too. It returns `baseapp.RestartError`,
+   which stops consensus at the last saved state.
 4. **Stop only for a known machine failure.** The code must identify the cause,
    such as a failed read of the database or of a contract's stored bytecode. An
    unknown error stays a transaction failure. If unknown errors stopped nodes,
@@ -100,6 +102,7 @@ Every node reaches them in the same way.
   ask whether another node could get a different result. If so, record a machine
   failure.
 
-The Wasm cache follows rule 1. Rules 2 to 5 describe the design for the changes
+The Wasm cache follows rule 1 when a node runs a contract, but not yet when it
+stores a new one. That case and rules 2 to 5 describe the design for the changes
 that [this issue](https://github.com/SaiDotFun/nibiru/issues/3404) tracks. The
 status becomes `Implemented` when they land.

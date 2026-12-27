@@ -57,6 +57,7 @@ import (
 
 	sdkioerrors "cosmossdk.io/errors"
 
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
@@ -501,7 +502,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	defer app.Close() // after the node or server stops, before the database closes
 
 	refused := make(chan error, 1) // a block that this machine could not run
-	if a, ok := app.(interface{ SetMachineFailureHandler(func(error)) }); ok {
+	if a, ok := app.(machineFailureReporter); ok {
 		a.SetMachineFailureHandler(func(err error) {
 			select {
 			case refused <- err:
@@ -879,6 +880,14 @@ func openTraceWriter(traceWriterFile string) (w io.Writer, err error) {
 		0o600,
 	)
 }
+
+// machineFailureReporter is an application that refuses a block that this
+// machine could not run, and then needs the process to stop.
+type machineFailureReporter interface {
+	SetMachineFailureHandler(func(error))
+}
+
+var _ machineFailureReporter = (*baseapp.BaseApp)(nil)
 
 func warmWasmCache(app types.Application, home string) error {
 	warmer, ok := app.(interface {
