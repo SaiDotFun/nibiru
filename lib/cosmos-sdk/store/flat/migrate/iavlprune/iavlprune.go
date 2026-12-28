@@ -287,9 +287,12 @@ func (d *deleter) tree(store string, version, older int64) error {
 
 func (d *deleter) nodes(store string, hash []byte, older int64) error {
 	if d.Limiter != nil {
+		waiting := time.Now()
 		if err := d.Limiter.Wait(d.ctx); err != nil {
 			return err
 		}
+		// Waiting already gives the disk a rest. Charge only active work.
+		d.begun = d.begun.Add(time.Since(waiting))
 	}
 	key := append(prefix(store, 'n'), hash...)
 	raw, err := d.DB.Get(key)

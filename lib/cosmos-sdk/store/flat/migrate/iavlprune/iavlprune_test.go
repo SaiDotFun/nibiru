@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlnode"
@@ -303,4 +305,19 @@ func TestReleaseShrinksTheDatabase(t *testing.T) {
 			requireKept(t, db, states, 20, 25, true)
 		})
 	}
+}
+
+func TestAboveRestsOnlyForWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := dbm.NewMemDB()
+		// A restart finds a root whose node was already deleted.
+		require.NoError(t, db.Set(rootKey("bank", 2), make([]byte, hashSize)))
+		limiter := rate.NewLimiter(500, 1)
+		require.True(t, limiter.Allow())
+		r := Releaser{DB: db, Limiter: limiter, BeforeWrite: func() error { time.Sleep(time.Millisecond); return nil }}
+		start := time.Now()
+		require.NoError(t, r.Above(t.Context(), 1, 2, 2))
+		// Two milliseconds waiting for a token, one working and four resting.
+		require.Equal(t, 7*time.Millisecond, time.Since(start))
+	})
 }
