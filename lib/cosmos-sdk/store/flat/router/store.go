@@ -273,7 +273,17 @@ func invalid(err error) abci.ResponseQuery {
 func (s *Store) at(height int64) (reads, error) {
 	store, err := s.router.At(height)
 	if errors.Is(err, errReleased) {
-		return s.router.At(height)
+		store, err = s.router.At(height)
+	}
+	// Pruning can move flat coverage past the last IAVL height.
+	if errors.Is(err, ErrGap) {
+		cutoff, readErr := prune.Cutoff(s.db)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if height < cutoff {
+			return nil, fmt.Errorf("%w: %d", flat.ErrPruned, height)
+		}
 	}
 	return store, err
 }

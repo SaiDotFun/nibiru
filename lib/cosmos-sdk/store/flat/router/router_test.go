@@ -72,7 +72,7 @@ func TestRouterPinsOneStorePerRequest(t *testing.T) {
 	serves(10, "flat")
 	serves(7, "iavl")
 
-	// Pruning the flat store past the frozen one leaves heights nobody has.
+	// Neither source covers heights 11 and 12.
 	flatCov.First = 13
 	fails(12, ErrGap)
 	serves(10, "iavl")
