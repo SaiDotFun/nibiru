@@ -5,6 +5,7 @@ package live
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -139,6 +140,8 @@ func TestAuditResumeEvidence(t *testing.T) {
 			// another key in the gap before d may escape the comparison.
 			for _, key := range []string{"b\x00", "c", "d", "h", "z"} {
 				t.Run(key, func(t *testing.T) {
+					// Each confirmed difference invalidates the saved position.
+					(&auditProgress{db: f.flat, logger: logger, current: &storeAudit{auditPosition: *pos}}).save()
 					k := flat.LiveKey("wasm", []byte(key))
 					require.NoError(t, f.flat.Set(k, []byte("changed"), pebble.NoSync))
 					reads := countReads(f.db)
@@ -262,4 +265,36 @@ func TestAuditSaveFailureContinues(t *testing.T) {
 	require.Contains(t, logs.String(), "cannot save flat comparison progress")
 	require.Contains(t, logs.String(), `"continuing":true`)
 	require.EqualValues(t, 3, fixturePosition(t, f).Count)
+}
+
+func TestAuditConflictingDifferences(t *testing.T) {
+	f := auditFixture(t, dbm.PebbleDBBackend)
+	stopAudit(t, f, "wasm", "b")
+	for _, key := range []string{"a", "d"} {
+		require.NoError(t, f.flat.Set(flat.LiveKey("wasm", []byte(key)), []byte("different"), pebble.Sync))
+	}
+	check := func() error {
+		_, _, err := ResumeAudit(t.Context(), f.db, f.flat, 1, nil, log.NewNopLogger())
+		return err
+	}
+	require.ErrorContains(t, check(), "inconsistent reads")
+	var d *Difference
+	require.ErrorAs(t, check(), &d)
+	require.Equal(t, []byte("a"), d.Stores[0].Keys[0].Key)
+}
+
+func TestAuditTemporaryReadKeepsPosition(t *testing.T) {
+	f := auditFixture(t, dbm.PebbleDBBackend)
+	stopAudit(t, f, "wasm", "b")
+	before := fixturePosition(t, f)
+	temporary := errors.New("temporary read failure")
+	src := &hooked{Source: f.db, hook: func(n int64) error {
+		if n == 2 {
+			return temporary
+		}
+		return nil
+	}}
+	_, _, err := ResumeAudit(t.Context(), src, f.flat, 1, nil, log.NewNopLogger())
+	require.ErrorIs(t, err, temporary)
+	require.Equal(t, before, fixturePosition(t, f))
 }

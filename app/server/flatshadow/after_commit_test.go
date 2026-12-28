@@ -108,3 +108,65 @@ func TestComparisonFullPassAfterResumedReadError(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3, pending)
 }
+
+// Stop the independent pass while it confirms a difference in a store
+// that the initial comparison had already completed.
+type interruptConfirmation struct {
+	live.Source
+	cancel      context.CancelFunc
+	probingDone bool
+	reads       int
+}
+
+func (s *interruptConfirmation) Get(key []byte) ([]byte, error) {
+	if s.probingDone && bytes.HasPrefix(key, []byte("s/k:bank/r")) {
+		s.reads++
+		if s.reads == 2 {
+			s.cancel()
+			return nil, context.Canceled
+		}
+	}
+	return s.Source.Get(key)
+}
+
+func TestComparisonRestartAfterInterruption(t *testing.T) {
+	s, dir := comparisonStore(t, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.ErrorIs(t, s.checkImport(ctx, stopAtWasm{s.db.frozen, cancel}), context.Canceled)
+	raw := s.db.raw
+	{
+		old := retryInterval
+		retryInterval = time.Millisecond
+		defer func() { retryInterval = old }()
+		extra := flat.EncodeValue(flat.Value{Present: true, Bytes: []byte("extra")})
+		require.NoError(t, raw.Set(flat.HistoryKey("bank", []byte("extra"), 4), extra, pebble.Sync))
+		broken := flat.HistoryKey("wasm", []byte{0}, 4)
+		require.NoError(t, raw.Set(broken, []byte{0xff}, pebble.Sync))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		src := &interruptConfirmation{Source: s.db.frozen, cancel: cancel}
+		s.logger = onProbeFailure{s.logger, func() {
+			require.NoError(t, raw.Delete(broken, pebble.Sync))
+			src.probingDone = true
+		}}
+		require.Error(t, s.checkImport(ctx, src))
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		require.Equal(t, 2, src.reads)
+	}
+	require.NoError(t, s.db.Close())
+	s.logger = log.NewNopLogger()
+	db, err := OpenStore(dir, false, s.logger)
+	require.NoError(t, err)
+	both, err := WithRetainedHistory(db, dir)
+	require.NoError(t, err)
+	s.db = both.(withFrozen)
+	require.NoError(t, WaitForLiveCheck(t.Context(), db))
+	var diff *live.Difference
+	err = s.checkImport(t.Context(), s.db.frozen)
+	pending, readErr := prune.PendingComparison(s.db.raw)
+	require.NoError(t, readErr)
+	require.EqualValues(t, 3, pending, "comparison returned %v", err)
+	require.ErrorAs(t, err, &diff)
+	require.Equal(t, "bank", diff.Stores[0].Store)
+}

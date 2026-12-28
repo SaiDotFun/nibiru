@@ -90,7 +90,7 @@ func ResumeAudit(ctx context.Context, src Source, db *pebble.DB, height int64, r
 func auditImport(ctx context.Context, src Source, db *pebble.DB, height int64, retry func(string, AuditStatus), run *auditProgress) ([]byte, map[string]int64, error) {
 	raw, closer, err := db.Get(multi.SourceKey())
 	if err != nil {
-		return nil, nil, copyRead("import/source", err)
+		return nil, nil, run.copyError("import/source", err)
 	}
 	var info types.CommitInfo
 	if err := errors.Join(info.Unmarshal(raw), closer.Close()); err != nil {
@@ -127,6 +127,9 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 	height := expected.Version
 	roots, err := auditRoots(src, expected)
 	if err != nil && (errors.Is(err, flat.ErrCorrupt) || IsSourceCorruption(err)) {
+		if clearErr := run.discard(); clearErr != nil {
+			return nil, nil, clearErr
+		}
 		first := err
 		roots, err = auditRoots(src, expected)
 		if err != nil && err.Error() == first.Error() && (errors.Is(err, flat.ErrCorrupt) || IsSourceCorruption(err)) {
@@ -138,7 +141,7 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 	}
 	hashes, err := copiedHashes(db, height)
 	if err != nil {
-		return nil, nil, copyRead("commit info", err)
+		return nil, nil, run.copyError("commit info", err)
 	}
 	if retry != nil {
 		retry("", Resolved)
@@ -152,7 +155,7 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 	group.SetLimit(max(workers, 1))
 	ordered := slices.Sorted(maps.Keys(names))
 	var saved *auditPosition
-	if run != nil {
+	if run != nil && !run.discarded {
 		// A changed store list must go through normal difference confirmation.
 		if len(roots) == len(names) && len(hashes) == len(names) {
 			saved = loadPosition(db, expected, ordered)
@@ -193,7 +196,7 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 				}
 				a := &storeAudit{}
 				a.Store = name
-				if run != nil && len(unavailable) == 0 {
+				if run != nil && !run.discarded {
 					a.run = run
 					if start != nil {
 						a.auditPosition = *start
@@ -219,8 +222,13 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 				return a.Count, nil, nil
 			}
 			n, d, err := check(hashes, false, resume)
-			if retry != nil && ctx.Err() == nil && (errors.Is(err, errBadNode) || errors.Is(err, ErrCopyCorrupt) || d != nil) {
-				retry(name, Suspect)
+			if errors.Is(err, errBadNode) || errors.Is(err, ErrCopyCorrupt) || d != nil {
+				if clearErr := run.discard(); clearErr != nil {
+					return clearErr
+				}
+				if retry != nil && ctx.Err() == nil {
+					retry(name, Suspect)
+				}
 			}
 			// If the tree has an unreadable leaf, accept an alternate copy
 			// only if it proves the exact hash committed by the parent.
@@ -240,9 +248,6 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 					mu.Lock()
 					if retry != nil {
 						retry(name, SourceDamaged)
-					}
-					if run != nil {
-						run.current = nil
 					}
 					unavailable = append(unavailable, fmt.Errorf("%s: %w", name, err))
 					mu.Unlock()
@@ -336,10 +341,35 @@ func loadPosition(db *pebble.DB, id types.CommitID, names []string) *auditPositi
 
 // Only the serial background audit shares progress between stores.
 type auditProgress struct {
-	db       *pebble.DB
-	logger   log.Logger
-	lastSave time.Time
-	current  *storeAudit
+	db        *pebble.DB
+	logger    log.Logger
+	lastSave  time.Time
+	current   *storeAudit
+	discarded bool
+}
+
+// Invalidate the prefix before any confirmation read. An interrupted
+// confirmation must leave the next attempt a full walk, even on shutdown.
+func (r *auditProgress) discard() error {
+	if r == nil || r.discarded {
+		return nil
+	}
+	r.discarded = true
+	r.current = nil
+	if err := r.db.Delete(prune.AuditCursorKey(), pebble.Sync); err != nil {
+		return fmt.Errorf("clear audit progress: %w", err)
+	}
+	return nil
+}
+
+func (r *auditProgress) copyError(store string, err error) error {
+	err = copyRead(store, err)
+	if errors.Is(err, ErrCopyCorrupt) {
+		if clearErr := r.discard(); clearErr != nil {
+			return clearErr
+		}
+	}
+	return err
 }
 
 func (r *auditProgress) save() {
