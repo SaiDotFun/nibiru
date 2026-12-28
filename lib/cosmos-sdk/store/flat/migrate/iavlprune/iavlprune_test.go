@@ -321,3 +321,88 @@ func TestAboveRestsOnlyForWork(t *testing.T) {
 		require.Equal(t, 7*time.Millisecond, time.Since(start))
 	})
 }
+
+// Drop the in-memory position after every write, including a batch that
+// ends between a node and its orphan record.
+func TestExpiryRestartsAtEveryBatch(t *testing.T) {
+	defer func(keys int) { batchKeys = keys }(batchKeys)
+	batchKeys = 17
+	src := dbm.NewMemDB()
+	states := chain(t, src, 8)
+	const cutoff = 30
+	want := copyDB(t, src)
+	require.NoError(t, Releaser{DB: want}.Below(t.Context(), cutoff))
+
+	for turn := 0; ; turn++ {
+		require.Less(t, turn, 500)
+		db := &dyingDB{DB: src, batches: 1}
+		done, err := new(Expiry).Step(t.Context(), Releaser{DB: db}, cutoff)
+		require.NoError(t, err)
+		requireKept(t, src, states, last, last, false)
+		if done {
+			require.Greater(t, turn, 10)
+			break
+		}
+		require.Zero(t, db.batches)
+	}
+	requireKept(t, src, states, cutoff, last, true)
+	require.Equal(t, contents(t, want), contents(t, src))
+}
+
+func contents(t *testing.T, db dbm.DB) map[string]string {
+	t.Helper()
+	it, err := db.Iterator(nil, nil)
+	require.NoError(t, err)
+	got := map[string]string{}
+	for ; it.Valid(); it.Next() {
+		got[string(it.Key())] = string(it.Value())
+	}
+	require.NoError(t, it.Error())
+	require.NoError(t, it.Close())
+	return got
+}
+
+func TestExpiryRestartAcrossRootGap(t *testing.T) {
+	db := dbm.NewMemDB()
+	for h := int64(1); h <= 800; h++ {
+		require.NoError(t, db.Set(commitInfoKey(h), []byte{1}))
+	}
+	for _, h := range []int64{1, 800} {
+		require.NoError(t, db.Set(rootKey("bank", h), []byte{}))
+	}
+	r := Releaser{DB: db}
+	done, err := new(Expiry).Step(t.Context(), r, 800)
+	require.NoError(t, err)
+	require.False(t, done)
+	require.NoError(t, r.Below(t.Context(), 800))
+	require.Equal(t, map[string]string{string(commitInfoKey(800)): "\x01", string(rootKey("bank", 800)): ""}, contents(t, db))
+}
+
+func TestExpiryRetriesFailedWriteAsCutoffRises(t *testing.T) {
+	defer func(keys int) { batchKeys = keys }(batchKeys)
+	batchKeys = 31
+	src := dbm.NewMemDB()
+	chain(t, src, 8)
+	want := copyDB(t, src)
+	require.NoError(t, Releaser{DB: want}.Below(t.Context(), 30))
+
+	var expiry Expiry
+	r := Releaser{DB: src}
+	done, err := expiry.Step(t.Context(), r, 12)
+	require.NoError(t, err)
+	require.False(t, done)
+	before := contents(t, src)
+	full := errors.New("low disk")
+	r.BeforeWrite = func() error { return full }
+	done, err = expiry.Step(t.Context(), r, 20)
+	require.ErrorIs(t, err, full)
+	require.False(t, done)
+	require.Equal(t, before, contents(t, src))
+	r.BeforeWrite = nil
+	for i := 0; !done; i++ {
+		require.Less(t, i, 200)
+		done, err = expiry.Step(t.Context(), r, 30)
+		require.NoError(t, err)
+	}
+	require.Equal(t, contents(t, want), contents(t, src))
+}

@@ -110,23 +110,95 @@ func (r Releaser) Below(ctx context.Context, cutoff int64) error {
 	if err != nil || oldest == 0 {
 		return err
 	}
-	d := r.deleter(ctx)
-	// Before the roots, which say where to resume.
-	for h := oldest; h < cutoff; h++ {
-		if err := d.delete(commitInfoKey(h)); err != nil {
-			return errors.Join(err, d.close())
+	_, err = r.below(ctx, oldest, cutoff, nil)
+	return err
+}
+
+// Expiry tracks commit infos and scans for one stopped database. After a
+// restart, the oldest remaining root gives a safe place to repeat from.
+type Expiry struct {
+	next   int64
+	stores []string
+	resume map[string][]byte // first possible remaining key per scan
+}
+
+// Step writes at most one batch below cutoff. It returns true once no
+// expired roots or orphans remain. The caller may raise cutoff between calls.
+func (e *Expiry) Step(ctx context.Context, r Releaser, cutoff int64) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	start := e.next
+	if start == 0 {
+		oldest, err := OldestRoot(r.DB)
+		if err != nil || oldest == 0 {
+			return err == nil, err
+		}
+		start = oldest
+	}
+	if e.stores == nil {
+		names, err := storeNames(r.DB)
+		if err != nil {
+			return false, err
+		}
+		e.stores = names
+		e.resume = make(map[string][]byte)
+	}
+	next, err := r.below(ctx, start, cutoff, e)
+	if err != nil {
+		// A failed batch may still contain the keys the scan passed.
+		*e = Expiry{}
+		return false, err
+	}
+	e.next = next
+	return next == 0, nil
+}
+
+// A nonzero result is the next commit info to delete.
+func (r Releaser) below(ctx context.Context, start, cutoff int64, expiry *Expiry) (int64, error) {
+	end := cutoff
+	roots := cutoff
+	// Reserve at least half the batch for roots and orphan pairs.
+	if expiry != nil && cutoff-start > int64(batchKeys/2) {
+		end = start + int64(batchKeys/2)
+		// Keep a root at or before the first unprocessed commit info. Across a
+		// gap, deleting it could make a restart skip the rest of the gap.
+		var err error
+		roots, err = NewestRoot(r.DB, end)
+		if err != nil {
+			return 0, err
 		}
 	}
-	names, err := storeNames(r.DB)
-	if err != nil {
-		return errors.Join(err, d.close())
+	d := r.deleter(ctx)
+	d.expiry = expiry
+	for h := start; h < end; h++ {
+		if err := d.delete(commitInfoKey(h)); err != nil {
+			return 0, errors.Join(err, d.close())
+		}
+	}
+	var names []string
+	var err error
+	if expiry != nil {
+		names = expiry.stores
+	} else {
+		names, err = storeNames(r.DB)
+		if err != nil {
+			return 0, errors.Join(err, d.close())
+		}
 	}
 	for _, store := range names {
-		if err := d.below(store, cutoff); err != nil {
-			return errors.Join(fmt.Errorf("release store %q below height %d: %w", store, cutoff, err), d.close())
+		err = d.below(store, roots)
+		if err == errBatchFull {
+			break
+		}
+		if err != nil {
+			return 0, errors.Join(fmt.Errorf("release store %q below height %d: %w", store, roots, err), d.close())
 		}
 	}
-	return errors.Join(d.flush(), d.close())
+	if err == nil && end == cutoff {
+		end = 0
+	}
+	return end, errors.Join(d.flush(), d.close())
 }
 
 // FastIndex deletes IAVL's index of the latest values. Reads at a height do not
@@ -191,12 +263,15 @@ func OldestRoot(db dbm.DB) (int64, error) {
 	return oldest, nil
 }
 
+var errBatchFull = errors.New("IAVL deletion batch full")
+
 type deleter struct {
 	Releaser
-	ctx   context.Context
-	batch dbm.Batch
-	keys  int
-	begun time.Time
+	expiry *Expiry // stop at the first full batch
+	ctx    context.Context
+	batch  dbm.Batch
+	keys   int
+	begun  time.Time
 }
 
 func (r Releaser) deleter(ctx context.Context) *deleter {
@@ -209,6 +284,9 @@ func (d *deleter) delete(key []byte) error {
 	}
 	if d.keys++; d.keys < batchKeys {
 		return nil
+	}
+	if d.expiry != nil {
+		return errBatchFull
 	}
 	return d.flush()
 }
@@ -348,6 +426,12 @@ func (d *deleter) orphans(store string, keep, cutoff int64) error {
 // scan calls each for the keys in [start, end). No iterator stays open while it
 // deletes, because an open one keeps the space in use.
 func (d *deleter) scan(start, end []byte, each func(key []byte) error) error {
+	prefix := start
+	if d.expiry != nil {
+		if key := d.expiry.resume[string(prefix)]; key != nil {
+			start = key
+		}
+	}
 	for {
 		keys, err := keysIn(d.DB, start, end, batchKeys)
 		if err != nil {
@@ -355,6 +439,10 @@ func (d *deleter) scan(start, end []byte, each func(key []byte) error) error {
 		}
 		for _, key := range keys {
 			if err := each(key); err != nil {
+				if err == errBatchFull {
+					// Seek inclusively. The batch may have deleted the node but not its orphan record.
+					d.expiry.resume[string(prefix)] = key
+				}
 				return err
 			}
 		}
