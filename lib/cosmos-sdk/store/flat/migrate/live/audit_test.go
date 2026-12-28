@@ -193,7 +193,7 @@ func TestAuditResumeEvidence(t *testing.T) {
 					require.Equal(t, f.store.LastCommitID().Hash, hash)
 					require.EqualValues(t, 8, counts["wasm"])
 					if name == "bad summary" || name == "bad count" {
-						require.Len(t, reads.reads, 15)
+						require.Len(t, reads.reads, 16) // wasm and the completed bank root
 					} else {
 						require.Len(t, reads.reads, 30)
 					}
@@ -299,4 +299,20 @@ func TestAuditTemporaryReadKeepsPosition(t *testing.T) {
 	_, _, err := ResumeAudit(t.Context(), src, f.flat, 1, nil, log.NewNopLogger())
 	require.ErrorIs(t, err, temporary)
 	require.Equal(t, before, fixturePosition(t, f))
+}
+
+func TestAuditFinishedCounts(t *testing.T) {
+	for _, store := range []string{"bank", "empty"} {
+		t.Run(store, func(t *testing.T) {
+			f := auditFixture(t, dbm.PebbleDBBackend)
+			stopAudit(t, f, "wasm", "b")
+			a := &storeAudit{auditPosition: *fixturePosition(t, f)}
+			a.Finished[store]++
+			r := auditProgress{db: f.flat, logger: log.NewNopLogger(), current: a}
+			r.save()
+			_, counts, err := ResumeAudit(t.Context(), f.db, f.flat, 1, nil, r.logger)
+			require.NoError(t, err)
+			require.Equal(t, map[string]int64{"bank": 8, "bank2": 0, "empty": 0, "wasm": 8}, counts)
+		})
+	}
 }

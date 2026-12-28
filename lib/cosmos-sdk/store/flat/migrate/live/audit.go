@@ -161,8 +161,19 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 			saved = loadPosition(db, expected, copyHash, ordered)
 		}
 		if saved != nil {
-			maps.Copy(counts, saved.Finished)
-			ordered = ordered[len(counts):]
+			valid, err := saved.checkCounts(src, roots)
+			if err != nil && !errors.Is(err, errBadNode) {
+				return nil, nil, err
+			}
+			if !valid {
+				if err := run.discard(); err != nil {
+					return nil, nil, err
+				}
+				saved = nil
+			} else {
+				maps.Copy(counts, saved.Finished)
+				ordered = ordered[len(counts):]
+			}
 		}
 		defer func() {
 			if ctx.Err() != nil && run.current != nil {
@@ -339,6 +350,29 @@ func loadPosition(db *pebble.DB, id types.CommitID, copyHash []byte, names []str
 		}
 	}
 	return &p
+}
+
+// A receipt reports the size of each completed store. Check the root
+// nodes without scanning those stores again. Empty trees have no node.
+func (p *auditPosition) checkCounts(src Source, roots map[string][]byte) (bool, error) {
+	for name, count := range p.Finished {
+		tree, err := openTree(src, name, p.Height, roots[name])
+		if err != nil {
+			return false, err
+		}
+		var size int64
+		if tree.root != nil {
+			root, err := tree.node(tree.root)
+			if err != nil {
+				return false, err
+			}
+			size = root.Size
+		}
+		if count != size {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // Only the serial background audit shares progress between stores.
