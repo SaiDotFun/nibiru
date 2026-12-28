@@ -335,7 +335,7 @@ func (s *Store) GetCommitInfo(height int64) (*types.CommitInfo, error) {
 // IAVL views pin their height. Flat commit metadata can expire after selection.
 func (s *Store) commitInfo(store reads, height int64) (*types.CommitInfo, error) {
 	info, err := store.GetCommitInfo(height)
-	if err != nil && store == s.Store {
+	if errors.Is(err, multi.ErrCommitInfoNotFound) {
 		err = s.checkPruned(height, err)
 	}
 	return info, err
