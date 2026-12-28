@@ -15,6 +15,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
@@ -109,4 +110,56 @@ func TestInteriorGap(t *testing.T) {
 	require.EqualValues(t, 1, r.Published)
 	require.EqualValues(t, 4, r.Verified)
 	require.Equal(t, []int64{1, 3}, r.NeedsIAVL)
+}
+
+func TestStoreLayoutAtEachHeight(t *testing.T) {
+	ctx := t.Context()
+	logger := log.NewNopLogger()
+	old := dbm.NewMemDB()
+	defer old.Close()
+	bank, retired, gone := types.NewKVStoreKey("bank"), types.NewKVStoreKey("devgas"), types.NewKVStoreKey("authz")
+	mount := func(s store, keys ...types.StoreKey) {
+		s.SetPruning(pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+		for _, key := range keys {
+			s.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
+		}
+	}
+	source := rootmulti.NewStore(old, logger)
+	mount(source, bank, retired, gone)
+	require.NoError(t, source.LoadLatestVersion())
+	key := []byte("key")
+	for _, k := range []types.StoreKey{bank, retired, gone} {
+		source.GetKVStore(k).Set(key, []byte(k.Name()))
+	}
+	source.Commit()
+	source = rootmulti.NewStore(old, logger)
+	mount(source, bank, retired, gone)
+	require.NoError(t, source.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Deleted: []string{retired.Name()}}))
+	source.Commit()
+	source.Commit()
+	dst, err := dbm.NewPebbleDBWithOpts("flat", "", &pebble.Options{FS: vfs.NewMem()})
+	require.NoError(t, err)
+	defer dst.Close()
+	db := dst.DB()
+	res, err := live.Import(ctx, old, dst, live.Options{})
+	require.NoError(t, err)
+	_, err = multi.Adopt(db, res.Height, res.Timestamp)
+	require.NoError(t, err)
+	node := multi.NewStore(db, logger)
+	mount(node, bank, gone)
+	require.NoError(t, node.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Deleted: []string{gone.Name()}}))
+	node.Commit()
+	node.Commit()
+	require.NoError(t, node.Close())
+	require.NoError(t, backfill.Run(ctx, backfill.Config{Source: old, Dest: db, Workers: 1, VerifyBeforePublish: true}))
+	report, err := oldheights.Check(ctx, db, old)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, report.Verified, "%+v", report)
+	require.Empty(t, report.NeedsIAVL)
+
+	require.NoError(t, db.Set(flat.HistoryKey(retired.Name(), key, 2), flat.EncodeValue(flat.Value{Present: true, Bytes: []byte("changed")}), pebble.Sync))
+	report, err = oldheights.Check(ctx, db, old)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, report.Verified, "%+v", report)
+	require.Contains(t, report.Blockers, "height 1: devgas: ordered values differ")
 }
