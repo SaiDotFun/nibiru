@@ -188,14 +188,15 @@ func (t *tree) split(ctx context.Context, limit int64, dst dbm.DB, workers *errg
 // node checked against its hash. What it yields is therefore exactly what the
 // chain committed to. It reads each node once.
 func (s shard) walk(ctx context.Context, visit func(key, value []byte) error) error {
-	return s.walkUnless(ctx, func([]byte) (bool, error) { return false, nil }, visit)
+	return s.walkUnless(ctx, nil, nil, visit)
 }
 
-// walkUnless is walk, except that it offers the hash of a leaf to known before
+// walkUnless starts at the inclusive lower bound start. When known is set,
+// it offers the hash of a leaf to known before
 // reading it. If known reports true, that record is not visited. Only leaves
 // below a branch of height 1 are offered, which is most of them.
 func (s shard) walkUnless(
-	ctx context.Context, known func(hash []byte) (bool, error), visit func(key, value []byte) error,
+	ctx context.Context, start []byte, known func(hash []byte) (bool, error), visit func(key, value []byte) error,
 ) error {
 	var down func(n iavlnode.Node) error
 	down = func(n iavlnode.Node) error {
@@ -203,10 +204,17 @@ func (s shard) walkUnless(
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if bytes.Compare(n.Key, start) < 0 {
+				return nil
+			}
 			return visit(n.Key, n.Value)
 		}
-		for _, hash := range [][]byte{n.Left, n.Right} {
-			if n.Height == 1 {
+		for side, hash := range [][]byte{n.Left, n.Right} {
+			// The branch key is the minimum of the right subtree.
+			if side == 0 && start != nil && bytes.Compare(n.Key, start) <= 0 {
+				continue
+			}
+			if n.Height == 1 && known != nil {
 				if ok, err := known(hash); err != nil {
 					return err
 				} else if ok {
@@ -241,7 +249,7 @@ func (s shard) walkProven(ctx context.Context, visit func(key, value []byte) err
 	}
 	defer fast.Close()
 	var last []byte // the last key that the tree supplied
-	return s.walkUnless(ctx, func(hash []byte) (bool, error) {
+	return s.walkUnless(ctx, nil, func(hash []byte) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

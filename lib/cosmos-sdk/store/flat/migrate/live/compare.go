@@ -273,15 +273,19 @@ func flatRead(store string, start []byte, err error) error {
 
 // differentKeys reads both sides of a store in key order and returns the first
 // keys whose records differ. t is nil if the source does not have the store.
-func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store string, limit int, fallback bool, matched func([]byte, []byte)) (out []KeyDifference, err error) {
-	it, err := pinned.Iterator(store, nil, nil, false)
-	if err != nil {
-		return nil, flatRead(store, nil, err)
+func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store string, limit int, fallback bool, audit *storeAudit) (out []KeyDifference, err error) {
+	var start []byte
+	if audit != nil {
+		start = bytes.Clone(audit.Next)
 	}
-	defer func() { err = errors.Join(err, flatRead(store, nil, it.Close())) }()
+	it, err := pinned.Iterator(store, start, nil, false)
+	if err != nil {
+		return nil, flatRead(store, start, err)
+	}
+	defer func() { err = errors.Join(err, flatRead(store, start, it.Close())) }()
 	// The initial seek can fail before either side supplies its first key.
 	if err := it.Error(); err != nil {
-		return nil, flatRead(store, nil, err)
+		return nil, flatRead(store, start, err)
 	}
 	add := func(key []byte, source, copied flat.Value) error {
 		out = append(out, KeyDifference{Key: bytes.Clone(key), Source: source, Copy: copied})
@@ -300,17 +304,19 @@ func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store s
 		}
 		return flatRead(store, end, it.Error())
 	}
+	if audit != nil && (t == nil || t.root == nil) {
+		audit.begin(0)
+	}
 	if t != nil && t.root != nil {
 		root, nodeErr := t.node(t.root)
 		if nodeErr != nil {
 			return nil, nodeErr
 		}
 		part := shard{tree: t, hash: t.root, root: root}
-		walk := part.walk
-		if fallback {
-			walk = part.walkProven
+		if audit != nil {
+			audit.begin(root.Size)
 		}
-		err = walk(ctx, func(key, value []byte) error {
+		visit := func(key, value []byte) error {
 			if err := onlyCopied(key); err != nil {
 				return err
 			}
@@ -322,15 +328,20 @@ func differentKeys(ctx context.Context, t *tree, pinned *history.Reader, store s
 				if err := add(key, present(value), present(copied)); err != nil {
 					return err
 				}
-			} else if matched != nil {
-				matched(it.Key(), copied)
+			} else if audit != nil {
+				audit.match(it.Key(), copied)
 			}
 			it.Next()
 			if err := it.Error(); err != nil {
 				return flatRead(store, append(bytes.Clone(key), 0), err)
 			}
 			return nil
-		})
+		}
+		if fallback {
+			err = part.walkProven(ctx, visit)
+		} else {
+			err = part.walkUnless(ctx, start, nil, visit)
+		}
 	}
 	if err == nil {
 		err = onlyCopied(nil)

@@ -3,20 +3,26 @@ package live
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"maps"
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/cockroachdb/pebble"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -72,6 +78,16 @@ const (
 // is serial and does not decide what counts as damage. An empty store
 // reports the result of reading the import and commit metadata.
 func AuditWithRetry(ctx context.Context, src Source, db *pebble.DB, height int64, retry func(store string, status AuditStatus)) ([]byte, map[string]int64, error) {
+	return auditImport(ctx, src, db, height, retry, nil)
+}
+
+// ResumeAudit continues the pending background comparison. Independent
+// checks and damage confirmation always use AuditWithRetry or AuditAt.
+func ResumeAudit(ctx context.Context, src Source, db *pebble.DB, height int64, retry func(string, AuditStatus), logger log.Logger) ([]byte, map[string]int64, error) {
+	return auditImport(ctx, src, db, height, retry, &auditProgress{db: db, logger: logger, lastSave: time.Now()})
+}
+
+func auditImport(ctx context.Context, src Source, db *pebble.DB, height int64, retry func(string, AuditStatus), run *auditProgress) ([]byte, map[string]int64, error) {
 	raw, closer, err := db.Get(multi.SourceKey())
 	if err != nil {
 		return nil, nil, copyRead("import/source", err)
@@ -83,7 +99,7 @@ func AuditWithRetry(ctx context.Context, src Source, db *pebble.DB, height int64
 	if info.Version != height {
 		return nil, nil, fmt.Errorf("import height %d, expected %d", info.Version, height)
 	}
-	return auditAt(ctx, src, db, info.CommitID(), 1, nil, retry)
+	return auditAt(ctx, src, db, info.CommitID(), 1, nil, retry, run)
 }
 
 func auditRoots(src Source, expected types.CommitID) (map[string][]byte, error) {
@@ -104,10 +120,10 @@ func auditRoots(src Source, expected types.CommitID) (map[string][]byte, error) 
 // AuditAt also works before handoff, when a staged copy still records the
 // height at which it originally started following IAVL.
 func AuditAt(ctx context.Context, src Source, db *pebble.DB, expected types.CommitID, workers int, progress func(string, int64)) ([]byte, map[string]int64, error) {
-	return auditAt(ctx, src, db, expected, workers, progress, nil)
+	return auditAt(ctx, src, db, expected, workers, progress, nil, nil)
 }
 
-func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.CommitID, workers int, progress func(string, int64), retry func(string, AuditStatus)) ([]byte, map[string]int64, error) {
+func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.CommitID, workers int, progress func(string, int64), retry func(string, AuditStatus), run *auditProgress) ([]byte, map[string]int64, error) {
 	height := expected.Version
 	roots, err := auditRoots(src, expected)
 	if err != nil && (errors.Is(err, flat.ErrCorrupt) || IsSourceCorruption(err)) {
@@ -134,13 +150,34 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 	var unavailable []error
 	group, scan := errgroup.WithContext(ctx)
 	group.SetLimit(max(workers, 1))
-	for _, name := range slices.Sorted(maps.Keys(names)) {
+	ordered := slices.Sorted(maps.Keys(names))
+	var saved *auditPosition
+	if run != nil {
+		// A changed store list must go through normal difference confirmation.
+		if len(roots) == len(names) && len(hashes) == len(names) {
+			saved = loadPosition(db, expected, ordered)
+		}
+		if saved != nil {
+			maps.Copy(counts, saved.Finished)
+			ordered = ordered[len(counts):]
+		}
+		defer func() {
+			if ctx.Err() != nil && run.current != nil {
+				run.save()
+			}
+		}()
+	}
+	for _, name := range ordered {
 		group.Go(func() error {
 			ctx := scan
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			check := func(sums map[string][]byte, fallback bool) (int64, *StoreDifference, error) {
+			var resume *auditPosition
+			if saved != nil && saved.Store == name {
+				resume = saved
+			}
+			check := func(sums map[string][]byte, fallback bool, start *auditPosition) (int64, *StoreDifference, error) {
 				root, sourceOK := roots[name]
 				sum, copyOK := sums[name]
 				if !sourceOK || !copyOK {
@@ -154,25 +191,34 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 				if err != nil {
 					return 0, nil, flatRead(name, nil, err)
 				}
-				var count int64
-				var summary lthash.Summary
-				keys, err := differentKeys(ctx, tree, view, name, 1, fallback, func(key, value []byte) {
-					summary.Add(name, key, value)
-					count++
-				})
+				a := &storeAudit{}
+				a.Store = name
+				if run != nil && len(unavailable) == 0 {
+					a.run = run
+					if start != nil {
+						a.auditPosition = *start
+					} else {
+						a.Format = 1
+						a.Height = height
+						a.Hash = expected.Hash
+						a.Finished = maps.Clone(counts)
+					}
+					run.current = a
+				}
+				keys, err := differentKeys(ctx, tree, view, name, 1, fallback, a)
 				if err = errors.Join(err, view.Close()); err != nil {
 					return 0, nil, err
 				}
 				if len(keys) > 0 {
 					return 0, &StoreDifference{Store: name, Reason: "the records differ", Keys: keys}, nil
 				}
-				got := summary.Checksum()
-				if !bytes.Equal(got[:], sum) {
+				got := a.Summary.Checksum()
+				if !bytes.Equal(got[:], sum) || start != nil && a.Count != a.total {
 					return 0, &StoreDifference{Store: name, Reason: "the summary differs"}, nil
 				}
-				return count, nil, nil
+				return a.Count, nil, nil
 			}
-			n, d, err := check(hashes, false)
+			n, d, err := check(hashes, false, resume)
 			if retry != nil && ctx.Err() == nil && (errors.Is(err, errBadNode) || errors.Is(err, ErrCopyCorrupt) || d != nil) {
 				retry(name, Suspect)
 			}
@@ -181,12 +227,12 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 			fallback := errors.Is(err, errBadNode)
 			if fallback {
 				first := err
-				n, d, err = check(hashes, true)
+				n, d, err = check(hashes, true, nil)
 				// The index can recover the first missing leaf and expose a
 				// different damaged node. Confirm that node with the same walk.
 				if errors.Is(err, errBadNode) && err.Error() != first.Error() {
 					first = err
-					n, d, err = check(hashes, true)
+					n, d, err = check(hashes, true, nil)
 				}
 				if errors.Is(err, errBadNode) && err.Error() == first.Error() {
 					// Keep checking the remaining stores. Any difference there
@@ -194,6 +240,9 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 					mu.Lock()
 					if retry != nil {
 						retry(name, SourceDamaged)
+					}
+					if run != nil {
+						run.current = nil
 					}
 					unavailable = append(unavailable, fmt.Errorf("%s: %w", name, err))
 					mu.Unlock()
@@ -209,14 +258,18 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 				if err != nil {
 					return err
 				}
-				_, confirmed, err := check(again, fallback)
+				full, confirmed, err := check(again, fallback, nil)
 				if err != nil {
 					return err
 				}
-				if !reflect.DeepEqual(d, confirmed) || !bytes.Equal(hashes[name], again[name]) {
+				if resume != nil && !fallback && confirmed == nil {
+					// Only the saved prefix disagreed. The full store passed.
+					n = full
+				} else if !reflect.DeepEqual(d, confirmed) || !bytes.Equal(hashes[name], again[name]) {
 					return fmt.Errorf("inconsistent reads of %q at %d", name, height)
+				} else {
+					return &Difference{Height: height, Stores: []StoreDifference{*d}}
 				}
-				return &Difference{Height: height, Stores: []StoreDifference{*d}}
 			}
 			mu.Lock()
 			counts[name] = n
@@ -240,4 +293,97 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 		return expected.Hash, counts, fmt.Errorf("%w at %d, compared %v, unavailable %w", ErrSourceDamage, height, counts, errors.Join(unavailable...))
 	}
 	return expected.Hash, counts, nil
+}
+
+// Next is the inclusive lower bound for both readers. Finished contains
+// exactly the stores preceding Store in sorted order.
+type auditPosition struct {
+	Format   int
+	Height   int64
+	Hash     []byte
+	Store    string
+	Next     []byte
+	Count    int64
+	Summary  lthash.Summary
+	Finished map[string]int64
+}
+
+func loadPosition(db *pebble.DB, id types.CommitID, names []string) *auditPosition {
+	raw, closer, err := db.Get(prune.AuditCursorKey())
+	if err != nil {
+		return nil
+	}
+	defer closer.Close()
+	var p auditPosition
+	if len(raw) < 4 || binary.BigEndian.Uint32(raw) != crc32.ChecksumIEEE(raw[4:]) {
+		return nil
+	}
+	if json.Unmarshal(raw[4:], &p) != nil || p.Format != 1 || p.Height != id.Version || !bytes.Equal(p.Hash, id.Hash) {
+		return nil
+	}
+	if len(p.Finished) >= len(names) || names[len(p.Finished)] != p.Store || p.Count < 0 ||
+		(p.Count == 0 && (len(p.Next) != 0 || p.Summary != (lthash.Summary{}))) ||
+		(p.Count > 0 && (len(p.Next) < 2 || p.Next[len(p.Next)-1] != 0)) {
+		return nil
+	}
+	for _, name := range names[:len(p.Finished)] {
+		if n, ok := p.Finished[name]; !ok || n < 0 {
+			return nil
+		}
+	}
+	return &p
+}
+
+// Only the serial background audit shares progress between stores.
+type auditProgress struct {
+	db       *pebble.DB
+	logger   log.Logger
+	lastSave time.Time
+	current  *storeAudit
+}
+
+func (r *auditProgress) save() {
+	raw, err := json.Marshal(&r.current.auditPosition)
+	if err == nil {
+		data := binary.BigEndian.AppendUint32(nil, crc32.ChecksumIEEE(raw))
+		err = r.db.Set(prune.AuditCursorKey(), append(data, raw...), pebble.NoSync)
+	}
+	if err != nil {
+		r.logger.Error("cannot save flat comparison progress", "err", err)
+	}
+	r.lastSave = time.Now()
+}
+
+type storeAudit struct {
+	auditPosition
+	run     *auditProgress
+	total   int64
+	lastLog time.Time
+}
+
+func (a *storeAudit) begin(total int64) {
+	if a.run == nil {
+		return
+	}
+	a.total = total
+	a.lastLog = time.Now()
+	a.run.logger.Info("flat comparison store started", "store", a.Store, "continuing", a.Count > 0, "records", a.Count, "total", total)
+}
+
+func (a *storeAudit) match(key, value []byte) {
+	a.Summary.Add(a.Store, key, value)
+	a.Count++
+	if a.run == nil {
+		return
+	}
+	// The smallest key strictly above this match includes any flat-only
+	// records before the next tree leaf. Never retain iterator memory.
+	a.Next = append(append(a.Next[:0], key...), 0)
+	if time.Since(a.run.lastSave) >= 10*time.Second {
+		a.run.save()
+	}
+	if time.Since(a.lastLog) >= time.Minute {
+		a.run.logger.Info("flat comparison progress", "store", a.Store, "records", a.Count, "total", a.total)
+		a.lastLog = time.Now()
+	}
 }
