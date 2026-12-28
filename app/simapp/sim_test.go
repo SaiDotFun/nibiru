@@ -5,14 +5,12 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
-	"runtime/debug"
-	"strings"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
@@ -52,12 +50,6 @@ func init() {
 	// We call GetSimulatorFlags here in order to set the value for
 	// 'simcli.FlagEnabledValue', which enables simulations
 	simcli.GetSimulatorFlags()
-}
-
-type StoreKeysPrefixes struct {
-	A        storetypes.StoreKey
-	B        storetypes.StoreKey
-	Prefixes [][]byte
 }
 
 func TestFullAppSimulation(t *testing.T) {
@@ -180,91 +172,19 @@ func TestAppStateDeterminism(t *testing.T) {
 }
 
 func TestAppImportExport(t *testing.T) {
+	if !simcli.FlagEnabledValue {
+		t.Skip("skipping application import/export simulation")
+	}
 	config := simcli.NewConfigFromFlags()
 	config.ChainID = SimAppChainID
 
-	db, dir, logger, skip, err := simtestutil.SetupSimulation(config, "goleveldb-app-sim", "Simulation", simcli.FlagVerboseValue, simcli.FlagEnabledValue)
-	if skip {
-		t.Skip("skipping application import/export simulation")
-	}
-	require.NoError(t, err, "simulation setup failed")
-
-	defer func() {
-		require.NoError(t, db.Close())
-		require.NoError(t, os.RemoveAll(dir))
-	}()
-
-	appOptions := make(simtestutil.AppOptionsMap, 0)
-	appOptions[flags.FlagHome] = app.DefaultNodeHome
-	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
-
-	oldApp := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(oldApp.InterfaceRegistry())
-
-	require.Equal(t, "Nibiru", oldApp.Name())
-	appCodec := oldApp.AppCodec()
-
-	// Run randomized simulation
-	_, simParams, simErr := simulation.SimulateFromSeed(
-		t,
-		os.Stdout,
-		oldApp.BaseApp,
-		AppStateFn(appCodec, oldApp.SimulationManager()),
-		simtypes.RandomAccounts,
-		simtestutil.SimulationOperations(oldApp, oldApp.AppCodec(), config),
-		oldApp.ModuleAccountAddrs(),
-		config,
-		oldApp.AppCodec(),
-	)
-
-	// export state and simParams before the simulation error is checked
-	err = simtestutil.CheckExportSimulation(oldApp, config, simParams)
-	require.NoError(t, err)
-	require.NoError(t, simErr)
-
-	if config.Commit {
-		simtestutil.PrintStats(db)
-	}
-
-	fmt.Printf("exporting genesis...\n")
-
-	exported, err := oldApp.ExportAppStateAndValidators(false, []string{}, []string{})
-	require.NoError(t, err)
+	oldApp, exported := simulateAndExport(t, &config, false)
 
 	fmt.Printf("importing genesis...\n")
-
-	newDB, newDir, _, _, err := simtestutil.SetupSimulation(config, "goleveldb-app-sim-2", "Simulation-2", simcli.FlagVerboseValue, simcli.FlagEnabledValue)
-	require.NoError(t, err, "simulation setup failed")
-
-	defer func() {
-		require.NoError(t, newDB.Close())
-		require.NoError(t, os.RemoveAll(newDir))
-	}()
-
-	newApp := app.NewNibiruApp(log.NewNopLogger(), newDB, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(newApp.InterfaceRegistry())
-	require.Equal(t, "Nibiru", newApp.Name())
+	newApp := newSimApp(t, config, "goleveldb-app-sim-2", "Simulation-2")
 
 	var genesisState app.GenesisState
-	err = json.Unmarshal(exported.AppState, &genesisState)
-	require.NoError(t, err)
-
-	defer func() {
-		if r := recover(); r != nil {
-			err := fmt.Sprintf("%v", r)
-			if !strings.Contains(err, "validator set is empty after InitGenesis") {
-				panic(r)
-			}
-			logger.Info("Skipping simulation as all validators have been unbonded")
-			logger.Info("err", err, "stacktrace", string(debug.Stack()))
-		}
-	}()
+	require.NoError(t, json.Unmarshal(exported.AppState, &genesisState))
 
 	ctxA := oldApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
 	ctxB := newApp.NewContext(true, tmproto.Header{Height: oldApp.LastBlockHeight()})
@@ -272,53 +192,85 @@ func TestAppImportExport(t *testing.T) {
 	require.NoError(t, newApp.InflationKeeper.InitContract(ctxB, false))
 	newApp.StoreConsensusParams(ctxB, exported.ConsensusParams)
 
+	// AddEpochInfo restarts every epoch at the import height by design. Expect
+	// that height, so that all other epoch fields are still compared.
+	for _, epoch := range oldApp.EpochsKeeper.AllEpochInfos(ctxA) {
+		epoch.CurrentEpochStartHeight = ctxB.BlockHeight()
+		oldApp.EpochsKeeper.Epochs.Insert(ctxA, epoch.Identifier, epoch)
+	}
+	// The export writes out the default zero gas actors if none are stored. Reads
+	// use the same default, so an unset item and a stored default are equal.
+	oldApp.SudoKeeper.ZeroGasActors.Set(ctxA,
+		oldApp.SudoKeeper.ZeroGasActors.GetOr(ctxA, sudo.DefaultZeroGasActors()))
+
 	fmt.Printf("comparing stores...\n")
 
-	storeKeysPrefixes := []StoreKeysPrefixes{
-		{oldApp.GetKey(authtypes.StoreKey), newApp.GetKey(authtypes.StoreKey), [][]byte{}},
+	// Prefixes to skip, because their order may change or they are not exported.
+	storeSkipPrefixes := []struct {
+		name     string
+		prefixes [][]byte
+	}{
+		{authtypes.StoreKey, nil},
 		{
-			oldApp.GetKey(stakingtypes.StoreKey), newApp.GetKey(stakingtypes.StoreKey),
+			stakingtypes.StoreKey,
 			[][]byte{
 				stakingtypes.UnbondingQueueKey, stakingtypes.RedelegationQueueKey, stakingtypes.ValidatorQueueKey,
 				stakingtypes.HistoricalInfoKey, stakingtypes.UnbondingIDKey, stakingtypes.UnbondingIndexKey, stakingtypes.UnbondingTypeKey, stakingtypes.ValidatorUpdatesKey,
 			},
-		}, // ordering may change but it doesn't matter
-		{oldApp.GetKey(slashingtypes.StoreKey), newApp.GetKey(slashingtypes.StoreKey), [][]byte{}},
-		{oldApp.GetKey(distrtypes.StoreKey), newApp.GetKey(distrtypes.StoreKey), [][]byte{}},
-		{oldApp.GetKey(banktypes.StoreKey), newApp.GetKey(banktypes.StoreKey), [][]byte{banktypes.BalancesPrefix}},
-		{oldApp.GetKey(paramtypes.StoreKey), newApp.GetKey(paramtypes.StoreKey), [][]byte{}},
-		{oldApp.GetKey(govtypes.StoreKey), newApp.GetKey(govtypes.StoreKey), [][]byte{}},
-		{oldApp.GetKey(evidencetypes.StoreKey), newApp.GetKey(evidencetypes.StoreKey), [][]byte{}},
-		{oldApp.GetKey(capabilitytypes.StoreKey), newApp.GetKey(capabilitytypes.StoreKey), [][]byte{}},
-		{oldApp.GetKey(epochs.StoreKey), newApp.GetKey(epochs.StoreKey), [][]byte{}},
-		{oldApp.GetKey(mint.StoreKey), newApp.GetKey(mint.StoreKey), [][]byte{}},
-		{oldApp.GetKey(oracletypes.StoreKey), newApp.GetKey(oracletypes.StoreKey), [][]byte{}},
-		{oldApp.GetKey(sudo.StoreKey), newApp.GetKey(sudo.StoreKey), [][]byte{}},
-		{oldApp.GetKey(tokenfactorytypes.StoreKey), newApp.GetKey(tokenfactorytypes.StoreKey), [][]byte{}},
+		},
+		{slashingtypes.StoreKey, nil},
+		{distrtypes.StoreKey, nil},
+		{banktypes.StoreKey, [][]byte{banktypes.BalancesPrefix}},
+		{paramtypes.StoreKey, nil},
+		{govtypes.StoreKey, nil},
+		{evidencetypes.StoreKey, nil},
+		{capabilitytypes.StoreKey, nil},
+		{epochs.StoreKey, nil},
+		{mint.StoreKey, nil},
+		{oracletypes.StoreKey, nil},
+		{sudo.StoreKey, nil},
+		{tokenfactorytypes.StoreKey, nil},
 	}
 
-	for _, skp := range storeKeysPrefixes {
-		storeA := ctxA.KVStore(skp.A)
-		storeB := ctxB.KVStore(skp.B)
+	oldKeys, newKeys := kvStoreKeys(oldApp), kvStoreKeys(newApp)
+	for _, store := range storeSkipPrefixes {
+		require.Contains(t, oldKeys, store.name)
+		require.Contains(t, newKeys, store.name)
+		failedKVAs, failedKVBs := sdk.DiffKVStores(
+			ctxA.KVStore(oldKeys[store.name]), ctxB.KVStore(newKeys[store.name]), store.prefixes)
 
-		failedKVAs, failedKVBs := sdk.DiffKVStores(storeA, storeB, skp.Prefixes)
-		require.Equal(t, len(failedKVAs), len(failedKVBs), "unequal sets of key-values to compare")
-
-		fmt.Printf("compared %d different key/value pairs between %s and %s\n", len(failedKVAs), skp.A, skp.B)
-		require.Equal(t, 0, len(failedKVAs), simtestutil.GetSimulationLog(skp.A.Name(), oldApp.SimulationManager().StoreDecoders, failedKVAs, failedKVBs))
+		fmt.Printf("compared store %s: %d different key/value pairs\n", store.name, len(failedKVAs))
+		// Keep going after a difference, so that one run reports every store.
+		for i := range failedKVAs {
+			t.Errorf("store %s differs:\n  exported %X => %X\n  imported %X => %X", store.name,
+				failedKVAs[i].Key, failedKVAs[i].Value, failedKVBs[i].Key, failedKVBs[i].Value)
+		}
 	}
+}
+
+// kvStoreKeys returns all KV store keys of an app by name. Unlike
+// [app.NibiruApp.GetKey], it includes the stores of the SDK modules.
+func kvStoreKeys(simApp *app.NibiruApp) map[string]storetypes.StoreKey {
+	keys := make(map[string]storetypes.StoreKey)
+	for _, key := range simApp.GetStoreKeys() {
+		if _, ok := key.(*storetypes.KVStoreKey); ok {
+			keys[key.Name()] = key
+		}
+	}
+	return keys
 }
 
 // maxExportSeeds bounds how many consecutive seeds simulateAndExport tries.
 const maxExportSeeds = 20
 
-// simulateAndExport runs the simulation from config.Seed and exports its state.
+// simulateAndExport runs the simulation from config.Seed and exports its state,
+// optionally prepared for a restart at height zero.
 //
 // Simulated double-sign evidence tombstones validators for good, and params.json
 // disables MsgCreateValidator, so some seeds legitimately end with no bonded
 // validators. InitChain rejects such a genesis. In that case, this function moves
 // config.Seed to the next seed, so that callers always import a real state.
-func simulateAndExport(t *testing.T, config *simtypes.Config) (*app.NibiruApp, servertypes.ExportedApp) {
+func simulateAndExport(t *testing.T, config *simtypes.Config, forZeroHeight bool) (*app.NibiruApp, servertypes.ExportedApp) {
 	for range maxExportSeeds {
 		oldApp := newSimApp(t, *config, "goleveldb-app-sim", "Simulation")
 		appCodec := oldApp.AppCodec()
@@ -345,7 +297,7 @@ func simulateAndExport(t *testing.T, config *simtypes.Config) (*app.NibiruApp, s
 		bonded := oldApp.StakingKeeper.GetLastValidators(ctx)
 
 		fmt.Printf("exporting genesis...\n")
-		exported, err := oldApp.ExportAppStateAndValidators(true, []string{}, []string{})
+		exported, err := oldApp.ExportAppStateAndValidators(forZeroHeight, []string{}, []string{})
 		require.NoError(t, err)
 		require.Lenf(t, exported.Validators, len(bonded), "seed %d: export changed the bonded validators", config.Seed)
 		for i, val := range bonded {
@@ -394,21 +346,29 @@ func TestAppSimulationAfterImport(t *testing.T) {
 	config := simcli.NewConfigFromFlags()
 	config.ChainID = SimAppChainID
 
-	oldApp, exported := simulateAndExport(t, &config)
+	oldApp, exported := simulateAndExport(t, &config, true)
+
+	// Start the imported chain when the exported one ended, so that time-based
+	// state such as unbonding queues and epochs stays valid.
+	lastCtx, err := oldApp.CreateQueryContext(0, false)
+	require.NoError(t, err)
 
 	fmt.Printf("importing genesis...\n")
 	newApp := newSimApp(t, config, "goleveldb-app-sim-2", "Simulation-2")
 
-	newApp.InitChain(abci.RequestInitChain{
-		ChainId:       SimAppChainID,
-		AppStateBytes: exported.AppState,
-	})
+	// SimulateFromSeed calls InitChain itself. Importing here first would have no
+	// effect, because that second InitChain replaces the uncommitted state.
+	// config.Seed generates the same accounts as the exported simulation.
+	importState := func(_ *rand.Rand, accs []simtypes.Account, _ simtypes.Config,
+	) (json.RawMessage, []simtypes.Account, string, time.Time) {
+		return exported.AppState, accs, SimAppChainID, lastCtx.BlockTime()
+	}
 
-	_, _, err := simulation.SimulateFromSeed(
+	_, _, err = simulation.SimulateFromSeed(
 		t,
 		os.Stdout,
 		newApp.BaseApp,
-		AppStateFn(oldApp.AppCodec(), newApp.SimulationManager()),
+		importState,
 		simtypes.RandomAccounts, // Replace with own random account function if using keys other than secp256k1
 		simtestutil.SimulationOperations(newApp, newApp.AppCodec(), config),
 		newApp.ModuleAccountAddrs(),
