@@ -164,6 +164,9 @@ func cleanupCommits(b *testing.B, job string, engine dbm.BackendType) {
 			defer src.Close()
 		}
 	}
+	// Pebble removes obsolete files asynchronously after setup compaction.
+	// Give it time to finish before sampling free space.
+	time.Sleep(2 * time.Second)
 	measureCleanup(b, dir, path, job, run, compact, deleted, func(i int) time.Duration { return cleanupBlock(b, db, rng, tip+1+int64(i), pebble.Sync) })
 }
 
