@@ -143,7 +143,7 @@ func TestPruneAfterSelection(t *testing.T) {
 	defer live.Close()
 	live.MountStoreWithDB(bank, types.StoreTypeIAVL, nil)
 	require.NoError(t, live.LoadLatestVersion())
-	for range 3 {
+	for range 4 {
 		live.Commit()
 	}
 	s := &Store{Store: live, db: db}
@@ -152,15 +152,24 @@ func TestPruneAfterSelection(t *testing.T) {
 		return Coverage{c.Oldest, c.Tip}, err
 	}
 	s.router.Flat.At = func(h int64) (reads, error) {
-		return live, live.PruneStores(false, []int64{h})
+		require.NoError(t, live.PruneStores(false, []int64{h}))
+		if h == 3 {
+			// Leave a corrupt record below the new cutoff.
+			require.NoError(t, db.Set(history.CommitInfoKey(h), []byte{0xff}, nil))
+		}
+		return live, nil
 	}
 	_, _, err = s.HistoricalView(1)
 	require.ErrorIs(t, err, flat.ErrPruned)
 	_, err = s.GetCommitInfo(2)
 	require.ErrorIs(t, err, flat.ErrPruned)
+	_, err = s.GetCommitInfo(3)
+	require.ErrorIs(t, err, flat.ErrCorrupt)
+	require.NotErrorIs(t, err, flat.ErrPruned)
 
 	// Missing commit metadata at the cutoff is still an error in retained history.
-	require.NoError(t, db.Delete(history.CommitInfoKey(3), nil))
-	_, err = s.GetCommitInfo(3)
+	require.NoError(t, db.Delete(history.CommitInfoKey(4), nil))
+	_, err = s.GetCommitInfo(4)
+	require.ErrorIs(t, err, multi.ErrCommitInfoNotFound)
 	require.ErrorContains(t, err, "no commit info found")
 }
