@@ -14,6 +14,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -130,4 +131,36 @@ func TestRouterAcrossTheSwitch(t *testing.T) {
 	_, err = r.At(tip + 1)
 	require.ErrorIs(t, err, flat.ErrFutureHeight)
 	require.EqualValues(t, last, frozen.LastCommitID().Version, "the frozen store must not advance")
+}
+
+// Prune after coverage selects flat but before the selected store reads
+// the commit. Each call expires a different height.
+func TestPruneAfterSelection(t *testing.T) {
+	db, err := pebble.Open("", &pebble.Options{FS: vfs.NewMem()})
+	require.NoError(t, err)
+	defer db.Close()
+	live := multi.NewStore(db, log.NewNopLogger())
+	defer live.Close()
+	live.MountStoreWithDB(bank, types.StoreTypeIAVL, nil)
+	require.NoError(t, live.LoadLatestVersion())
+	for range 3 {
+		live.Commit()
+	}
+	s := &Store{Store: live, db: db}
+	s.router.Flat.Coverage = func() (Coverage, error) {
+		c, err := history.ReadCoverage(db)
+		return Coverage{c.Oldest, c.Tip}, err
+	}
+	s.router.Flat.At = func(h int64) (reads, error) {
+		return live, live.PruneStores(false, []int64{h})
+	}
+	_, _, err = s.HistoricalView(1)
+	require.ErrorIs(t, err, flat.ErrPruned)
+	_, err = s.GetCommitInfo(2)
+	require.ErrorIs(t, err, flat.ErrPruned)
+
+	// Missing commit metadata at the cutoff is still an error in retained history.
+	require.NoError(t, db.Delete(history.CommitInfoKey(3), nil))
+	_, err = s.GetCommitInfo(3)
+	require.ErrorContains(t, err, "no commit info found")
 }

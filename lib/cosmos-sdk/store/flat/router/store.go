@@ -277,15 +277,21 @@ func (s *Store) at(height int64) (reads, error) {
 	}
 	// Pruning can move flat coverage past the last IAVL height.
 	if errors.Is(err, ErrGap) {
-		cutoff, readErr := prune.Cutoff(s.db)
-		if readErr != nil {
-			return nil, readErr
-		}
-		if height < cutoff {
-			return nil, fmt.Errorf("%w: %d", flat.ErrPruned, height)
-		}
+		return nil, s.checkPruned(height, err)
 	}
 	return store, err
+}
+
+// The cutoff can pass a height between routing and the commit lookup.
+func (s *Store) checkPruned(height int64, original error) error {
+	cutoff, err := prune.Cutoff(s.db)
+	if err != nil {
+		return err
+	}
+	if height < cutoff {
+		return fmt.Errorf("%w: %d", flat.ErrPruned, height)
+	}
+	return original
 }
 
 // CacheMultiStoreWithVersion implements types.MultiStore.
@@ -304,7 +310,7 @@ func (s *Store) HistoricalView(height int64) (types.CacheMultiStore, *types.Comm
 	if err != nil {
 		return nil, nil, err
 	}
-	info, err := store.GetCommitInfo(height)
+	info, err := s.commitInfo(store, height)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -323,7 +329,16 @@ func (s *Store) GetCommitInfo(height int64) (*types.CommitInfo, error) {
 		return nil, err
 	}
 	defer runtime.KeepAlive(store) // it holds the pin
-	return store.GetCommitInfo(height)
+	return s.commitInfo(store, height)
+}
+
+// IAVL views pin their height. Flat commit metadata can expire after selection.
+func (s *Store) commitInfo(store reads, height int64) (*types.CommitInfo, error) {
+	info, err := store.GetCommitInfo(height)
+	if err != nil && store == s.Store {
+		err = s.checkPruned(height, err)
+	}
+	return info, err
 }
 
 // Query implements types.Queryable. Heights through the end of the IAVL store

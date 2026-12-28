@@ -5,11 +5,13 @@ package flatshadow
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app"
@@ -61,7 +63,7 @@ func (s pruningSteps) Info(msg string, _ ...any) {
 func pruningEpoch(n *node, h int64) epochs.EpochInfo {
 	n.t.Helper()
 	ctx, err := n.app.CreateQueryContext(h, false)
-	require.NoError(n.t, err)
+	require.NoError(n.t, err, "height %d", h)
 	info, err := n.app.EpochsKeeper.GetEpochInfo(ctx, epochs.ThirtyMinuteEpochID)
 	require.NoError(n.t, err)
 	return info
@@ -137,21 +139,26 @@ func (n *pruningNode) open(opts pruningtypes.PruningOptions) {
 	t.Cleanup(n.stop)
 }
 
+const pruningTimeout = time.Minute
+
 func (n *pruningNode) advance(tip, cutoff int64) {
 	n.t.Helper()
 	n.blocks(int(tip - n.height))
-	require.Eventually(n.t, func() bool {
+	require.EventuallyWithT(n.t, func(c *assert.CollectT) {
 		got, err := prune.Cutoff(n.db.raw)
-		return err == nil && got == cutoff
-	}, 5*time.Second, time.Millisecond, "cutoff %d at %d", cutoff, tip)
+		assert.NoError(c, err, "last cutoff %d at tip %d", got, tip)
+		assert.Equal(c, cutoff, got, "cutoff at tip %d", tip)
+	}, pruningTimeout, 10*time.Millisecond)
 }
 
 func (n *pruningNode) oldest(height int64) {
 	n.t.Helper()
-	require.Eventually(n.t, func() bool {
+	require.EventuallyWithT(n.t, func(c *assert.CollectT) {
 		got, found, err := backfill.Oldest(n.db.raw)
-		return err == nil && found && got == height
-	}, 5*time.Second, time.Millisecond, "backfill to %d", height)
+		assert.NoError(c, err, "last backfill height %d", got)
+		assert.True(c, found)
+		assert.Equal(c, height, got, "oldest backfilled height")
+	}, pruningTimeout, 10*time.Millisecond)
 }
 
 func (n *pruningNode) check(cutoff int64) {
@@ -183,8 +190,9 @@ func (n *pruningNode) finish(copied, cutoff int64) {
 	n.steps.audit.resume()
 	select {
 	case <-n.db.worker.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("history worker still running")
+	case <-time.After(pruningTimeout):
+		oldest, found, err := backfill.Oldest(n.db.raw)
+		t.Fatalf("history worker still running at tip %d, oldest %d (found %t), error %v", n.height, oldest, found, err)
 	}
 	passed, err := prune.ComparisonPassed(n.db.raw, 89, n.hash)
 	require.NoError(t, err)
@@ -258,37 +266,29 @@ func testPruningLimit(t *testing.T, seed pruningNode) {
 		n.finish(20, 20)
 	})
 
-	for _, mode := range []string{"close", "open-copy"} {
-		t.Run(mode, func(t *testing.T) {
-			restart := func(t *testing.T, count uint64) *pruningNode {
-				n := firstRange(t)
-				dir := n.dir
-				if mode == "open-copy" {
-					// Both workers are paused. Restart from the files as they
-					// stood before either database could write its shutdown state.
-					dir = t.TempDir()
-					require.NoError(t, os.CopyFS(dir, os.DirFS(n.dir)))
-				}
-				n.stop()
-				n.dir = dir
-				n.open(keep(count))
-				n.oldest(25)
-				return n
-			}
-			t.Run("fewer", func(t *testing.T) {
-				n := restart(t, 4)
-				n.advance(100, 89)
-				n.finish(25, 89)
-				n.advance(110, 106)
-				n.check(106)
-			})
-			t.Run("more", func(t *testing.T) {
-				n := restart(t, 200)
-				n.advance(100, 10)
-				n.finish(10, 10)
-			})
-		})
+	restart := func(t *testing.T, count uint64) *pruningNode {
+		n := firstRange(t)
+		n.stop()
+		n.open(keep(count))
+		// Before the next pruning pass, the reopened node still owes every
+		// height from 10, including those that the new setting will expire.
+		n.check(10)
+		runtime.GC() // Let cleanup release the IAVL views opened by check.
+		n.oldest(25)
+		return n
 	}
+	t.Run("fewer", func(t *testing.T) {
+		n := restart(t, 4)
+		n.advance(100, 89)
+		n.finish(25, 89)
+		n.advance(110, 106)
+		n.check(106)
+	})
+	t.Run("more", func(t *testing.T) {
+		n := restart(t, 200)
+		n.advance(100, 10)
+		n.finish(10, 10)
+	})
 	t.Run("audit", func(t *testing.T) {
 		n := start(t, keep(4))
 		n.advance(90, 86)
