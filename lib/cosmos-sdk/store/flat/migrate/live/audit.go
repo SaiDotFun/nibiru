@@ -83,6 +83,9 @@ func AuditWithRetry(ctx context.Context, src Source, db *pebble.DB, height int64
 
 // ResumeAudit continues the pending background comparison. Independent
 // checks and damage confirmation always use AuditWithRetry or AuditAt.
+// The caller owns the cursor. Run only one audit at a time and wait for
+// it to return, even after cancellation, before clearing or replacing the
+// comparison, rolling back the store, or closing the database.
 func ResumeAudit(ctx context.Context, src Source, db *pebble.DB, height int64, retry func(string, AuditStatus), logger log.Logger) ([]byte, map[string]int64, error) {
 	return auditImport(ctx, src, db, height, retry, &auditProgress{db: db, logger: logger, lastSave: time.Now()})
 }
