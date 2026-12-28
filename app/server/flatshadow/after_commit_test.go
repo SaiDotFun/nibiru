@@ -14,8 +14,10 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
 type stopAtWasm struct {
@@ -130,43 +132,62 @@ func (s *interruptConfirmation) Get(key []byte) ([]byte, error) {
 }
 
 func TestComparisonRestartAfterInterruption(t *testing.T) {
-	s, dir := comparisonStore(t, true)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	require.ErrorIs(t, s.checkImport(ctx, stopAtWasm{s.db.frozen, cancel}), context.Canceled)
-	raw := s.db.raw
-	{
-		old := retryInterval
-		retryInterval = time.Millisecond
-		defer func() { retryInterval = old }()
-		extra := flat.EncodeValue(flat.Value{Present: true, Bytes: []byte("extra")})
-		require.NoError(t, raw.Set(flat.HistoryKey("bank", []byte("extra"), 4), extra, pebble.Sync))
-		broken := flat.HistoryKey("wasm", []byte{0}, 4)
-		require.NoError(t, raw.Set(broken, []byte{0xff}, pebble.Sync))
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		src := &interruptConfirmation{Source: s.db.frozen, cancel: cancel}
-		s.logger = onProbeFailure{s.logger, func() {
-			require.NoError(t, raw.Delete(broken, pebble.Sync))
-			src.probingDone = true
-		}}
-		require.Error(t, s.checkImport(ctx, src))
-		require.ErrorIs(t, ctx.Err(), context.Canceled)
-		require.Equal(t, 2, src.reads)
+	for _, mode := range []string{"confirmation", "changed summary"} {
+		t.Run(mode, func(t *testing.T) {
+			s, dir := comparisonStore(t, true)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			require.ErrorIs(t, s.checkImport(ctx, stopAtWasm{s.db.frozen, cancel}), context.Canceled)
+			raw := s.db.raw
+			if mode == "confirmation" {
+				old := retryInterval
+				retryInterval = time.Millisecond
+				defer func() { retryInterval = old }()
+				extra := flat.EncodeValue(flat.Value{Present: true, Bytes: []byte("extra")})
+				require.NoError(t, raw.Set(flat.HistoryKey("bank", []byte("extra"), 4), extra, pebble.Sync))
+				broken := flat.HistoryKey("wasm", []byte{0}, 4)
+				require.NoError(t, raw.Set(broken, []byte{0xff}, pebble.Sync))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				src := &interruptConfirmation{Source: s.db.frozen, cancel: cancel}
+				s.logger = onProbeFailure{s.logger, func() {
+					require.NoError(t, raw.Delete(broken, pebble.Sync))
+					src.probingDone = true
+				}}
+				require.Error(t, s.checkImport(ctx, src))
+				require.ErrorIs(t, ctx.Err(), context.Canceled)
+				require.Equal(t, 2, src.reads)
+			} else {
+				key := history.CommitInfoKey(3)
+				data, err := s.db.Get(key)
+				require.NoError(t, err)
+				var info types.CommitInfo
+				require.NoError(t, info.Unmarshal(data))
+				for i, store := range info.StoreInfos {
+					if store.Name == "bank" {
+						info.StoreInfos[i].CommitId.Hash[0] ^= 1
+					}
+				}
+				changed, err := info.Marshal()
+				require.NoError(t, err)
+				require.NotEqual(t, data, changed)
+				require.NoError(t, s.db.SetSync(key, changed))
+			}
+			require.NoError(t, s.db.Close())
+			s.logger = log.NewNopLogger()
+			db, err := OpenStore(dir, false, s.logger)
+			require.NoError(t, err)
+			both, err := WithRetainedHistory(db, dir)
+			require.NoError(t, err)
+			s.db = both.(withFrozen)
+			require.NoError(t, WaitForLiveCheck(t.Context(), db))
+			var diff *live.Difference
+			err = s.checkImport(t.Context(), s.db.frozen)
+			pending, readErr := prune.PendingComparison(s.db.raw)
+			require.NoError(t, readErr)
+			require.EqualValues(t, 3, pending, "comparison returned %v", err)
+			require.ErrorAs(t, err, &diff)
+			require.Equal(t, "bank", diff.Stores[0].Store)
+		})
 	}
-	require.NoError(t, s.db.Close())
-	s.logger = log.NewNopLogger()
-	db, err := OpenStore(dir, false, s.logger)
-	require.NoError(t, err)
-	both, err := WithRetainedHistory(db, dir)
-	require.NoError(t, err)
-	s.db = both.(withFrozen)
-	require.NoError(t, WaitForLiveCheck(t.Context(), db))
-	var diff *live.Difference
-	err = s.checkImport(t.Context(), s.db.frozen)
-	pending, readErr := prune.PendingComparison(s.db.raw)
-	require.NoError(t, readErr)
-	require.EqualValues(t, 3, pending, "comparison returned %v", err)
-	require.ErrorAs(t, err, &diff)
-	require.Equal(t, "bank", diff.Stores[0].Store)
 }

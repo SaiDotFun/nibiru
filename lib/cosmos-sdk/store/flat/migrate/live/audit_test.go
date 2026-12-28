@@ -121,7 +121,9 @@ func TestAuditRestartEveryRecord(t *testing.T) {
 
 func fixturePosition(t *testing.T, f *auditCopy) *auditPosition {
 	t.Helper()
-	p := loadPosition(f.flat, f.store.LastCommitID(), []string{"bank", "bank2", "empty", "wasm"})
+	_, copyHash, err := copiedHashes(f.flat, 1)
+	require.NoError(t, err)
+	p := loadPosition(f.flat, f.store.LastCommitID(), copyHash, []string{"bank", "bank2", "empty", "wasm"})
 	require.NotNil(t, p)
 	return p
 }

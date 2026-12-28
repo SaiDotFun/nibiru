@@ -139,7 +139,7 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 	if err != nil {
 		return nil, nil, err
 	}
-	hashes, err := copiedHashes(db, height)
+	hashes, copyHash, err := copiedHashes(db, height)
 	if err != nil {
 		return nil, nil, run.copyError("commit info", err)
 	}
@@ -158,7 +158,7 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 	if run != nil && !run.discarded {
 		// A changed store list must go through normal difference confirmation.
 		if len(roots) == len(names) && len(hashes) == len(names) {
-			saved = loadPosition(db, expected, ordered)
+			saved = loadPosition(db, expected, copyHash, ordered)
 		}
 		if saved != nil {
 			maps.Copy(counts, saved.Finished)
@@ -201,7 +201,8 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 					if start != nil {
 						a.auditPosition = *start
 					} else {
-						a.Format = 1
+						a.Format = 2
+						a.CopyHash = copyHash
 						a.Height = height
 						a.Hash = expected.Hash
 						a.Finished = maps.Clone(counts)
@@ -259,7 +260,7 @@ func auditAt(ctx context.Context, src Source, db *pebble.DB, expected types.Comm
 			}
 			if d != nil {
 				// Reopen both sides and require exactly the same evidence twice.
-				again, err := copiedHashes(db, height)
+				again, _, err := copiedHashes(db, height)
 				if err != nil {
 					return err
 				}
@@ -306,6 +307,7 @@ type auditPosition struct {
 	Format   int
 	Height   int64
 	Hash     []byte
+	CopyHash []byte // digest of the flat commit record at Height
 	Store    string
 	Next     []byte
 	Count    int64
@@ -313,7 +315,7 @@ type auditPosition struct {
 	Finished map[string]int64
 }
 
-func loadPosition(db *pebble.DB, id types.CommitID, names []string) *auditPosition {
+func loadPosition(db *pebble.DB, id types.CommitID, copyHash []byte, names []string) *auditPosition {
 	raw, closer, err := db.Get(prune.AuditCursorKey())
 	if err != nil {
 		return nil
@@ -323,7 +325,7 @@ func loadPosition(db *pebble.DB, id types.CommitID, names []string) *auditPositi
 	if len(raw) < 4 || binary.BigEndian.Uint32(raw) != crc32.ChecksumIEEE(raw[4:]) {
 		return nil
 	}
-	if json.Unmarshal(raw[4:], &p) != nil || p.Format != 1 || p.Height != id.Version || !bytes.Equal(p.Hash, id.Hash) {
+	if json.Unmarshal(raw[4:], &p) != nil || p.Format != 2 || !bytes.Equal(p.CopyHash, copyHash) || p.Height != id.Version || !bytes.Equal(p.Hash, id.Hash) {
 		return nil
 	}
 	if len(p.Finished) >= len(names) || names[len(p.Finished)] != p.Store || p.Count < 0 ||

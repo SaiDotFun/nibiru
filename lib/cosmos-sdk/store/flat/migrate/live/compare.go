@@ -3,6 +3,7 @@ package live
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -105,7 +106,7 @@ func compare(
 	ctx context.Context, src Source, copied *pebble.DB, pinned *history.Reader, opts CompareOptions,
 ) (int64, error) {
 	height := pinned.Height()
-	got, err := copiedHashes(copied, height)
+	got, _, err := copiedHashes(copied, height)
 	if err != nil {
 		return 0, err
 	}
@@ -211,15 +212,17 @@ func compare(
 }
 
 // copiedHashes returns the checksum of each store's summary at height.
-func copiedHashes(copied *pebble.DB, height int64) (map[string][]byte, error) {
+func copiedHashes(copied *pebble.DB, height int64) (map[string][]byte, []byte, error) {
 	raw, closer, err := copied.Get(history.CommitInfoKey(height))
 	if errors.Is(err, pebble.ErrNotFound) {
-		return nil, fmt.Errorf("%w: the copy has no commit info for height %d", flat.ErrPruned, height)
+		return nil, nil, fmt.Errorf("%w: the copy has no commit info for height %d", flat.ErrPruned, height)
 	} else if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer closer.Close()
-	return storeHashes(raw, height)
+	hashes, err := storeHashes(raw, height)
+	digest := sha256.Sum256(raw)
+	return hashes, digest[:], err
 }
 
 func sourceHashes(src Source, height int64) (map[string][]byte, error) {
