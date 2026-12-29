@@ -106,19 +106,26 @@ type frozen struct {
 	trees   map[string]*iavl.Store
 }
 
-func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int64) (err error) {
+func readCommit(db pebble.Reader, h int64) (types.CommitInfo, error) {
+	var info types.CommitInfo
 	raw, c, err := db.Get(history.CommitInfoKey(h))
 	if err != nil {
-		return err
+		return info, err
 	}
-	var info types.CommitInfo
-	err = info.Unmarshal(raw)
-	c.Close()
-	if err != nil {
-		return err
+	defer c.Close()
+	if err := info.Unmarshal(raw); err != nil {
+		return info, err
 	}
 	if info.Version != h || len(info.StoreInfos) == 0 {
-		return errors.New("invalid commit metadata")
+		return info, errors.New("invalid commit metadata")
+	}
+	return info, nil
+}
+
+func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int64) (err error) {
+	info, err := readCommit(db, h)
+	if err != nil {
+		return err
 	}
 	names := make(map[string]bool, len(info.StoreInfos))
 	for _, s := range info.StoreInfos {
@@ -152,7 +159,7 @@ func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int
 				return fmt.Errorf("%s checksum mismatch", s.Name)
 			}
 		}
-		return nil
+		return checkNeighbors(db, reader, names)
 	}
 	source, err := f.commits.GetCommitInfo(h)
 	if err != nil {
@@ -196,6 +203,36 @@ func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int
 	}
 	if len(names) != 0 {
 		return errors.New("historical store layout mismatch")
+	}
+	return nil
+}
+
+// A store added next height or retired this height can legitimately be
+// missing from the commit, but it must have no records at this height.
+func checkNeighbors(db pebble.Reader, reader *history.Reader, checked map[string]bool) error {
+	h := reader.Height()
+	for _, neighbor := range []int64{h - 1, h + 1} {
+		info, err := readCommit(db, neighbor)
+		if err != nil {
+			return fmt.Errorf("neighboring commit %d: %w", neighbor, err)
+		}
+		for _, s := range info.StoreInfos {
+			if checked[s.Name] {
+				continue
+			}
+			checked[s.Name] = true
+			it, err := reader.Iterator(s.Name, nil, nil, false)
+			if err != nil {
+				return err
+			}
+			found := it.Valid()
+			if err := errors.Join(it.Error(), it.Close()); err != nil {
+				return err
+			}
+			if found {
+				return fmt.Errorf("%s: unlisted store has records", s.Name)
+			}
+		}
 	}
 	return nil
 }

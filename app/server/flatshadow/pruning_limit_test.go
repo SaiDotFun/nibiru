@@ -17,6 +17,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
@@ -87,6 +88,7 @@ func pruningChain(t *testing.T) pruningNode {
 	seed := *ref
 	seed.dir = t.TempDir()
 	require.NoError(t, os.CopyFS(seed.dir, os.DirFS(ref.dir)))
+	require.NoError(t, os.CopyFS(filepath.Join(seed.dir, "data", "wasm"), os.DirFS("data/wasm")))
 	seed.openDB()
 	logger := log.NewNopLogger()
 	source, err := openSource(seed.db, logger)
@@ -123,7 +125,7 @@ func (n *pruningNode) open(opts pruningtypes.PruningOptions) {
 	n.steps = pruningSteps{logger, make(chan struct{}), make(chan struct{}), make(chan struct{})}
 	option, err := StoreOption(n.db, n.steps)
 	require.NoError(t, err)
-	n.app = app.NewNibiruApp(logger, n.db, nil, true, sims.EmptyAppOptions{}, option, baseapp.SetPruning(opts))
+	n.app = app.NewNibiruApp(logger, n.db, nil, true, sims.AppOptionsMap{flags.FlagHome: n.dir}, option, baseapp.SetPruning(opts))
 	closeStore, err := CloseStore(n.app)
 	require.NoError(t, err)
 	n.stop = sync.OnceFunc(func() {
@@ -224,12 +226,21 @@ func TestPruningLimit(t *testing.T) {
 
 func testPruningLimit(t *testing.T, seed pruningNode) {
 	keep := func(count uint64) pruningtypes.PruningOptions { return pruningtypes.NewCustomPruningOptions(count, 10) }
+	// App startup registers a process-wide codec. Only the scenarios for
+	// one engine run together, each with a private copy of the stopped seed.
+	var openMu sync.Mutex
+	open := func(n *pruningNode, opts pruningtypes.PruningOptions) {
+		openMu.Lock()
+		defer openMu.Unlock()
+		n.open(opts)
+	}
 	start := func(t *testing.T, opts pruningtypes.PruningOptions) *pruningNode {
 		t.Helper()
+		t.Parallel()
 		n := seed
 		n.t, n.dir = t, t.TempDir()
 		require.NoError(t, os.CopyFS(n.dir, os.DirFS(seed.dir)))
-		n.open(opts)
+		open(&n, opts)
 		return &n
 	}
 	for _, tc := range []struct {
@@ -269,7 +280,7 @@ func testPruningLimit(t *testing.T, seed pruningNode) {
 	restart := func(t *testing.T, count uint64) *pruningNode {
 		n := firstRange(t)
 		n.stop()
-		n.open(keep(count))
+		open(n, keep(count))
 		// Before the next pruning pass, the reopened node still owes every
 		// height from 10, including those that the new setting will expire.
 		n.check(10)
