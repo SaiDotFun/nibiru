@@ -3,9 +3,11 @@
 package flatshadow
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -80,4 +82,36 @@ func TestExpireKeepsRepairSource(t *testing.T) {
 			n.switchDirect()
 		})
 	}
+}
+
+func TestLowSpaceKeepsExpiringUntilBackfillFits(t *testing.T) {
+	disk := newDisk(t, historyReserve-1)
+	dir := t.TempDir()
+	raw := openRaw(t, dir)
+	src := dbm.NewMemDB()
+	defer src.Close()
+	const last = 3001
+	for h := uint64(1); h <= last; h++ {
+		require.NoError(t, src.Set(binary.BigEndian.AppendUint64([]byte("s/k:bank/r"), h), []byte{1}))
+		require.NoError(t, src.Set([]byte(fmt.Sprintf("s/%d", h)), []byte{1}))
+	}
+	require.NoError(t, raw.Set(backfill.OldestKey(), binary.BigEndian.AppendUint64(nil, last), pebble.Sync))
+	require.NoError(t, raw.Set(flat.MetaKey("prune/cutoff"), binary.BigEndian.AppendUint64(nil, last-1), pebble.Sync))
+	var logs bytes.Buffer
+	writes := 0
+	c := cleanup{worker: newHistoryWorker(dir), raw: raw, store: &router.Store{}, logger: log.NewTMJSONLoggerNoTS(&logs), writable: true, started: true, last: last,
+		releaser: iavlprune.Releaser{DB: src, BeforeWrite: func() error {
+			writes++
+			if writes == 3 {
+				disk.free.Store(historyReserve)
+			}
+			return nil
+		}}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.NoError(t, c.waitForHistorySpace(ctx, dir, 30*time.Second))
+	require.Equal(t, 3, writes)
+	require.True(t, c.expiring)
+	require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("pausing flat history")))
+	require.NotContains(t, logs.String(), "still needs more free space")
 }
