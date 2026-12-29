@@ -54,10 +54,13 @@ func getHeight(db pebble.Reader, key []byte) (int64, error) {
 	return int64(binary.BigEndian.Uint64(value)), nil
 }
 
+// ErrCommitInfoNotFound means the requested height has no commit record.
+var ErrCommitInfoNotFound = errors.New("no commit info found")
+
 func getCommitInfo(db pebble.Reader, height int64) (*types.CommitInfo, error) {
 	info, err := readCommitInfo(db, history.CommitInfoKey(height))
 	if err == nil && info == nil {
-		err = errors.New("no commit info found")
+		err = ErrCommitInfoNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("commit info for height %d: %w", height, err)

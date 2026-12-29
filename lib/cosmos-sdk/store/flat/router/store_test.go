@@ -231,6 +231,15 @@ func testReads(t *testing.T, fastIndex bool) {
 	// Pruning prevents new reads on either engine. Open views stay valid.
 	require.NoError(t, flatDB.SetSync(flat.MetaKey("prune/cutoff"), sdk.Uint64ToBigEndian(last+2)))
 	_, err = routed.CacheMultiStoreWithVersion(last + 1)
+	require.ErrorIs(t, err, flat.ErrPruned)
+	res := app.Query(abci.RequestQuery{Path: "/store/bank/key", Data: []byte{1, 1}, Height: last + 1})
+	require.NotZero(t, res.Code)
+	require.Contains(t, res.Log, flat.ErrPruned.Error())
+	check(last + 2)
+
+	// A missing height at the cutoff is a gap, unlike the expired height below it.
+	require.NoError(t, flatDB.SetSync(backfill.OldestKey(), sdk.Uint64ToBigEndian(last+3)))
+	_, err = routed.CacheMultiStoreWithVersion(last + 2)
 	require.ErrorIs(t, err, router.ErrGap)
 	_, err = routed.CacheMultiStoreWithVersion(last)
 	require.ErrorIs(t, err, flat.ErrPruned)

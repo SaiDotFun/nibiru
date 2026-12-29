@@ -61,6 +61,7 @@ type cleanup struct {
 	writable  bool
 	withdrawn bool
 	started   bool
+	gapLogged bool
 	linked    bool  // application.db is not a directory itself, so all of it stays
 	err       error // last release error, permanent only after a failed readback
 }
@@ -325,6 +326,10 @@ func (c *cleanup) unneeded(oldest int64) (bool, error) {
 	// The index stopped above the cutoff, where IAVL had pruned a height. An
 	// older one that is left can still be read.
 	root, err := iavlprune.OldestRoot(c.source)
+	if err == nil && !c.gapLogged && root >= max(cutoff, 1) && root < oldest {
+		c.logger.Info("keeping application.db for older heights across a history gap", "oldest_iavl", root, "oldest_flat", oldest)
+		c.gapLogged = true
+	}
 	return err == nil && (root == 0 || root >= oldest), err
 }
 
