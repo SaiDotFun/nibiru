@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots"
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
@@ -42,27 +44,41 @@ func TestHistoryDefaultCleanup(t *testing.T) { testHistoryRestart(t, false, fals
 func TestHistoryLiveDamage(t *testing.T) { testHistoryRestart(t, false, true, true) }
 
 func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
+	const last = 135
+	previous, compared, poll, heights := engine, comparisonPassed, releasePoll, releaseHeights
+	t.Cleanup(func() {
+		engine, comparisonPassed, releasePoll, releaseHeights = previous, compared, poll, heights
+	})
+	releasePoll, releaseHeights = 10*time.Millisecond, 50
+
+	type comparison struct {
+		hash   []byte
+		passed atomic.Bool
+	}
+	var checks sync.Map // one comparison per chain, across database reopens
+	comparisonPassed = func(r pebble.Reader, height int64, hash []byte) (bool, error) {
+		value, _ := checks.Load(r)
+		check, ok := value.(*comparison)
+		if !ok || height != last || !bytes.Equal(hash, check.hash) {
+			return false, fmt.Errorf("asked about height %d, hash %X", height, hash)
+		}
+		return check.passed.Load(), nil
+	}
+
+	// Opens set trialHistoryMode and register a process-wide codec. Keep
+	// those serial while the two rate-limited history workers run together.
+	var openMu sync.Mutex
 	for _, backend := range []dbm.BackendType{dbm.PebbleDBBackend, dbm.GoLevelDBBackend} {
 		t.Run(string(backend), func(t *testing.T) {
 			engine = backend
-			var passed atomic.Bool
-			pending, compared, poll, heights := pendingComparison, comparisonPassed, releasePoll, releaseHeights
-			t.Cleanup(func() {
-				engine = dbm.PebbleDBBackend
-				pendingComparison, comparisonPassed, releasePoll, releaseHeights = pending, compared, poll, heights
-			})
-			releasePoll, releaseHeights = 10*time.Millisecond, 50
 			n := newNode(t)
-			const last = 135
 			n.blocks(last)
 			want := n.stateAt(1)
 			wantLast, lastHash := n.stateAt(last), n.app.LastCommitID().Hash
-			comparisonPassed = func(_ pebble.Reader, height int64, hash []byte) (bool, error) {
-				if height != last || !bytes.Equal(hash, lastHash) {
-					return false, fmt.Errorf("asked about height %d, hash %X", height, hash)
-				}
-				return passed.Load(), nil
-			}
+			check := &comparison{hash: lastHash}
+			home := t.TempDir()
+			require.NoError(t, os.CopyFS(filepath.Join(home, "data", "wasm"), os.DirFS("data/wasm")))
+			opts := sims.AppOptionsMap{flags.FlagHome: home}
 			require.NoError(t, n.db.Close())
 			n.switchDirect()
 			logger := log.NewTMJSONLogger(os.Stderr)
@@ -78,6 +94,8 @@ func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
 				budget = 0 // omitted in app.toml
 			}
 			open := func(mode string, more ...func(*baseapp.BaseApp)) (withFrozen, func()) {
+				openMu.Lock()
+				defer openMu.Unlock()
 				previous := trialHistoryMode
 				trialHistoryMode = func() string { return mode }
 				defer func() { trialHistoryMode = previous }()
@@ -85,19 +103,24 @@ func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
 				require.NoError(t, err)
 				both, err := WithHistoryRate(db, n.dir, budget)
 				require.NoError(t, err)
+				frozen := both.(withFrozen)
+				checks.Store(frozen.raw, check)
 				option, err := StoreOption(both, logger)
 				require.NoError(t, err)
-				n.app = app.NewNibiruApp(logger, both, nil, true, sims.EmptyAppOptions{}, append([]func(*baseapp.BaseApp){option}, more...)...)
+				n.app = app.NewNibiruApp(logger, both, nil, true, opts, append([]func(*baseapp.BaseApp){option}, more...)...)
 				if !public {
 					n.app.CommitMultiStore().SetPruning(pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
 				}
 				closeStore, err := CloseStore(n.app)
 				require.NoError(t, err)
-				return both.(withFrozen), func() {
+				return frozen, func() {
 					require.NoError(t, closeStore())
 					require.NoError(t, both.Close())
+					checks.Delete(frozen.raw)
 				}
 			}
+			// Only setup uses the package-wide engine. Reopens detect it on disk.
+			t.Parallel()
 			db, stop := open("interrupt")
 			if public {
 				require.EqualValues(t, budget, db.worker.rate)
@@ -177,7 +200,7 @@ func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
 			require.NoError(t, err)
 			n.blocks(1)
 			require.DirExists(t, filepath.Join(n.dir, "application.db"), "the repair tree stays until comparison passes")
-			passed.Store(true)
+			check.passed.Store(true)
 			n.blocks(1)
 			require.Eventually(t, func() bool {
 				return n.app.CommitMultiStore().(*historyStore).Newest() < last
@@ -249,7 +272,9 @@ func testHistoryRestart(t *testing.T, rejoin, public, damage bool) {
 			require.FileExists(t, unrelated)
 			option, err := StoreOption(both, logger)
 			require.NoError(t, err)
-			n.app = app.NewNibiruApp(logger, both, nil, true, sims.EmptyAppOptions{}, option)
+			openMu.Lock()
+			n.app = app.NewNibiruApp(logger, both, nil, true, opts, option)
+			openMu.Unlock()
 			require.Equal(t, want, n.stateAt(1))
 			require.Equal(t, wantLast, n.stateAt(last))
 			require.Equal(t, wantU, n.stateAt(last+1))
