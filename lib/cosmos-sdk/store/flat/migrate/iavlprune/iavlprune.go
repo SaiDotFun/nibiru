@@ -135,6 +135,21 @@ func (e *Expiry) Step(ctx context.Context, r Releaser, cutoff int64) (bool, erro
 			return err == nil, err
 		}
 		start = oldest
+		// Across a gap the same root can cover many batches. After a restart,
+		// skip the commit infos already removed instead of rewriting tombstones.
+		for start < cutoff {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			exists, err := r.DB.Has(commitInfoKey(start))
+			if err != nil {
+				return false, err
+			}
+			if exists {
+				break
+			}
+			start++
+		}
 	}
 	if e.stores == nil {
 		names, err := storeNames(r.DB)
@@ -186,14 +201,11 @@ func (r Releaser) below(ctx context.Context, start, cutoff int64, expiry *Expiry
 			return 0, errors.Join(err, d.close())
 		}
 	}
-	for _, store := range names {
-		err = d.below(store, roots)
-		if err == errBatchFull {
-			break
-		}
-		if err != nil {
-			return 0, errors.Join(fmt.Errorf("release store %q below height %d: %w", store, roots, err), d.close())
-		}
+	// Keep a low root until the last orphan batch. If the cutoff rises
+	// after a restart, that root still identifies the gap to finish.
+	err = d.below(names, roots)
+	if err != nil && !errors.Is(err, errBatchFull) {
+		return 0, errors.Join(err, d.close())
 	}
 	if err == nil && end == cutoff {
 		end = 0
@@ -279,14 +291,16 @@ func (r Releaser) deleter(ctx context.Context) *deleter {
 }
 
 func (d *deleter) delete(key []byte) error {
+	// Stop only when another delete is needed. The last root may fit
+	// exactly at the end of the final batch.
+	if d.expiry != nil && d.keys == batchKeys {
+		return errBatchFull
+	}
 	if err := d.batch.Delete(key); err != nil {
 		return err
 	}
-	if d.keys++; d.keys < batchKeys {
+	if d.keys++; d.keys < batchKeys || d.expiry != nil {
 		return nil
-	}
-	if d.expiry != nil {
-		return errBatchFull
 	}
 	return d.flush()
 }
@@ -392,11 +406,18 @@ func (d *deleter) nodes(store string, hash []byte, older int64) error {
 	return d.delete(key)
 }
 
-func (d *deleter) below(store string, cutoff int64) error {
-	if err := d.scan(prefix(store, 'r'), rootKey(store, cutoff), d.delete); err != nil {
-		return err
+func (d *deleter) below(stores []string, cutoff int64) error {
+	for _, store := range stores {
+		if err := d.orphans(store, 0, cutoff); err != nil {
+			return fmt.Errorf("release store %q below height %d: %w", store, cutoff, err)
+		}
 	}
-	return d.orphans(store, 0, cutoff)
+	for _, store := range stores {
+		if err := d.scan(prefix(store, 'r'), rootKey(store, cutoff), d.delete); err != nil {
+			return fmt.Errorf("release store %q below height %d: %w", store, cutoff, err)
+		}
+	}
+	return nil
 }
 
 func (d *deleter) orphans(store string, keep, cutoff int64) error {

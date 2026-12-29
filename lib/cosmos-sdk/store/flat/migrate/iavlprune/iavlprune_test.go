@@ -406,3 +406,60 @@ func TestExpiryRetriesFailedWriteAsCutoffRises(t *testing.T) {
 	}
 	require.Equal(t, contents(t, want), contents(t, src))
 }
+
+func TestExpiryLosesPositionAcrossGap(t *testing.T) {
+	const tip = 1800
+	source := dbm.NewMemDB()
+	defer source.Close()
+	store := rootmulti.NewStore(source, log.NewNopLogger())
+	store.SetPruning(pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+	key := types.NewKVStoreKey("bank")
+	store.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
+	require.NoError(t, store.LoadLatestVersion())
+	var prune []int64
+	for h := int64(1); h <= tip; h++ {
+		if h <= 2 {
+			for i := range 600 {
+				store.GetKVStore(key).Set([]byte(fmt.Sprint(i)), []byte{byte(h)})
+			}
+		}
+		store.Commit()
+		if h > 1 && h < tip {
+			prune = append(prune, h)
+		}
+	}
+	require.NoError(t, store.PruneStores(false, prune))
+	want := copyDB(t, source)
+	require.NoError(t, Releaser{DB: want}.Below(t.Context(), tip))
+	for _, mode := range []string{"restart", "failed write", "restart every turn"} {
+		t.Run(mode, func(t *testing.T) {
+			db := copyDB(t, source)
+			r := Releaser{DB: db}
+			var expiry Expiry
+			if mode != "restart every turn" {
+				done, err := expiry.Step(t.Context(), r, 300)
+				require.NoError(t, err)
+				require.False(t, done)
+				if mode == "restart" {
+					expiry = Expiry{}
+				} else {
+					_, err = expiry.Step(t.Context(), Releaser{DB: &dyingDB{DB: db}}, tip)
+					require.ErrorIs(t, err, errKilled)
+				}
+			}
+			for turn := 0; ; turn++ {
+				require.Less(t, turn, 12, "no progress across root gap")
+				if mode == "restart every turn" {
+					expiry = Expiry{}
+				}
+				done, err := expiry.Step(t.Context(), r, tip)
+				require.NoError(t, err)
+				if done {
+					break
+				}
+			}
+			require.Equal(t, len(contents(t, want)), len(contents(t, db)))
+			require.Equal(t, contents(t, want), contents(t, db))
+		})
+	}
+}
