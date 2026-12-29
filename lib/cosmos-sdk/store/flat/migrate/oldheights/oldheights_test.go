@@ -3,7 +3,7 @@
 package oldheights_test
 
 import (
-	"context"
+	"fmt"
 	"math/rand"
 	"testing"
 	"time"
@@ -21,6 +21,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/oldheights"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -60,11 +61,13 @@ func commit(t *testing.T, s store) {
 	require.Equal(t, h, s.Commit().Version)
 }
 
-func TestInteriorGap(t *testing.T) {
-	ctx := context.Background()
+func switchedDB(t *testing.T, tip int64) (*pebble.DB, dbm.DB) {
+	t.Helper()
+	ctx := t.Context()
 	logger := log.NewNopLogger()
 	opts := pruningtypes.NewPruningOptions(pruningtypes.PruningNothing)
 	old := dbm.NewMemDB()
+	t.Cleanup(func() { old.Close() })
 	iavl := rootmulti.NewStore(old, logger)
 	load(t, iavl, opts)
 	for range 5 {
@@ -72,7 +75,7 @@ func TestInteriorGap(t *testing.T) {
 	}
 	dst, err := dbm.NewPebbleDBWithOpts("flat", "", &pebble.Options{FS: vfs.NewMem()})
 	require.NoError(t, err)
-	defer dst.Close()
+	t.Cleanup(func() { dst.Close() })
 	db := dst.DB()
 	_, err = live.Import(ctx, old, dst, live.Options{Height: 5})
 	require.NoError(t, err)
@@ -80,9 +83,41 @@ func TestInteriorGap(t *testing.T) {
 	require.NoError(t, err)
 	node := multi.NewStore(db, logger)
 	load(t, node, opts)
-	commit(t, node)
-	commit(t, node)
+	for h := int64(6); h <= tip; h++ {
+		commit(t, node)
+	}
 	require.NoError(t, node.Close())
+	return db, old
+}
+
+func TestPrunedBoundary(t *testing.T) {
+	for _, tip := range []int64{7, 8} {
+		t.Run(fmt.Sprintf("tip%d", tip), func(t *testing.T) {
+			db, old := switchedDB(t, tip)
+			p, err := prune.New(db, pruningtypes.NewCustomPruningOptions(1, 10), 0)
+			require.NoError(t, err)
+			defer p.Close()
+			_, err = p.Prune(t.Context(), tip)
+			require.NoError(t, err)
+			r, err := oldheights.Check(t.Context(), db, old)
+			require.NoError(t, err)
+			require.Equal(t, tip-1, r.Published)
+			require.Equal(t, r.Published, r.Verified, "%+v", r)
+			require.Empty(t, r.NeedsIAVL)
+
+			restore := omitStore(t, db, r.Published, "wasm")
+			defer restore()
+			r, err = oldheights.Check(t.Context(), db, old)
+			require.NoError(t, err)
+			require.Equal(t, tip, r.Verified)
+			require.Contains(t, r.Blockers, fmt.Sprintf("height %d: wasm: unlisted store has records", tip-1))
+		})
+	}
+}
+
+func TestInteriorGap(t *testing.T) {
+	ctx := t.Context()
+	db, old := switchedDB(t, 7)
 	audit := func() oldheights.Report {
 		r, err := oldheights.Check(ctx, db, old)
 		require.NoError(t, err)
@@ -95,22 +130,9 @@ func TestInteriorGap(t *testing.T) {
 	require.EqualValues(t, 1, r.Verified, "%+v", r)
 	require.Empty(t, r.NeedsIAVL)
 	omitWasm := func(h int64) oldheights.Report {
-		t.Helper()
-		key := history.CommitInfoKey(h)
-		raw, c, err := db.Get(key)
-		require.NoError(t, err)
-		original := append([]byte(nil), raw...)
-		require.NoError(t, c.Close())
-		var info types.CommitInfo
-		require.NoError(t, info.Unmarshal(original))
-		require.Equal(t, "wasm", info.StoreInfos[1].Name)
-		info.StoreInfos = info.StoreInfos[:1]
-		broken, err := info.Marshal()
-		require.NoError(t, err)
-		require.NoError(t, db.Set(key, broken, pebble.Sync))
-		report := audit()
-		require.NoError(t, db.Set(key, original, pebble.Sync))
-		return report
+		restore := omitStore(t, db, h, "wasm")
+		defer restore()
+		return audit()
 	}
 	r = omitWasm(6)
 	require.EqualValues(t, 7, r.Verified, "%+v", r)
@@ -122,6 +144,25 @@ func TestInteriorGap(t *testing.T) {
 	require.EqualValues(t, 1, r.Published)
 	require.EqualValues(t, 4, r.Verified)
 	require.Equal(t, []int64{1, 3}, r.NeedsIAVL)
+}
+
+func omitStore(t *testing.T, db *pebble.DB, h int64, name string) func() {
+	t.Helper()
+	key := history.CommitInfoKey(h)
+	raw, c, err := db.Get(key)
+	require.NoError(t, err)
+	original := append([]byte(nil), raw...)
+	require.NoError(t, c.Close())
+	var info types.CommitInfo
+	require.NoError(t, info.Unmarshal(original))
+	require.Equal(t, name, info.StoreInfos[1].Name)
+	info.StoreInfos = info.StoreInfos[:1]
+	broken, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, db.Set(key, broken, pebble.Sync))
+	return func() {
+		require.NoError(t, db.Set(key, original, pebble.Sync))
+	}
 }
 
 func TestStoreLayoutAtEachHeight(t *testing.T) {
@@ -168,12 +209,29 @@ func TestStoreLayoutAtEachHeight(t *testing.T) {
 	require.NoError(t, node.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Added: []string{added.Name()}}))
 	node.GetKVStore(added).Set(key, []byte("added"))
 	node.Commit()
+	node.Commit()
+	require.NoError(t, node.Close())
+	node = multi.NewStore(db, logger)
+	mount(node, bank, added)
+	require.NoError(t, node.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Deleted: []string{added.Name()}}))
+	node.Commit()
 	require.NoError(t, node.Close())
 	require.NoError(t, backfill.Run(ctx, backfill.Config{Source: old, Dest: db, Workers: 1, VerifyBeforePublish: true}))
 	report, err := oldheights.Check(ctx, db, old)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, report.Verified, "%+v", report)
 	require.Empty(t, report.NeedsIAVL)
+
+	t.Run("omitted throughout lifetime", func(t *testing.T) {
+		restore5 := omitStore(t, db, 5, added.Name())
+		defer restore5()
+		restore6 := omitStore(t, db, 6, added.Name())
+		defer restore6()
+		r, err := oldheights.Check(ctx, db, old)
+		require.NoError(t, err)
+		require.EqualValues(t, 7, r.Verified, "%+v", r)
+		require.Contains(t, r.Blockers, "height 6: new: unlisted store has records")
+	})
 
 	require.NoError(t, db.Set(flat.HistoryKey(retired.Name(), key, 2), flat.EncodeValue(flat.Value{Present: true, Bytes: []byte("changed")}), pebble.Sync))
 	report, err = oldheights.Check(ctx, db, old)

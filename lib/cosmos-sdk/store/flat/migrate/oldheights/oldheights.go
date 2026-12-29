@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
@@ -79,11 +81,15 @@ func Check(ctx context.Context, db *pebble.DB, old dbm.DB) (Report, error) {
 		r.ProofRange = []int64{r.Promised, last}
 		r.Blockers = append(r.Blockers, "resolve retained IAVL proof obligations")
 	}
+	stores, err := recordStores(db)
+	if err != nil {
+		return r, err
+	}
 	for h := r.Tip; h >= r.Published; h-- {
 		if err := ctx.Err(); err != nil {
 			return r, err
 		}
-		if err := ref.checkHeight(ctx, db, h, last, r.Tip); err != nil {
+		if err := ref.checkHeight(ctx, db, h, last, r.Tip, stores); err != nil {
 			r.Blockers = append(r.Blockers, fmt.Sprintf("height %d: %v", h, err))
 			break
 		}
@@ -122,7 +128,7 @@ func readCommit(db pebble.Reader, h int64) (types.CommitInfo, error) {
 	return info, nil
 }
 
-func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int64) (err error) {
+func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int64, stores []string) (err error) {
 	info, err := readCommit(db, h)
 	if err != nil {
 		return err
@@ -159,7 +165,7 @@ func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int
 				return fmt.Errorf("%s checksum mismatch", s.Name)
 			}
 		}
-		return checkNeighbors(db, reader, names)
+		return checkUnlisted(reader, stores, names)
 	}
 	source, err := f.commits.GetCommitInfo(h)
 	if err != nil {
@@ -207,31 +213,46 @@ func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int
 	return nil
 }
 
-// A store added next height or retired this height can legitimately be
-// missing from the commit, but it must have no records at this height.
-func checkNeighbors(db pebble.Reader, reader *history.Reader, checked map[string]bool) error {
-	h := reader.Height()
-	for _, neighbor := range []int64{h - 1, h + 1} {
-		info, err := readCommit(db, neighbor)
+// recordStores visits one key per store in each of the adjacent live and
+// history namespaces. Retired stores may have only history records left.
+func recordStores(db pebble.Reader) (_ []string, err error) {
+	it, err := db.NewIter(&pebble.IterOptions{
+		LowerBound: []byte{flat.NSLive}, UpperBound: []byte{flat.NSHistory + 1},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, it.Error(), it.Close()) }()
+	names := map[string]bool{}
+	for it.First(); it.Valid(); {
+		key := it.Key()
+		name, rest, err := flat.CutEscaped(key[1:])
 		if err != nil {
-			return fmt.Errorf("neighboring commit %d: %w", neighbor, err)
+			return nil, err
 		}
-		for _, s := range info.StoreInfos {
-			if checked[s.Name] {
-				continue
-			}
-			checked[s.Name] = true
-			it, err := reader.Iterator(s.Name, nil, nil, false)
-			if err != nil {
-				return err
-			}
-			found := it.Valid()
-			if err := errors.Join(it.Error(), it.Close()); err != nil {
-				return err
-			}
-			if found {
-				return fmt.Errorf("%s: unlisted store has records", s.Name)
-			}
+		names[string(name)] = true
+		end := bytes.Clone(key[:len(key)-len(rest)])
+		end[len(end)-1]++ // the escaped store name ends in 0x01
+		it.SeekGE(end)
+	}
+	return slices.Sorted(maps.Keys(names)), nil
+}
+
+func checkUnlisted(reader *history.Reader, stores []string, listed map[string]bool) error {
+	for _, name := range stores {
+		if listed[name] {
+			continue
+		}
+		it, err := reader.Iterator(name, nil, nil, false)
+		if err != nil {
+			return err
+		}
+		found := it.Valid()
+		if err := errors.Join(it.Error(), it.Close()); err != nil {
+			return err
+		}
+		if found {
+			return fmt.Errorf("%s: unlisted store has records", name)
 		}
 	}
 	return nil
