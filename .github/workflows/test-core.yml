@@ -35,6 +35,7 @@ jobs:
           name: core-test-libwasmvm-cranelift
           path: lib/wasmvm/internal/api/libwasmvm.x86_64.so
           if-no-files-found: error
+          retention-days: 3
 
   # Go packages whose tests need no localnet, in parallel groups.
   go-tests:
@@ -503,6 +504,7 @@ jobs:
           name: nibiru-linux-amd64
           path: build/nibiru
           if-no-files-found: error
+          retention-days: 3
 
   build:
     needs: changes-nibiru-go

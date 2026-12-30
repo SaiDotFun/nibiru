@@ -30,6 +30,7 @@ jobs:
           name: core-test-libwasmvm-cranelift
           path: lib/wasmvm/internal/api/libwasmvm.x86_64.so
           if-no-files-found: error
+          retention-days: 3
 
   simulation:
     name: ${{ matrix.recipe }}
