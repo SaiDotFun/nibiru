@@ -149,10 +149,9 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 		require.NoError(t, err)
 		require.Equal(t, header.Time, ctx.BlockTime())
 		versions := a.UpgradeKeeper.GetModuleVersionMap(ctx)
-		for _, name := range retire.StoreUpgrades.Deleted {
+		for _, name := range (upgrades.Handler_v3_0{}).RetiredModuleNames() {
 			require.NotContains(t, versions, name)
 		}
-		require.NotContains(t, versions, "interchainaccounts")
 		require.Equal(t, uint64(17), versions["unrelated-history"])
 		addr, active := a.UpgradeKeeper.ContractAddr(ctx)
 		require.True(t, active)

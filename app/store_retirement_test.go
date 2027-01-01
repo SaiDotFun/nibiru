@@ -58,9 +58,11 @@ func TestInertStoreRetirement(t *testing.T) {
 
 	before := open(false)
 	ms := before.CommitMultiStore().(*rootmulti.Store)
+	for _, name := range (upgrades.Handler_v3_0{}).RetiredModuleNames() {
+		require.NotContains(t, before.ModuleManager.Modules, name)
+	}
 	for _, name := range names {
 		require.Nil(t, before.GetKey(name))
-		require.NotContains(t, before.ModuleManager.Modules, name)
 		ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
 	}
 	require.NoError(t, before.LoadLatestVersion())
@@ -141,7 +143,7 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 		want        string
 	}{
 		{"all stores absent", nil, false, "incomplete store retirement layout"},
-		{"missing store", []string{"authz", "devgas", "feeibc"}, false, "incomplete store retirement layout"},
+		{"missing ICA host store", slices.DeleteFunc(retirement.RetiredStoreNames(), func(s string) bool { return s == "icahost" }), false, "incomplete store retirement layout"},
 		{"extra store", append(retirement.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
 		{"unexpected fee state", retirement.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
 	} {
