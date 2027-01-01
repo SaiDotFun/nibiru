@@ -52,9 +52,8 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 	app.slashingKeeper = slashingkeeper.NewKeeper(cdc, app.legacyAmino,
 		app.keys[slashingtypes.StoreKey], app.StakingKeeper, govAddr)
 
-	// Distribution runs before slashing, so a slash finds the rewards of the
-	// validator's current period already settled. depinject used this order
-	// because, with no hooks order configured, it sorts by module name.
+	// Preserve the provider order. With no explicit hook order, depinject
+	// sorted the modules by name.
 	app.StakingKeeper.SetHooks(stakingtypes.NewMultiStakingHooks(
 		app.DistrKeeper.Hooks(),
 		app.slashingKeeper.Hooks(),
