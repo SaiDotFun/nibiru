@@ -75,7 +75,7 @@ Production-grade modules imported from the Cosmos-SDK:
 |  [bank][cosmos-x-bank]    |  ✔️ | Token transfer functionalities. |
 |  [base][cosmos-x-base]    |  ✔️ |
 |  [capability][cosmos-x-capability]  |  ✔️ | Object capability implementation. |
-|  [crisis][cosmos-x-crisis]  |  ✖️ | Removed. Halted the chain when an invariant broke. |
+|  [crisis][cosmos-x-crisis]  |  ✖️ | Retired at v3. Zero-height exports still check invariants. |
 |  [crypto][cosmos-x-crypto]  |  ✔️ |
 |  [distribution][cosmos-x-distribution]  |  ✔️ | Fee distribution, and staking token provision distribution. |
 |  [evidence][cosmos-x-evidence]  |  ✔️ | Evidence handling for double signing, misbehaviour, etc. |
@@ -95,7 +95,7 @@ Production-grade modules imported from the Cosmos-SDK:
 [cosmos-x-bank]: ./cosmos-sdk/bank
 [cosmos-x-base]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/base
 [cosmos-x-capability]: ./cosmos-sdk/capability
-[cosmos-x-crisis]: ./cosmos-sdk/crisis
+[cosmos-x-crisis]: ./advanced/cosmos-sdk/crisis.md
 [cosmos-x-crypto]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/crypto
 [cosmos-x-distribution]: ./cosmos-sdk/distribution
 [cosmos-x-evidence]: ./cosmos-sdk/evidence
