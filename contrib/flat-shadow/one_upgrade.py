@@ -216,8 +216,11 @@ def turn(nets, U, name, answers):
 
 
 def run(nets, a):
+    # Only the old binary has crisis. Skip its quadratic supply check when
+    # booting the bulk genesis without passing the flag to v3 on restart.
+    genesis_flags = ["--x-crisis-skip-assert-invariants"] if a.bulk else []
     for net in nets:
-        net.start_node()
+        net.start_node(*genesis_flags)
     lab.wait_all(nets, 2)
     for net, other in zip(nets, nets[1:] + nets[:1]):
         net.tx("feegrant", "grant", lab.address(net), lab.address(other), "--spend-limit", "1000unibi")
