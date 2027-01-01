@@ -482,7 +482,7 @@ func (n *node) checkMandatory() {
 		hash := sum.Checksum()
 		info.StoreInfos = append(info.StoreInfos, types.StoreInfo{Name: key.Name(), CommitId: types.CommitID{Version: id.Version, Hash: hash[:]}})
 	}
-	require.Len(t, info.StoreInfos, 24)
+	require.Len(t, info.StoreInfos, 18)
 	require.Equal(t, id.Hash, info.Hash())
 }
 

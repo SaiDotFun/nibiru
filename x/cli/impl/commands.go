@@ -80,7 +80,6 @@ type helpGroup struct {
 // everydayModules are the modules used most, listed first in `tx` and `query`.
 var everydayModules = []string{
 	"bank", "wasm", "evm", "staking", "gov", "distribution", "tokenfactory",
-	"ibc-transfer",
 }
 
 var txHelpGroups = []helpGroup{

@@ -35,7 +35,7 @@ func (u Upgrade) ValidateFlatLayout(stores []string) error {
 	changes := u.StoreUpgrades
 	var deleted []string
 	if u.UpgradeName == "v3.0.0" {
-		deleted = []string{"authz", "devgas", "feeibc", "feegrant"}
+		deleted = Handler_v3_0{}.RetiredStoreNames()
 	}
 	if len(changes.Added)+len(changes.Renamed) != 0 || !slices.Equal(changes.Deleted, deleted) {
 		return fmt.Errorf("cannot change stores during flat upgrade")

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"github.com/NibiruChain/nibiru/v2/app/ibclegacy"
+	"github.com/NibiruChain/nibiru/v2/app/ibclegacy/transfer"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
@@ -42,9 +44,11 @@ func MakeEncodingConfig() EncodingConfig {
 	return encodingConfig
 }
 
-// RegisterRetiredTypes keeps historical transactions and governance proposals
+// RegisterRetiredTypes keeps historical transactions, accounts and proposals
 // decodable after the corresponding keepers have been removed.
 func RegisterRetiredTypes(registry types.InterfaceRegistry, amino *codec.LegacyAmino) {
+	ibclegacy.RegisterInterfaces(registry)
+	amino.RegisterConcrete(&transfer.MsgTransfer{}, "cosmos-sdk/MsgTransfer", nil)
 	authz.RegisterInterfaces(registry)
 	authz.RegisterLegacyAminoCodec(amino)
 	feegrant.RegisterInterfaces(registry)

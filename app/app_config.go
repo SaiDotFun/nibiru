@@ -5,7 +5,6 @@ import (
 	appv1alpha1 "cosmossdk.io/api/cosmos/app/v1alpha1"
 	authmodulev1 "cosmossdk.io/api/cosmos/auth/module/v1"
 	bankmodulev1 "cosmossdk.io/api/cosmos/bank/module/v1"
-	capabilitymodulev1 "cosmossdk.io/api/cosmos/capability/module/v1"
 	crisismodulev1 "cosmossdk.io/api/cosmos/crisis/module/v1"
 	distrmodulev1 "cosmossdk.io/api/cosmos/distribution/module/v1"
 	evidencemodulev1 "cosmossdk.io/api/cosmos/evidence/module/v1"
@@ -22,7 +21,6 @@ import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config" // Register the tx provider used by AppConfig.
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
@@ -34,11 +32,6 @@ import (
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
-
-	icatypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/types"
-	ibctransfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
-	ibcexported "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/exported"
-	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
 
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 
@@ -60,9 +53,9 @@ var (
 		stakingtypes.BondedPoolName,
 		stakingtypes.NotBondedPoolName,
 		oracletypes.ModuleName,
-		ibctransfertypes.ModuleName,
+		retiredIBCTransferModule,
 		deprecatedIBCFeeStoreKey,
-		icatypes.ModuleName,
+		retiredICAModule,
 
 		evm.ModuleName,
 		epochs.ModuleName,
@@ -81,8 +74,8 @@ var (
 		{Account: stakingtypes.NotBondedPoolName, Permissions: []string{authtypes.Burner, stakingtypes.ModuleName}},
 		{Account: govtypes.ModuleName, Permissions: []string{authtypes.Burner}},
 		{Account: oracletypes.ModuleName},
-		{Account: ibctransfertypes.ModuleName, Permissions: []string{authtypes.Minter, authtypes.Burner}},
-		{Account: icatypes.ModuleName},
+		{Account: retiredIBCTransferModule, Permissions: []string{authtypes.Minter, authtypes.Burner}},
+		{Account: retiredICAModule},
 
 		{Account: evm.ModuleName, Permissions: []string{authtypes.Minter, authtypes.Burner}},
 		{Account: epochs.ModuleName},
@@ -99,13 +92,6 @@ var (
 		// NOTE: (BeginBlocker requirement): upgrade module must occur first
 		upgradetypes.ModuleName,
 
-		// NOTE (InitGenesis requirement): Capability module must occur
-		//   first so that it can initialize any capabilities, allowing other
-		//   modules that want to create or claim capabilities afterwards in
-		//   "InitChain" safely.
-		// NOTE (BeginBlocker requirement): Capability module's beginblocker
-		//   must come before any modules using capabilities (e.g. IBC)
-		capabilitytypes.ModuleName,
 		authtypes.ModuleName,
 		banktypes.ModuleName,
 		// NOTE (BeginBlocker requirement): During begin block, x/slashing must
@@ -131,13 +117,6 @@ var (
 		oracletypes.ModuleName,
 		mint.ModuleName,
 		sudo.ModuleName,
-
-		// --------------------------------------------------------------------
-		// IBC modules
-		ibctransfertypes.ModuleName,
-		ibcexported.ModuleName,
-		icatypes.ModuleName,
-		ibcwasmtypes.ModuleName,
 
 		// --------------------------------------------------------------------
 		evm.ModuleName,
@@ -234,12 +213,6 @@ func init() {
 			{
 				Name:   crisistypes.ModuleName,
 				Config: appconfig.WrapAny(&crisismodulev1.Module{}),
-			},
-			{
-				Name: capabilitytypes.ModuleName,
-				Config: appconfig.WrapAny(&capabilitymodulev1.Module{
-					SealKeeper: true,
-				}),
 			},
 			{
 				Name:   slashingtypes.ModuleName,

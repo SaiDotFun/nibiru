@@ -9,7 +9,7 @@ func init() {
 	u := NewVanillaUpgrade("e2e-x-upgrade-next")
 	u.FlatStore = &FlatActivation{
 		ChainIDs: []string{"nibiru-localnet-0"},
-		Stores:   strings.Fields("08-wasm acc bank capability consensus crisis distribution epochs evidence evm gov ibc icacontroller icahost inflation oracle params slashing staking sudo tokenfactory transfer upgrade wasm"),
+		Stores:   strings.Fields("acc bank consensus crisis distribution epochs evidence evm gov inflation oracle params slashing staking sudo tokenfactory upgrade wasm"),
 	}
 	AllUpgrades = append(AllUpgrades, u)
 }

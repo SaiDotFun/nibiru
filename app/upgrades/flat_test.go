@@ -11,7 +11,7 @@ import (
 )
 
 func TestFlatRetirementLayout(t *testing.T) {
-	names := []string{"authz", "devgas", "feeibc", "feegrant"}
+	names := []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer"}
 	stores := append(slices.Clone(names), "bank")
 	u := upgrades.NewVanillaUpgrade("v3.0.0")
 	u.FlatStore = &upgrades.FlatActivation{ChainIDs: []string{"test"}, Stores: stores}

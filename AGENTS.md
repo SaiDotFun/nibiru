@@ -16,7 +16,7 @@ Important Directories:
 - `eth/` - Shared Ethereum account, crypto, and encoding helpers
 - `x/gosdk/` - Go SDK client package
 - `lib/cosmos-sdk/` - Nibiru's in-tree Cosmos SDK packages
-- `lib/ibc-go/` - Nibiru's in-tree IBC packages
+- `app/ibclegacy/` - Frozen types for historical IBC data
 - `proto/` - Protobuf definitions
 - `x/` - Custom Cosmos SDK modules
 

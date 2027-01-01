@@ -3,9 +3,10 @@
 The [v3.0.0 upgrade](../app/upgrades/v3_0_0.go) combines the switch to flat
 storage and module retirement at one scheduled height. On `cataclysm-1`
 and `nibiru-testnet-2`, the node imports all 28 stores from the last IAVL
-block. The first flat block retires `authz`, `devgas`, `feeibc` and `feegrant`,
-leaving 24 stores. The handler `Handler_v3_0` removes the corresponding
-module version records.
+block. This candidate retires `authz`, `devgas`, `feeibc` and `feegrant`
+alongside the six [IBC stores](./15-ibc-retirement.md). The first flat
+block keeps 18 stores. The handler removes nine module versions because
+interchain accounts owns two stores.
 
 The [first rehearsal](https://github.com/SaiDotFun/nibiru/pull/3284)
 covered only `authz`, `devgas` and `feeibc`. The examples below use that
@@ -106,7 +107,7 @@ Other state can still refer to a retired service. Governance proposals
 can contain encoded devgas messages, so retain their decoders. Keep the
 old fee account address blocked against incoming transfers. The empty
 `feeibc` tree says nothing about outstanding packets or balances held in
-bank escrow. [IBC retirement](./15-ibc-retirement.md) needs its own inventory.
+bank escrow. The upgrade leaves those bank records alone.
 
 ## Which History Can a Node Serve?
 
@@ -126,5 +127,5 @@ a node. A preflight check cannot make two independent writes atomic.
 After the switch, new blocks advance while the node indexes older heights
 backward from H−1. [Background cleanup](../app/server/flatshadow/cleanup.go)
 releases expired or verified ranges once readers finish. It retains the data
-needed for H−1 until the second comparison passes. The four stores disappear
+needed for H−1 until the second comparison passes. The ten stores disappear
 from the live commitment at H even while their old IAVL data remains on disk.
