@@ -48,7 +48,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	plan := upgrades.Upgrade3_0_0
 	names := plan.StoreUpgrades.Deleted
-	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant"}, names)
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer"}, names)
 	// Copying this plan's keys into an unrelated upgrade must not authorize detachment.
 	other := upgrades.NewVanillaUpgrade("unrelated")
 	other.StoreUpgrades.Deleted = names
@@ -58,9 +58,11 @@ func TestInertStoreRetirement(t *testing.T) {
 
 	before := open(false)
 	ms := before.CommitMultiStore().(*rootmulti.Store)
+	for _, name := range (upgrades.Handler_v3_0{}).RetiredModuleNames() {
+		require.NotContains(t, before.ModuleManager.Modules, name)
+	}
 	for _, name := range names {
 		require.Nil(t, before.GetKey(name))
-		require.NotContains(t, before.ModuleManager.Modules, name)
 		ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
 	}
 	require.NoError(t, before.LoadLatestVersion())
@@ -103,7 +105,9 @@ func TestInertStoreRetirement(t *testing.T) {
 		require.Nil(t, current.GetStoreByName(name))
 		require.Nil(t, after.GetStoreByName(name))
 	}
-	require.True(t, restarted.BankKeeper.BlockedAddr(authtypes.NewModuleAddress("feeibc")))
+	for _, name := range []string{"feeibc", "transfer", "interchainaccounts"} {
+		require.True(t, restarted.BankKeeper.BlockedAddr(authtypes.NewModuleAddress(name)), name)
+	}
 	require.Equal(t, []byte("fixture"), after.GetStoreByName("bank").(storetypes.KVStore).Get(key))
 	require.Equal(t, current.WorkingHash(), after.Commit().Hash)
 }
@@ -139,7 +143,7 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 		want        string
 	}{
 		{"all stores absent", nil, false, "incomplete store retirement layout"},
-		{"missing store", []string{"authz", "devgas", "feeibc"}, false, "incomplete store retirement layout"},
+		{"missing ICA host store", slices.DeleteFunc(retirement.RetiredStoreNames(), func(s string) bool { return s == "icahost" }), false, "incomplete store retirement layout"},
 		{"extra store", append(retirement.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
 		{"unexpected fee state", retirement.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
 	} {

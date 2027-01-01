@@ -31,7 +31,7 @@ func TestFirstFlatRetirement(t *testing.T) {
 	opts := sims.AppOptionsMap{flags.FlagHome: t.TempDir()}
 	old := app.NewNibiruApp(logger, source, nil, false, opts)
 	ms := old.CommitMultiStore().(*rootmulti.Store)
-	deleted := []string{"authz", "devgas", "feeibc", "feegrant"}
+	deleted := []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer"}
 	for _, name := range deleted {
 		ms.MountStoreWithDB(types.NewKVStoreKey(name), types.StoreTypeIAVL, nil)
 	}
@@ -101,7 +101,7 @@ func TestFirstFlatRetirement(t *testing.T) {
 			s.Commit()
 			after, err := s.GetCommitInfo(3)
 			require.NoError(t, err)
-			require.Len(t, after.StoreInfos, 24)
+			require.Len(t, after.StoreInfos, 18)
 			for _, name := range deleted {
 				found, err := s.HasLiveRecords(name)
 				require.NoError(t, err)
