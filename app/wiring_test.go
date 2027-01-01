@@ -133,3 +133,15 @@ func buildWiringReport(t *testing.T) wiringReport {
 	r.ExportHash = hex.EncodeToString(sum[:])
 	return r
 }
+
+func TestHashChainAfterRejectedSend(t *testing.T) {
+	chain, err := testapp.NewHashChain(2)
+	require.NoError(t, err)
+	send := func(n int64) error {
+		_, err := chain.Deliver(0, banktypes.NewMsgSend(chain.Addr(0), chain.Addr(1),
+			sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, n))))
+		return err
+	}
+	require.Error(t, send(0))
+	require.NoError(t, send(1000))
+}
