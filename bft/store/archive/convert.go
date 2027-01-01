@@ -129,7 +129,7 @@ func Convert(ctx context.Context, db dbm.DB, dir string, first, last int64) erro
 		if err != nil {
 			return err
 		}
-		if err := VerifyFrame(db, start, end, data); err != nil {
+		if err := VerifyFrame(db, source.ChainID, start, end, data); err != nil {
 			return fmt.Errorf("verify %s: %w", name, err)
 		}
 		m.SHA256 = append(m.SHA256, checksum(data))
@@ -157,8 +157,9 @@ func Convert(ctx context.Context, db dbm.DB, dir string, first, last int64) erro
 	return d.Sync()
 }
 
-// Open validates a published range against the source copy. It checks each
-// frame's checksum on load. The database and directory must remain unchanged.
+// Open verifies every record against the intact source copy. Matching block
+// hashes alone cannot identify a replica's observed commits. The database
+// and archive directory must remain unchanged while the reader is open.
 func Open(db dbm.DB, dir string) (dbm.DB, error) {
 	body, err := readLimited(filepath.Join(dir, manifestFile), maxManifestSize)
 	if err != nil {
@@ -178,7 +179,7 @@ func Open(db dbm.DB, dir string) (dbm.DB, error) {
 	if source != m.sourceRange || int64(len(m.SHA256)) != (m.Last-m.First)/FrameHeights+1 {
 		return nil, fmt.Errorf("invalid archive manifest or mismatched source")
 	}
-	return NewReader(db, m.First, m.Last, func(start int64) ([]byte, error) {
+	load := func(start int64) ([]byte, error) {
 		data, err := readLimited(framePath(dir, start), MaxEncodedSize)
 		if err != nil {
 			return nil, err
@@ -187,7 +188,19 @@ func Open(db dbm.DB, dir string) (dbm.DB, error) {
 			return nil, fmt.Errorf("archive checksum mismatch at height %d", start)
 		}
 		return data, nil
-	})
+	}
+	for i := range m.SHA256 {
+		start := m.First + int64(i)*FrameHeights
+		end := start + min(m.Last-start, FrameHeights-1)
+		data, err := load(start)
+		if err != nil {
+			return nil, err
+		}
+		if err := VerifyFrame(db, m.ChainID, start, end, data); err != nil {
+			return nil, fmt.Errorf("verify frame at %d: %w", start, err)
+		}
+	}
+	return NewReader(db, m.First, m.Last, load)
 }
 
 func readLimited(path string, limit int64) ([]byte, error) {

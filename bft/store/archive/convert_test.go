@@ -143,3 +143,34 @@ func TestRejectPreviousFormat(t *testing.T) {
 	require.ErrorContains(t, err, "unsupported archive version 1")
 	require.Error(t, Convert(t.Context(), db, dir, 1, 1))
 }
+
+func TestOpenRejectsDifferentObservedCommit(t *testing.T) {
+	dir := t.TempDir()
+	a, b := dbm.NewMemDB(), dbm.NewMemDB()
+	defer a.Close()
+	defer b.Close()
+	fillBlocks(t, a, 35)
+	fillBlocks(t, b, 35)
+	require.NoError(t, Convert(t.Context(), a, dir, 1, 35))
+	// Block hashes match, but the second replica lacks one observation.
+	require.NoError(t, b.Delete([]byte("SC:34")))
+	_, err := Open(b, dir)
+	require.ErrorContains(t, err, "source mismatch for SC:34")
+}
+
+func TestConvertRejectsInteriorChainMismatch(t *testing.T) {
+	dir := t.TempDir()
+	db := dbm.NewMemDB()
+	defer db.Close()
+	fillBlocks(t, db, 3)
+	raw, err := db.Get(metaKey(2))
+	require.NoError(t, err)
+	meta, err := parseMeta(raw, 2)
+	require.NoError(t, err)
+	meta.Header.ChainID = "other"
+	changed, err := meta.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, db.Set(metaKey(2), changed))
+	require.ErrorContains(t, Convert(t.Context(), db, dir, 1, 3), "unexpected chain ID at H:2")
+	require.NoFileExists(t, filepath.Join(dir, manifestFile))
+}

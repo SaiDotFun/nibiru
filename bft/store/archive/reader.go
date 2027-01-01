@@ -70,7 +70,7 @@ func (r *reader) Get(key []byte) ([]byte, error) {
 			return nil, fmt.Errorf("load frame at %d: %w", start, err)
 		}
 		last := start + min(r.last-start, FrameHeights-1)
-		records, err := decodeFrame(start, last, data)
+		records, err := decodeFrame("", start, last, data)
 		if err != nil {
 			return nil, fmt.Errorf("decode frame at %d: %w", start, err)
 		}
