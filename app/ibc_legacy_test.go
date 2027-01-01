@@ -3,6 +3,7 @@ package app_test
 import (
 	"bufio"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/app/ibclegacy/transfer"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/migrations/legacytx"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
@@ -65,4 +68,24 @@ func TestRetiredIBCTxsDecode(t *testing.T) {
 		require.NoError(t, f.Close())
 		require.Equal(t, 7, n, name)
 	}
+}
+
+func TestRetiredIBCTransferAmino(t *testing.T) {
+	// StdTx encoded with the old cosmos-sdk/MsgTransfer registration.
+	raw, err := hex.DecodeString("282816a90a2591fd044c0a087472616e7366657212096368616e6e656c2d301a0a0a05756e696269120131")
+	require.NoError(t, err)
+	var tx legacytx.StdTx
+	amino := app.MakeEncodingConfig().Amino
+	require.NoError(t, amino.Unmarshal(raw, &tx))
+	data, err := amino.MarshalJSON(tx)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "cosmos-sdk/MsgTransfer")
+	var decoded legacytx.StdTx
+	require.NoError(t, amino.UnmarshalJSON(data, &decoded))
+	require.Equal(t, tx, decoded)
+	require.Len(t, tx.Msgs, 1)
+	require.IsType(t, &transfer.MsgTransfer{}, tx.Msgs[0])
+	msg := tx.Msgs[0].(*transfer.MsgTransfer)
+	require.Equal(t, "channel-0", msg.SourceChannel)
+	require.Error(t, msg.ValidateBasic())
 }
