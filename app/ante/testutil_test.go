@@ -39,7 +39,6 @@ type Suite struct {
 	anteHandler sdk.AnteHandler
 	ctx         sdk.Context
 	clientCtx   client.Context
-	txBuilder   client.TxBuilder
 }
 
 const chainId = "test-chain-id"
