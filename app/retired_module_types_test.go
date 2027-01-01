@@ -14,7 +14,7 @@ import (
 )
 
 // Past transactions carrying crisis or oracle messages must still decode,
-// and a new oracle message must fail ValidateBasic.
+// and new messages must fail ValidateBasic.
 func TestRetiredCrisisOracleMsgsDecode(t *testing.T) {
 	chain, _ := testapp.NewNibiruTestAppAndContext()
 	addr := sdk.AccAddress(make([]byte, 20)).String()
@@ -34,6 +34,9 @@ func TestRetiredCrisisOracleMsgsDecode(t *testing.T) {
 	}
 	for _, msg := range msgs[:4] {
 		require.ErrorIs(t, msg.ValidateBasic(), oracletypes.ErrOracleRetired)
+	}
+	for _, msg := range msgs[4:] {
+		require.ErrorIs(t, msg.ValidateBasic(), crisistypes.ErrCrisisRetired)
 	}
 	for name, cfg := range map[string]app.EncodingConfig{
 		"encoding config": app.MakeEncodingConfig(),
@@ -64,4 +67,17 @@ func TestRetiredCrisisOracleMsgsDecode(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRetiredCrisisDoesNotConsumeSequence(t *testing.T) {
+	chain, err := testapp.NewHashChain(1)
+	require.NoError(t, err)
+	addr := chain.Addr(0)
+	sequence := func() uint64 {
+		return chain.App.AccountKeeper.GetAccount(chain.Ctx(), addr).GetSequence()
+	}
+	before := sequence()
+	_, err = chain.Deliver(0, crisistypes.NewMsgVerifyInvariant(addr, "bank", "total-supply"))
+	require.ErrorContains(t, err, "crisis module retired")
+	require.Equal(t, before, sequence())
 }
