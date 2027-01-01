@@ -300,6 +300,7 @@ func createTestInput(
 		authtypes.FeeCollectorName:     nil,
 		distributiontypes.ModuleName:   nil,
 		mint.ModuleName:                {authtypes.Minter},
+		xTestModule:                    {authtypes.Minter, authtypes.Burner},
 		stakingtypes.BondedPoolName:    {authtypes.Burner, authtypes.Staking},
 		stakingtypes.NotBondedPoolName: {authtypes.Burner, authtypes.Staking},
 		govtypes.ModuleName:            {authtypes.Burner},
