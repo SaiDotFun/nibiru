@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	formatVersion   = 2
 	manifestFile    = "manifest.json"
 	maxFrames       = 1024
 	maxManifestSize = 128 << 10
@@ -46,7 +47,7 @@ func identify(db dbm.DB, first, last int64) (sourceRange, error) {
 	if first <= 0 || last < first || last-first >= maxFrames*FrameHeights {
 		return s, fmt.Errorf("invalid archive range %d..%d", first, last)
 	}
-	s.Version, s.First, s.Last = 1, first, last
+	s.Version, s.First, s.Last = formatVersion, first, last
 	for _, height := range []int64{first, last} {
 		raw, err := db.Get(metaKey(height))
 		if err != nil {
@@ -170,6 +171,9 @@ func Open(db dbm.DB, dir string) (dbm.DB, error) {
 	source, err := identify(db, m.First, m.Last)
 	if err != nil {
 		return nil, err
+	}
+	if m.Version != formatVersion {
+		return nil, fmt.Errorf("unsupported archive version %d, rebuild in a fresh directory", m.Version)
 	}
 	if source != m.sourceRange || int64(len(m.SHA256)) != (m.Last-m.First)/FrameHeights+1 {
 		return nil, fmt.Errorf("invalid archive manifest or mismatched source")

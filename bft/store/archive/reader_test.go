@@ -150,3 +150,54 @@ func TestRecentReadBypassesBusyArchive(t *testing.T) {
 	}
 	require.NoError(t, <-archived)
 }
+
+func TestCommitFrameRouting(t *testing.T) {
+	db := dbm.NewMemDB()
+	defer db.Close()
+	fillBlocks(t, db, 35)
+	// Block 34 carries the canonical commit for 33 in the second frame.
+	// The observed record for 33 belongs to the first frame.
+	require.NoError(t, db.Set([]byte("C:33"), []byte("canonical")))
+	require.NoError(t, db.Set([]byte("SC:33"), []byte("observed")))
+	// Zero means the original DB. Start with a fresh cache for every key.
+	for key, frame := range map[string]int64{
+		"C:0": 0, "SC:1": 0, "C:1": 2, "SC:33": 2, "C:33": 34,
+		"SC:34": 34, "C:34": 0, "SC:35": 0, "C:35": 0,
+	} {
+		var loaded int64
+		reader, err := NewReader(db, 2, 34, func(start int64) ([]byte, error) {
+			loaded = start
+			return EncodeFrame(db, start, min(start+FrameHeights-1, 34))
+		})
+		require.NoError(t, err)
+		want, err := db.Get([]byte(key))
+		require.NoError(t, err)
+		got, err := reader.Get([]byte(key))
+		require.NoError(t, err)
+		require.Equal(t, frame, loaded, key)
+		require.Equal(t, want, got, key)
+	}
+}
+
+func TestOptionalCommits(t *testing.T) {
+	db := dbm.NewMemDB()
+	defer db.Close()
+	fillBlocks(t, db, 2)
+	require.NoError(t, db.Delete([]byte("C:0")))
+	require.NoError(t, db.Delete([]byte("SC:1")))
+	require.NoError(t, db.Set([]byte("C:1"), []byte{}))
+	frame, err := EncodeFrame(db, 1, 2)
+	require.NoError(t, err)
+	require.NoError(t, VerifyFrame(db, 1, 2, frame))
+	reader, err := NewReader(db, 1, 2, func(int64) ([]byte, error) { return frame, nil })
+	require.NoError(t, err)
+	for _, key := range []string{"C:0", "SC:1", "C:1", "SC:2", "C:2"} {
+		want, err := db.Get([]byte(key))
+		require.NoError(t, err)
+		got, err := reader.Get([]byte(key))
+		require.NoError(t, err)
+		require.Equal(t, want, got, key)
+	}
+	require.NoError(t, db.Set([]byte("SC:1"), []byte{}))
+	require.ErrorContains(t, VerifyFrame(db, 1, 2, frame), "source mismatch")
+}

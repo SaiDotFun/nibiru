@@ -3,6 +3,7 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -124,4 +125,21 @@ func TestPublishedRangeIsImmutable(t *testing.T) {
 	require.NoError(t, os.Remove(name))
 	require.ErrorIs(t, Convert(t.Context(), db, dir, 1, 2), os.ErrNotExist)
 	require.NoFileExists(t, name)
+}
+
+func TestRejectPreviousFormat(t *testing.T) {
+	dir := t.TempDir()
+	db := dbm.NewMemDB()
+	defer db.Close()
+	fillBlocks(t, db, 1)
+	require.NoError(t, Convert(t.Context(), db, dir, 1, 1))
+	path := filepath.Join(dir, manifestFile)
+	body, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"version":2`)
+	old := bytes.Replace(body, []byte(`"version":2`), []byte(`"version":1`), 1)
+	require.NoError(t, os.WriteFile(path, old, 0600))
+	_, err = Open(db, dir)
+	require.ErrorContains(t, err, "unsupported archive version 1")
+	require.Error(t, Convert(t.Context(), db, dir, 1, 1))
 }
