@@ -23,9 +23,9 @@ import (
 //     allowed.
 //  2. The allowlist contains "*": every Origin is accepted, including the
 //     literal "null" browsers send for sandboxed documents, file:// and
-//     data: pages, and origins that do not parse as URLs. Again any listed
-//     site could already connect, so refusing those values adds no
-//     protection.
+//     data: pages, and origins that do not parse as URLs. Any listed site
+//     could already connect, so refusing those values adds no protection.
+//     This differs from upstream CosmoGuard (issue #3415).
 //  3. The Origin's host matches the request's Host header (same-origin).
 //  4. The Origin matches at least one allowlist entry.
 //
@@ -36,6 +36,8 @@ import (
 // Globs use `/` and `.` as separators so `*` cannot cross hostname-label
 // boundaries or path slashes. That stops the classic `https://*.example.com`
 // bypass where an attacker hosts a file at `https://evil.com/x.example.com`.
+// Only the literal `*` is the universal allowlist entry; every other
+// pattern, `**` included, is a glob.
 //
 // Returns an error if any pattern fails to compile, so callers can surface
 // config mistakes at load time instead of permitting every connection.

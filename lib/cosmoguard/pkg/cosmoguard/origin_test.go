@@ -51,6 +51,13 @@ func TestCompileOriginAllowlist(t *testing.T) {
 			want:     true,
 		},
 		{
+			name:     "wildcard in a mixed list allows null origin",
+			patterns: []string{"https://app.example.com", "*"},
+			origin:   "null",
+			host:     "cosmoguard.local",
+			want:     true,
+		},
+		{
 			name:     "exact match",
 			patterns: []string{"https://app.example.com"},
 			origin:   "https://app.example.com",

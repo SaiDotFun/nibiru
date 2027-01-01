@@ -850,6 +850,8 @@ cors:
 
 Preflight (`OPTIONS` + `Access-Control-Request-Method`) is handled directly by cosmoguard — never forwarded upstream.
 
+`allowedOrigins: ["*"]` accepts every `Origin`, including the literal `null` that browsers send for sandboxed documents and local files. An explicit list refuses `null` and any origin without a host, the same rule as `server.wsAllowedOrigins`.
+
 ---
 
 ## Tracing
