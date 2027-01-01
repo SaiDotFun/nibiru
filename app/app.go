@@ -11,7 +11,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"cosmossdk.io/depinject"
+	autocliv1 "cosmossdk.io/api/cosmos/autocli/v1"
+	reflectionv1 "cosmossdk.io/api/cosmos/reflection/v1"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus"
@@ -31,14 +32,17 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime/services"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/api"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/streaming"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	authante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
@@ -46,9 +50,12 @@ import (
 	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
+	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
@@ -57,9 +64,11 @@ import (
 	paramsclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/client"
 	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
+	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+	"github.com/NibiruChain/nibiru/v2/x/bank"
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 	upgradeclient "github.com/NibiruChain/nibiru/v2/x/upgrade/client"
@@ -168,7 +177,10 @@ var (
 // exported. They are exported for convenience in creating helper functions, as
 // object capabilities aren't needed for testing.
 type NibiruApp struct {
-	*runtime.App
+	*baseapp.BaseApp
+
+	ModuleManager *module.Manager
+	configurator  module.Configurator
 
 	legacyAmino       *codec.LegacyAmino
 	appCodec          codec.Codec
@@ -242,7 +254,15 @@ func NewNibiruApp(
 	app := &NibiruApp{
 		EvmMempool: evmMempool,
 		keys: sdk.NewKVStoreKeys(
-			// Explicitly wired SDK modules retain their existing store names.
+			// Cosmos SDK modules. Auth's store is named "acc".
+			authtypes.StoreKey,
+			banktypes.StoreKey,
+			stakingtypes.StoreKey,
+			distrtypes.StoreKey,
+			slashingtypes.StoreKey,
+			crisistypes.StoreKey,
+			paramstypes.StoreKey,
+			evidencetypes.StoreKey,
 			govtypes.StoreKey,
 			upgradetypes.StoreKey,
 
@@ -263,68 +283,33 @@ func NewNibiruApp(
 			tokenfactorytypes.StoreKey,
 		),
 		tkeys: sdk.NewTransientStoreKeys(
+			bankTransientKey,
+			paramsTransientKey,
 			evm.TransientKey,
 		),
 	}
-	var appBuilder *runtime.AppBuilder
+	interfaceRegistry := codectypes.NewInterfaceRegistry()
+	app.interfaceRegistry = interfaceRegistry
+	app.legacyAmino = codec.NewLegacyAmino()
+	std.RegisterInterfaces(interfaceRegistry)
+	std.RegisterLegacyAminoCodec(app.legacyAmino)
+	protoCodec := codec.NewProtoCodec(interfaceRegistry)
+	app.appCodec = protoCodec
+	app.txConfig = authtx.NewTxConfig(protoCodec, authtx.DefaultSignModes)
 
-	encodingConfig := MakeEncodingConfig()
-	app.SudoKeeper = sudokeeper.NewKeeper(encodingConfig.Codec, app.keys[sudo.StoreKey])
+	bApp := baseapp.NewBaseApp(appName, logger, db, app.txConfig.TxDecoder(), baseAppOptions...)
+	bApp.SetCommitMultiStoreTracer(traceStore)
+	bApp.SetVersion(version.Version)
+	bApp.SetInterfaceRegistry(interfaceRegistry)
+	bApp.SetTxEncoder(app.txConfig.TxEncoder())
+	app.BaseApp = bApp
+	app.configurator = module.NewConfigurator(app.appCodec, app.MsgServiceRouter(), app.GRPCQueryRouter())
+	app.MountKVStores(app.keys)
+	app.MountTransientStores(app.tkeys)
 
-	appConfig := depinject.Configs(
-		depinject.Supply(
-			// supply the application options
-			appOpts,
-			app.SudoKeeper,
-
-			// ADVANCED CONFIGURATION
-
-			//
-			// AUTH
-			//
-			// For providing a custom function required in auth to generate custom account types
-			// add it below. By default the auth module uses simulation.RandomGenesisAccounts.
-			//
-			// authtypes.RandomGenesisAccountsFn(simulation.RandomGenesisAccounts),
-
-			// For providing a custom a base account type add it below.
-			// By default the auth module uses authtypes.ProtoBaseAccount().
-			//
-			func() authtypes.AccountI { return eth.ProtoBaseAccount() },
-		),
-		AppConfig,
-	)
-
-	if err := depinject.Inject(appConfig,
-		&appBuilder,
-		&app.appCodec,
-		&app.legacyAmino,
-		&app.txConfig,
-		&app.interfaceRegistry,
-		&app.AccountKeeper,
-		&app.BankKeeper,
-		&app.StakingKeeper,
-		&app.DistrKeeper,
-		&app.crisisKeeper,
-		&app.slashingKeeper,
-		&app.paramsKeeper,
-		&app.evidenceKeeper,
-	); err != nil {
-		panic(err)
-	}
-	app.App = appBuilder.Build(logger, db, traceStore, baseAppOptions...)
-
-	// register non-depinject keys
-	for _, k := range app.keys {
-		if err := app.RegisterStores(k); err != nil {
-			panic(err)
-		}
-	}
-	for _, k := range app.tkeys {
-		if err := app.RegisterStores(k); err != nil {
-			panic(err)
-		}
-	}
+	app.SudoKeeper = sudokeeper.NewKeeper(app.appCodec, app.keys[sudo.StoreKey])
+	app.initAuthBankKeepers()
+	app.initSDKKeepers(appOpts)
 
 	// Construct these keepers before Wasm, which depends on them.
 	app.initGovKeeper()
@@ -336,12 +321,13 @@ func NewNibiruApp(
 	// The x/consensus Keeper is baseapp's param store: InitChain stores the
 	// genesis consensus params through it, and BeginBlock, every tx and
 	// EndBlock read them. depinject used to set this through the Cosmos SDK
-	// module's BaseAppOption. It must be set before app.Load seals the app.
+	// module's BaseAppOption. It must be set before LoadLatestVersion seals the app.
 	app.SetParamStore(app.ConsensusKeeper)
 	app.SetCommitWaitSource(app.ConsensusKeeper.CommitWait, app.warmXConsensusCommitWait)
 
-	// register non-depinject modules
-	if err := app.RegisterModules(
+	modules := append(app.sdkModules(appOpts),
+		auth.NewAppModule(app.appCodec, app.AccountKeeper, authsims.RandomGenesisAccounts, nil),
+		bank.NewAppModule(app.appCodec, app.BankKeeper, app.AccountKeeper, nil),
 		gov.NewAppModule(app.appCodec, app.GovKeeper, app.AccountKeeper, app.BankKeeper, app.getSubspace(govtypes.ModuleName)),
 		upgrade.NewAppModule(app.UpgradeKeeper),
 
@@ -357,9 +343,17 @@ func NewNibiruApp(
 		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), app.getSubspace(wasmtypes.ModuleName)),
 		tokenfactory.NewAppModule(app.TokenFactoryKeeper, app.AccountKeeper),
 		consensusmodule.NewAppModule(app.ConsensusKeeper),
-	); err != nil {
-		panic(err)
+	)
+	app.ModuleManager = module.NewManager(modules...)
+	app.ModuleManager.SetOrderBeginBlockers(orderedModuleNames...)
+	app.ModuleManager.SetOrderEndBlockers(orderedModuleNames...)
+	app.ModuleManager.SetOrderInitGenesis(orderedModuleNames...)
+	app.ModuleManager.SetOrderExportGenesis(orderedModuleNames...)
+	for _, m := range modules {
+		m.RegisterInterfaces(interfaceRegistry)
+		m.RegisterLegacyAminoCodec(app.legacyAmino)
 	}
+	app.ModuleManager.RegisterServices(app.configurator)
 
 	// Decode legacy records without mounting the retired stores.
 	RegisterRetiredTypes(app.interfaceRegistry, app.legacyAmino)
@@ -370,9 +364,8 @@ func NewNibiruApp(
 	cryptocodec.RegisterInterfaces(app.interfaceRegistry)
 	cryptocodec.RegisterCrypto(app.legacyAmino)
 
-	// The depinject-created codec is distinct from MakeEncodingConfig's
-	// registry. Register the custom EthAccount interface here as well so auth
-	// genesis accounts can be decoded and persisted by the account keeper.
+	// Register the custom EthAccount interface so auth genesis accounts can be
+	// decoded and persisted by the account keeper.
 	eth.RegisterInterfaces(app.interfaceRegistry)
 
 	// load state streaming if enabled
@@ -401,11 +394,10 @@ func NewNibiruApp(
 
 	app.sm.RegisterStoreDecoders()
 
-	// Register the init chainer after manual modules are added to ModuleManager.
-	// InitChainer seeds the complete version map for both explicitly wired and
-	// depinject modules before InitGenesis.
+	// InitChainer seeds the complete version map before InitGenesis.
 	app.SetInitChainer(app.InitChainer)
 	app.SetBeginBlocker(app.BeginBlocker)
+	app.SetEndBlocker(app.EndBlocker)
 
 	// initialize custom antehandler
 	app.SetAnteHandler(NewAnteHandler(app.AppKeepers, ante.AnteHandlerOptions{
@@ -442,11 +434,13 @@ func NewNibiruApp(
 		}
 	}
 
-	if err := app.Load(loadLatest); err != nil {
+	if err := app.registerRuntimeServices(); err != nil {
 		panic(err)
 	}
-
 	if loadLatest {
+		if err := app.LoadLatestVersion(); err != nil {
+			panic(err)
+		}
 		app.warmXConsensusCommitWait()
 		app.RefreshCommittedCommitWait()
 		if app.LastBlockHeight() > 0 {
@@ -579,14 +573,48 @@ func (app *NibiruApp) GetKey(storeKey string) *storetypes.KVStoreKey {
 }
 
 func (app *NibiruApp) kvStoreKeys() map[string]*storetypes.KVStoreKey {
-	keys := make(map[string]*storetypes.KVStoreKey)
+	return app.keys
+}
+
+// GetStoreKeys returns every mounted store key.
+func (app *NibiruApp) GetStoreKeys() []storetypes.StoreKey {
+	var keys []storetypes.StoreKey
+	for _, k := range app.keys {
+		keys = append(keys, k)
+	}
+	for _, k := range app.tkeys {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// UnsafeFindStoreKey returns the mounted store key with the given name, or
+// nil. Use it only in tests.
+func (app *NibiruApp) UnsafeFindStoreKey(name string) storetypes.StoreKey {
 	for _, k := range app.GetStoreKeys() {
-		if kv, ok := k.(*storetypes.KVStoreKey); ok {
-			keys[kv.Name()] = kv
+		if k.Name() == name {
+			return k
 		}
 	}
+	return nil
+}
 
-	return keys
+// Configurator returns the configurator that module services and migrations
+// were registered with.
+func (app *NibiruApp) Configurator() module.Configurator {
+	return app.configurator
+}
+
+// registerRuntimeServices registers the AutoCLI and reflection query services
+// that client tooling reads.
+func (app *NibiruApp) registerRuntimeServices() error {
+	autocliv1.RegisterQueryServer(app.GRPCQueryRouter(), services.NewAutoCLIQueryService(app.ModuleManager.Modules))
+	reflectionSvc, err := services.NewReflectionService()
+	if err != nil {
+		return err
+	}
+	reflectionv1.RegisterReflectionServiceServer(app.GRPCQueryRouter(), reflectionSvc)
+	return nil
 }
 
 // getSubspace returns a param subspace for a given module name.
