@@ -9,10 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
-	clienttestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/hd"
@@ -30,13 +27,9 @@ import (
 )
 
 func newTestTxConfig(t *testing.T) (client.TxConfig, codec.Codec) {
-	var (
-		pcdc codec.ProtoCodecMarshaler
-		cdc  codec.Codec
-	)
-	err := depinject.Inject(clienttestutil.TestConfig, &pcdc, &cdc)
-	require.NoError(t, err)
-	return authtx.NewTxConfig(pcdc, authtx.DefaultSignModes), cdc
+	t.Helper()
+	cdc := codec.NewProtoCodec(moduletestutil.MakeTestEncodingConfig().InterfaceRegistry)
+	return authtx.NewTxConfig(cdc, authtx.DefaultSignModes), cdc
 }
 
 // mockContext is a mock client.Context to return abitrary simulation response, used to

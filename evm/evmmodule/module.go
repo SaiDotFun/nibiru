@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"cosmossdk.io/core/appmodule"
-	"cosmossdk.io/depinject"
 	"github.com/gorilla/mux"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 	"github.com/spf13/cobra"
@@ -17,24 +15,14 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
-	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
-	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
-
-	"github.com/NibiruChain/nibiru/v2/x/bank"
-	"github.com/NibiruChain/nibiru/v2/x/bank/exported"
-	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/cli"
 	evmstate "github.com/NibiruChain/nibiru/v2/evm/evmstate"
-
-	bankmodulev1 "cosmossdk.io/api/cosmos/bank/module/v1"
 )
 
 // consensusVersion: EVM module consensus version for upgrades.
@@ -131,12 +119,6 @@ func (AppModule) Name() string {
 	return evm.ModuleName
 }
 
-// IsOnePerModuleType implements the depinject.OnePerModuleType interface.
-func (am AppModule) IsOnePerModuleType() {}
-
-// IsAppModule implements the appmodule.AppModule interface.
-func (am AppModule) IsAppModule() {}
-
 // RegisterInvariants interface for registering invariants. Performs a no-op
 // as the evm module doesn't expose invariants.
 func (am AppModule) RegisterInvariants(_ sdk.InvariantRegistry) {
@@ -187,72 +169,4 @@ func (AppModule) GenerateGenesisState(_ *module.SimulationState) {
 // WeightedOperations returns the all the evm module operations with their respective weights.
 func (am AppModule) WeightedOperations(_ module.SimulationState) []simtypes.WeightedOperation {
 	return nil
-}
-
-//
-// App Wiring Setup
-//
-
-func init() {
-	appmodule.Register(&bankmodulev1.Module{},
-		appmodule.Provide(ProvideNibiruBankModule),
-	)
-}
-
-type NibiruBankInputs struct {
-	depinject.In
-
-	Config       *bankmodulev1.Module
-	Cdc          codec.Codec
-	Key          *store.KVStoreKey
-	TransientKey *store.TransientStoreKey
-
-	AccountKeeper banktypes.AccountKeeper
-
-	// LegacySubspace is used solely for migration of x/params managed parameters
-	LegacySubspace exported.Subspace `optional:"true"`
-}
-
-type NibiruBankOutputs struct {
-	depinject.Out
-
-	BankKeeper *evmstate.NibiruBankKeeper
-	Module     appmodule.AppModule
-}
-
-func ProvideNibiruBankModule(in NibiruBankInputs) NibiruBankOutputs {
-	// Configure blocked module accounts.
-	//
-	// Default behavior for blockedAddresses is to regard any module mentioned in
-	// AccountKeeper's module account permissions as blocked.
-	blockedAddresses := make(map[string]bool)
-	if len(in.Config.BlockedModuleAccountsOverride) > 0 {
-		for _, moduleName := range in.Config.BlockedModuleAccountsOverride {
-			blockedAddresses[authtypes.NewModuleAddress(moduleName).String()] = true
-		}
-	} else {
-		for _, permission := range in.AccountKeeper.GetModulePermissions() {
-			blockedAddresses[permission.GetAddress().String()] = true
-		}
-	}
-
-	// default to governance authority if not provided
-	authority := authtypes.NewModuleAddress(govtypes.ModuleName)
-	if in.Config.Authority != "" {
-		authority = authtypes.NewModuleAddressOrBech32Address(in.Config.Authority)
-	}
-
-	nibiruBankKeeper := &evmstate.NibiruBankKeeper{
-		BaseKeeper: bankkeeper.NewBaseKeeper(
-			in.Cdc,
-			in.Key,
-			in.TransientKey,
-			in.AccountKeeper,
-			blockedAddresses,
-			authority.String(),
-		),
-	}
-	m := bank.NewAppModule(in.Cdc, nibiruBankKeeper, in.AccountKeeper, in.LegacySubspace)
-
-	return NibiruBankOutputs{BankKeeper: nibiruBankKeeper, Module: m}
 }

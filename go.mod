@@ -3,9 +3,6 @@ module github.com/NibiruChain/nibiru/v2
 go 1.27.0
 
 require (
-	cosmossdk.io/api v1.0.0
-	cosmossdk.io/core v1.1.0
-	cosmossdk.io/depinject v1.2.1
 	cosmossdk.io/errors v1.1.0
 	cosmossdk.io/log v1.6.1
 	cosmossdk.io/math v1.5.3
@@ -317,8 +314,6 @@ require (
 // Replace block for Nibiru
 // TODO: Remove rocksdb dep: https://github.com/NibiruChain/nibiru/issues/2432
 replace (
-	cosmossdk.io/api => cosmossdk.io/api v0.3.1
-
 	// NOTE: Use Nibiru's wasmvm fork for patched Wasmer runtime artifacts that fix
 	// ARM64 Singlepass relocation panics.
 	// github.com/CosmWasm/wasmvm => ./lib/wasmvm-ffi

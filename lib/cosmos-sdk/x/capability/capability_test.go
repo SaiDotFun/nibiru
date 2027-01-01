@@ -9,21 +9,19 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 )
 
 type CapabilityTestSuite struct {
 	suite.Suite
 
-	app    *runtime.App
+	app    *sdkapp.App
 	cdc    codec.Codec
 	ctx    sdk.Context
 	keeper *keeper.Keeper
@@ -33,18 +31,8 @@ type CapabilityTestSuite struct {
 func (suite *CapabilityTestSuite) SetupTest() {
 	suite.memKey = storetypes.NewMemoryStoreKey("testingkey")
 
-	startupCfg := simtestutil.DefaultStartUpConfig()
-	startupCfg.BaseAppOption = func(ba *baseapp.BaseApp) {
-		ba.MountStores(suite.memKey)
-	}
-
-	app, err := simtestutil.SetupWithConfiguration(testutil.AppConfig,
-		startupCfg,
-		&suite.cdc,
-		&suite.keeper,
-	)
-	suite.Require().NoError(err)
-
+	app := sdkapp.NewWithConfig(suite.T(), sdkapp.Config{BaseAppOption: func(ba *baseapp.BaseApp) { ba.MountStores(suite.memKey) }})
+	suite.cdc, suite.keeper = app.Codec, app.CapabilityKeeper
 	suite.app = app
 	suite.ctx = app.NewContext(false, tmproto.Header{Height: 1})
 }
@@ -59,7 +47,7 @@ func (suite *CapabilityTestSuite) TestInitializeMemStore() {
 	suite.Require().NotNil(cap1)
 
 	// mock statesync by creating new keeper that shares persistent state but loses in-memory map
-	newKeeper := keeper.NewKeeper(suite.cdc, suite.app.UnsafeFindStoreKey(types.StoreKey).(*storetypes.KVStoreKey), suite.memKey)
+	newKeeper := keeper.NewKeeper(suite.cdc, suite.app.Keys[types.StoreKey], suite.memKey)
 	newSk1 := newKeeper.ScopeToModule(banktypes.ModuleName)
 
 	// Mock App startup

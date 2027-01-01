@@ -15,7 +15,7 @@ import (
 
 	cryptocodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/simulation"
@@ -42,7 +42,7 @@ type SimTestSuite struct {
 	r             *rand.Rand
 	accounts      []simtypes.Account
 	ctx           sdk.Context
-	app           *runtime.App
+	app           *sdkapp.App
 	bankKeeper    bankkeeper.Keeper
 	accountKeeper authkeeper.AccountKeeper
 	distrKeeper   distrkeeper.Keeper
@@ -70,22 +70,9 @@ func (s *SimTestSuite) SetupTest() {
 	require.NoError(s.T(), err)
 	validator := cmttypes.NewValidator(tmPk, 1)
 
-	startupCfg := simtestutil.DefaultStartUpConfig()
-	startupCfg.GenesisAccounts = accs
-	startupCfg.ValidatorSet = func() (*cmttypes.ValidatorSet, error) {
-		return cmttypes.NewValidatorSet([]*cmttypes.Validator{validator}), nil
-	}
-
-	var (
-		accountKeeper authkeeper.AccountKeeper
-		bankKeeper    bankkeeper.Keeper
-		distrKeeper   distrkeeper.Keeper
-		stakingKeeper *stakingkeeper.Keeper
-	)
-
-	app, err := simtestutil.SetupWithConfiguration(testutil.AppConfig, startupCfg, &bankKeeper, &accountKeeper, &distrKeeper, &stakingKeeper)
-	require.NoError(s.T(), err)
-
+	app := sdkapp.NewWithConfig(s.T(), sdkapp.Config{GenesisAccounts: accs, ValidatorSet: cmttypes.NewValidatorSet([]*cmttypes.Validator{validator})})
+	accountKeeper, bankKeeper := app.AccountKeeper, app.BankKeeper
+	stakingKeeper, distrKeeper := app.StakingKeeper, app.DistrKeeper
 	ctx := app.NewContext(false, tmproto.Header{})
 	initAmt := stakingKeeper.TokensFromConsensusPower(ctx, 200)
 	initCoins := sdk.NewCoins(sdk.NewCoin(sdk.DefaultBondDenom, initAmt))

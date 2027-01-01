@@ -9,34 +9,18 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
-	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
-	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
-	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/testutil"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
 
 func TestBeginBlocker(t *testing.T) {
-	var interfaceRegistry codectypes.InterfaceRegistry
-	var bankKeeper bankkeeper.Keeper
-	var stakingKeeper *stakingkeeper.Keeper
-	var slashingKeeper slashingkeeper.Keeper
-
-	app, err := simtestutil.Setup(
-		testutil.AppConfig,
-		&interfaceRegistry,
-		&bankKeeper,
-		&stakingKeeper,
-		&slashingKeeper,
-	)
-	require.NoError(t, err)
-
+	app := sdkapp.New(t)
+	bankKeeper, stakingKeeper, slashingKeeper := app.BankKeeper, app.StakingKeeper, app.SlashingKeeper
 	ctx := app.NewContext(false, tmproto.Header{})
 
 	pks := simtestutil.CreateTestPubKeys(1)

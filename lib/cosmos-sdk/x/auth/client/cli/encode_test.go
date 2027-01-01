@@ -7,30 +7,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/client/cli"
-	authtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/testutil"
 )
 
 func TestGetCommandEncode(t *testing.T) {
-	var (
-		txCfg       client.TxConfig
-		legacyAmino *codec.LegacyAmino
-		codec       codec.Codec
-	)
-
-	err := depinject.Inject(
-		authtestutil.AppConfig,
-		&txCfg,
-		&legacyAmino,
-		&codec,
-	)
-	require.NoError(t, err)
+	encCfg := moduletestutil.MakeTestEncodingConfig()
+	txCfg, codec := encCfg.TxConfig, encCfg.Codec
 
 	cmd := cli.GetEncodeCommand()
 	_ = testutil.ApplyMockIODiscardOutErr(cmd)
@@ -58,19 +44,8 @@ func TestGetCommandEncode(t *testing.T) {
 }
 
 func TestGetCommandDecode(t *testing.T) {
-	var (
-		txCfg       client.TxConfig
-		legacyAmino *codec.LegacyAmino
-		codec       codec.Codec
-	)
-
-	err := depinject.Inject(
-		authtestutil.AppConfig,
-		&txCfg,
-		&legacyAmino,
-		&codec,
-	)
-	require.NoError(t, err)
+	encCfg := moduletestutil.MakeTestEncodingConfig()
+	txCfg, codec := encCfg.TxConfig, encCfg.Codec
 
 	clientCtx := client.Context{}.
 		WithTxConfig(txCfg).

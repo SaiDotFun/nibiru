@@ -106,9 +106,3 @@ type StakingHooks interface {
 	BeforeValidatorSlashed(ctx sdk.Context, valAddr sdk.ValAddress, fraction sdk.Dec) error
 	AfterUnbondingInitiated(ctx sdk.Context, id uint64) error
 }
-
-// StakingHooksWrapper is a wrapper for modules to inject StakingHooks using depinject.
-type StakingHooksWrapper struct{ StakingHooks }
-
-// IsOnePerModuleType implements the depinject.OnePerModuleType interface.
-func (StakingHooksWrapper) IsOnePerModuleType() {}
