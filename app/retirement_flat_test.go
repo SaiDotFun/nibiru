@@ -116,9 +116,11 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, flat.UpgradeKeeper.GetDoneHeight(oldCtx, upgrades.Upgrade3_0_0.UpgradeName))
 	retiredVersions := flat.UpgradeKeeper.GetModuleVersionMap(oldCtx)
-	for _, name := range upgrades.Upgrade3_0_0.StoreUpgrades.Deleted {
+	for _, name := range (upgrades.Handler_v3_0{}).RetiredModuleNames() {
 		require.Contains(t, oldVersions, name)
 		require.NotContains(t, retiredVersions, name)
+	}
+	for _, name := range upgrades.Upgrade3_0_0.StoreUpgrades.Deleted {
 		require.Nil(t, flat.UnsafeFindStoreKey(name), name)
 	}
 	advance(flat)

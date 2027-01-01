@@ -83,6 +83,9 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 	require.Equal(t, upgrade.ContractWasmSHA256, hex.EncodeToString(src.WasmKeeper.GetCodeInfo(ctx, original.CodeID).CodeHash))
 	versions := k.GetModuleVersionMap(ctx)
 	versions["authz"], versions["devgas"], versions["feeibc"], versions["feegrant"] = 2, 1, 1, 2
+	for _, name := range []string{"08-wasm", "capability", "ibc", "interchainaccounts", "transfer"} {
+		versions[name] = 1
+	}
 	versions["unrelated-history"] = 17
 	k.SetModuleVersionMap(ctx, versions)
 	// The Treasury authorizes self-migration before scheduling the node upgrade.
@@ -149,6 +152,7 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 		for _, name := range retire.StoreUpgrades.Deleted {
 			require.NotContains(t, versions, name)
 		}
+		require.NotContains(t, versions, "interchainaccounts")
 		require.Equal(t, uint64(17), versions["unrelated-history"])
 		addr, active := a.UpgradeKeeper.ContractAddr(ctx)
 		require.True(t, active)

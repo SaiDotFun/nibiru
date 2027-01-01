@@ -30,11 +30,17 @@ import time
 import localnet4 as lab
 from activation import migrate_contract
 
-RETIRED = {"authz", "devgas", "feegrant", "feeibc"}
+RETIRED = {
+    "08-wasm", "authz", "capability", "devgas", "feegrant", "feeibc",
+    "ibc", "icacontroller", "icahost", "transfer",
+}
+# Interchain accounts has a single module version for two stores.
+RETIRED_MODULES = (RETIRED - {"icacontroller", "icahost"}) | {"interchainaccounts"}
 STORES = RETIRED | {
-    "08-wasm", "acc", "bank", "capability", "consensus", "crisis", "distribution", "epochs", "evidence",
-    "evm", "gov", "ibc", "icacontroller", "icahost", "inflation", "oracle", "params", "slashing", "staking",
-    "sudo", "tokenfactory", "transfer", "upgrade", "wasm"}
+    "acc", "bank", "consensus", "crisis", "distribution", "epochs", "evidence", "evm",
+    "gov", "inflation", "oracle", "params", "slashing", "staking", "sudo", "tokenfactory",
+    "upgrade", "wasm",
+}
 SWITCHED = "this node has switched to the flat store"
 STOPPED = "*** fail-test 2 ***"
 COMPARED = "compared the flat copy with IAVL"
@@ -175,7 +181,7 @@ def turn(nets, U, name, answers):
     for net in nets:
         lab.equal(net.query("upgrade", "history"), [{"name": name, "block_height": str(U)}], f"{net.signer} upgrades")
         versions = {m["name"] for m in net.query("upgrade", "module_versions")["module_versions"]}
-        lab.check(versions and not versions & RETIRED, f"{net.signer} has {len(versions)} module versions")
+        lab.check(versions and not versions & RETIRED_MODULES, f"{net.signer} has {len(versions)} module versions")
         kept = {s for s in STORES if ask(net, s, "00", U + 1)[0] == 0}
         lab.equal(sorted(STORES - kept), sorted(RETIRED), f"{net.signer} stores that are gone after U")
         same_answers(net, answers, "first sample")
