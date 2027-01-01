@@ -64,10 +64,6 @@ func startInProcess(cfg Config, val *Validator) error {
 
 	if val.RPCAddress != "" {
 		val.RPCClient = local.New(tmNode)
-	}
-
-	// We'll need a RPC client if the validator exposes a gRPC or REST endpoint.
-	if val.APIAddress != "" || val.AppConfig.GRPC.Enable {
 		val.ClientCtx = val.ClientCtx.
 			WithClient(val.RPCClient)
 
@@ -98,7 +94,7 @@ func startInProcess(cfg Config, val *Validator) error {
 	}
 
 	if val.AppConfig.GRPC.Enable {
-		grpcSrv, err := servergrpc.StartGRPCServer(val.ClientCtx, app, val.AppConfig.GRPC)
+		grpcSrv, err := servergrpc.StartGRPCServer(val.Ctx.Logger, val.ClientCtx, app, val.AppConfig.GRPC)
 		if err != nil {
 			return err
 		}
@@ -106,7 +102,7 @@ func startInProcess(cfg Config, val *Validator) error {
 		val.grpc = grpcSrv
 
 		if val.AppConfig.GRPCWeb.Enable {
-			val.grpcWeb, err = servergrpc.StartGRPCWeb(grpcSrv, *val.AppConfig)
+			val.grpcWeb, err = servergrpc.StartGRPCWeb(val.Ctx.Logger, grpcSrv, *val.AppConfig)
 			if err != nil {
 				return err
 			}

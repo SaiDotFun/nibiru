@@ -2,6 +2,7 @@ package state_test
 
 import (
 	"crypto/rand"
+	"errors"
 	"testing"
 	"time"
 
@@ -200,6 +201,37 @@ func TestRollbackHard(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, rollbackHeight, currState.LastBlockHeight)
 	require.Equal(t, rollbackHash, currState.AppHash)
+}
+
+func TestRollbackPreflightRejectsBeforeWrites(t *testing.T) {
+	const height int64 = 100
+	rejected := errors.New("incompatible application stores")
+	for _, tc := range []struct {
+		name                string
+		blockHeight, target int64
+	}{
+		{"committed", height, height - 1},
+		{"pending", height + 1, height},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bs := &mocks.BlockStore{}
+			bs.On("Height").Return(tc.blockHeight)
+			ss := setupStateStore(t, height)
+			before, err := ss.Load()
+			require.NoError(t, err)
+			for _, hard := range []bool{false, true} {
+				_, _, err := state.RollbackWithPreflight(bs, ss, hard, func(target int64) error {
+					require.Equal(t, tc.target, target)
+					return rejected
+				})
+				require.ErrorIs(t, err, rejected)
+				after, err := ss.Load()
+				require.NoError(t, err)
+				require.Equal(t, before, after)
+				bs.AssertNotCalled(t, "DeleteLatestBlock")
+			}
+		})
+	}
 }
 
 func TestRollbackNoState(t *testing.T) {

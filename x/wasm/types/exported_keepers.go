@@ -1,12 +1,7 @@
 package types
 
 import (
-	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
-
-	ibcexported "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/exported"
-
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 )
 
 // ViewKeeper provides read only operations
@@ -80,43 +75,4 @@ type ContractOpsKeeper interface {
 
 	// SetAccessConfig updates the access config of a code id.
 	SetAccessConfig(ctx sdk.Context, codeID uint64, caller sdk.AccAddress, newConfig AccessConfig) error
-}
-
-// IBCContractKeeper IBC lifecycle event handler
-type IBCContractKeeper interface {
-	OnOpenChannel(
-		ctx sdk.Context,
-		contractAddr sdk.AccAddress,
-		msg wvm.IBCChannelOpenMsg,
-	) (string, error)
-	OnConnectChannel(
-		ctx sdk.Context,
-		contractAddr sdk.AccAddress,
-		msg wvm.IBCChannelConnectMsg,
-	) error
-	OnCloseChannel(
-		ctx sdk.Context,
-		contractAddr sdk.AccAddress,
-		msg wvm.IBCChannelCloseMsg,
-	) error
-	OnRecvPacket(
-		ctx sdk.Context,
-		contractAddr sdk.AccAddress,
-		msg wvm.IBCPacketReceiveMsg,
-	) (ibcexported.Acknowledgement, error)
-	OnAckPacket(
-		ctx sdk.Context,
-		contractAddr sdk.AccAddress,
-		acknowledgement wvm.IBCPacketAckMsg,
-	) error
-	OnTimeoutPacket(
-		ctx sdk.Context,
-		contractAddr sdk.AccAddress,
-		msg wvm.IBCPacketTimeoutMsg,
-	) error
-	// ClaimCapability allows the transfer module to claim a capability
-	// that IBC module passes to it
-	ClaimCapability(ctx sdk.Context, cap *capabilitytypes.Capability, name string) error
-	// AuthenticateCapability wraps the scopedKeeper's AuthenticateCapability function
-	AuthenticateCapability(ctx sdk.Context, cap *capabilitytypes.Capability, name string) bool
 }

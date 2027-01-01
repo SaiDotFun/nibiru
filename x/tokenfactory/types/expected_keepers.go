@@ -36,7 +36,7 @@ type BankKeeper interface {
 }
 
 type AccountKeeper interface {
-	SetModuleAccount(ctx sdk.Context, macc authtypes.ModuleAccountI)
+	GetModuleAccount(ctx sdk.Context, moduleName string) authtypes.ModuleAccountI
 	GetAccount(ctx sdk.Context, addr sdk.AccAddress) authtypes.AccountI
 	GetModulePermissions() map[string]authtypes.PermissionsForAddress
 }

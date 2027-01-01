@@ -269,9 +269,11 @@ func (r *Rand) Bytes(n int) []byte {
 	// cRandBytes isn't guaranteed to be fast so instead
 	// use random bytes generated from the internal PRNG
 	bs := make([]byte, n)
+	r.Lock()
 	for i := 0; i < len(bs); i++ {
-		bs[i] = byte(r.Int() & 0xFF)
+		bs[i] = byte(r.rand.Int() & 0xFF)
 	}
+	r.Unlock()
 	return bs
 }
 

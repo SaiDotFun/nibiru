@@ -84,8 +84,6 @@ type Keeper struct {
 	cdc                   codec.Codec
 	accountKeeper         types.AccountKeeper
 	bank                  CoinTransferrer
-	portKeeper            types.PortKeeper
-	capabilityKeeper      types.CapabilityKeeper
 	wasmVM                types.WasmEngine
 	wasmVMQueryHandler    WasmVMQueryHandler
 	moduleStores          moduleKVStores
@@ -348,20 +346,6 @@ func (k Keeper) instantiate(
 	createdAt := types.NewAbsoluteTxPosition(ctx)
 	contractInfo := types.NewContractInfo(codeID, creator, admin, label, createdAt)
 
-	// check for IBC flag
-	report, err := k.wasmVM.AnalyzeCode(codeInfo.CodeHash)
-	if err != nil {
-		return nil, nil, sdkioerrors.Wrap(types.ErrInstantiateFailed, err.Error())
-	}
-	if report.HasIBCEntryPoints {
-		// register IBC port
-		ibcPort, err := k.ensureIbcPort(ctx, contractAddress)
-		if err != nil {
-			return nil, nil, err
-		}
-		contractInfo.IBCPortID = ibcPort
-	}
-
 	// store contract before dispatch so that contract could be called back
 	historyEntry := contractInfo.InitialHistory(initMsg)
 	k.addToContractCodeSecondaryIndex(ctx, contractAddress, historyEntry)
@@ -477,22 +461,6 @@ func (k Keeper) migrate(
 
 	if !authZ.CanInstantiateContract(newCodeInfo.InstantiateConfig, caller) {
 		return nil, sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "to use new code")
-	}
-
-	// check for IBC flag
-	switch report, err := k.wasmVM.AnalyzeCode(newCodeInfo.CodeHash); {
-	case err != nil:
-		return nil, sdkioerrors.Wrap(types.ErrMigrationFailed, err.Error())
-	case !report.HasIBCEntryPoints && contractInfo.IBCPortID != "":
-		// prevent update to non ibc contract
-		return nil, sdkioerrors.Wrap(types.ErrMigrationFailed, "requires ibc callbacks")
-	case report.HasIBCEntryPoints && contractInfo.IBCPortID == "":
-		// add ibc port
-		ibcPort, err := k.ensureIbcPort(ctx, contractAddress)
-		if err != nil {
-			return nil, err
-		}
-		contractInfo.IBCPortID = ibcPort
 	}
 
 	env := types.NewEnv(ctx, contractAddress)

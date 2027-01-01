@@ -17,7 +17,7 @@ import (
 )
 
 func TestV2_12_0_ClearsOracleState(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ctx := deps.Ctx()
 	oracleKeeper := deps.App.OracleKeeper
 

@@ -29,11 +29,9 @@ import (
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
 
-func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
-	home := t.TempDir()
-	db := tmdb.NewMemDB()
-	options := sims.AppOptionsMap{flags.FlagHome: home}
-	chain := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, options)
+func newWasmStartupApp(t *testing.T, logger log.Logger, db tmdb.DB, options sims.AppOptionsMap) (*app.NibiruApp, time.Time) {
+	t.Helper()
+	chain := app.NewNibiruApp(logger, db, nil, true, options)
 	now := time.Now().UTC()
 	genesis := chain.DefaultGenesis()
 	genesis[epochs.ModuleName] = chain.AppCodec().MustMarshalJSON(epochs.DefaultGenesisFromTime(now))
@@ -43,6 +41,31 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	state, err := json.Marshal(genesis)
 	require.NoError(t, err)
 	chain.InitChain(abci.RequestInitChain{Time: now, ConsensusParams: sims.DefaultConsensusParams, AppStateBytes: state})
+	return chain, now
+}
+
+func moduleFinder(t *testing.T, home string) func([]byte) string {
+	t.Helper()
+	modules := filepath.Join(home, "data", "wasm", "cache", "modules")
+	return func(checksum []byte) string {
+		t.Helper()
+		var found string
+		err := filepath.WalkDir(modules, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Name() == hex.EncodeToString(checksum)+".module" {
+				found = path
+			}
+			return err
+		})
+		require.NoError(t, err)
+		return found
+	}
+}
+
+func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
+	home := t.TempDir()
+	db := tmdb.NewMemDB()
+	options := sims.AppOptionsMap{flags.FlagHome: home}
+	chain, now := newWasmStartupApp(t, log.NewNopLogger(), db, options)
 	ctx := testapp.NewContext(chain)
 	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
 	keeper := wasmkeeper.NewGovPermissionKeeper(chain.WasmKeeper)
@@ -51,7 +74,7 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	upgradeInfo := chain.WasmKeeper.GetContractInfo(ctx, upgradeAddr)
 	upgradeChecksum := chain.WasmKeeper.GetCodeInfo(ctx, upgradeInfo.CodeID).CodeHash
 	require.NoError(t, keeper.PinCode(ctx, upgradeInfo.CodeID))
-	_, err = chain.WasmKeeper.Sudo(ctx, upgradeAddr, []byte(`{"set_protocol_version":{"version":"7"}}`))
+	_, err := chain.WasmKeeper.Sudo(ctx, upgradeAddr, []byte(`{"set_protocol_version":{"version":"7"}}`))
 	require.NoError(t, err)
 	consensusAddr, found := chain.ConsensusKeeper.ContractAddr(ctx)
 	require.True(t, found)
@@ -99,19 +122,7 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	chain.Commit()
 	commit := chain.LastCommitID()
 
-	modules := filepath.Join(home, "data", "wasm", "cache", "modules")
-	modulePath := func(checksum []byte) string {
-		t.Helper()
-		var found string
-		err := filepath.WalkDir(modules, func(path string, entry fs.DirEntry, err error) error {
-			if err == nil && entry.Name() == hex.EncodeToString(checksum)+".module" {
-				found = path
-			}
-			return err
-		})
-		require.NoError(t, err)
-		return found
-	}
+	modulePath := moduleFinder(t, home)
 	damaged := []byte("partial module")
 	replaceArtifact := func(path string, contents []byte) {
 		t.Helper()
@@ -219,4 +230,70 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	contents, err = os.ReadFile(path)
 	require.NoError(t, err)
 	require.NotEqual(t, damaged, contents, "first real query must repair the lazy cache hit")
+}
+
+type cancelWarmupLogger struct {
+	log.Logger
+	cancel context.CancelFunc
+}
+
+func (l cancelWarmupLogger) With(...any) log.Logger { return l }
+
+func (l cancelWarmupLogger) Error(msg string, _ ...any) {
+	if msg == "could not warm Wasm module" {
+		l.cancel()
+	}
+}
+
+func TestWarmWasmCacheResumesAfterCancellation(t *testing.T) {
+	home := t.TempDir()
+	warmCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logger := cancelWarmupLogger{log.NewNopLogger(), cancel}
+	chain, _ := newWasmStartupApp(t, logger, tmdb.NewMemDB(), sims.AppOptionsMap{flags.FlagHome: home})
+	ctx := testapp.NewContext(chain)
+	keeper := wasmkeeper.NewGovPermissionKeeper(chain.WasmKeeper)
+	creator := sdk.AccAddress(make([]byte, 20))
+	modulePath := moduleFinder(t, home)
+	data := filepath.Join(home, "data", "wasm")
+	var second string
+	var modules []string
+	for _, name := range []string{"burner", "reflect", "hackatom"} {
+		code, err := os.ReadFile("../x/wasm/testdata/" + name + ".wasm")
+		require.NoError(t, err)
+		_, checksum, err := keeper.Create(ctx, creator, code, nil)
+		require.NoError(t, err)
+		modules = append(modules, modulePath(checksum))
+		if name == "reflect" {
+			second = filepath.Join(data, "state", "wasm", hex.EncodeToString(checksum)+".wasm")
+		}
+	}
+	chain.EndBlock(sdk.RequestEndBlock{Height: ctx.BlockHeight()})
+	chain.Commit()
+	for _, path := range modules {
+		require.NoError(t, os.Remove(path))
+	}
+
+	// A missing second source lets the logger cancel after the first rename without racing the compiler.
+	require.NoError(t, os.Rename(second, second+".saved"))
+	require.ErrorIs(t, chain.WarmWasmCache(warmCtx, home), context.Canceled)
+	noWorkerDir := func() bool {
+		dirs, err := filepath.Glob(filepath.Join(data, ".wasm-compile-*"))
+		return err == nil && len(dirs) == 0
+	}
+	require.Eventually(t, noWorkerDir, 5*time.Second, 10*time.Millisecond)
+	first, err := os.Stat(modules[0])
+	require.NoError(t, err)
+	require.NoFileExists(t, modules[1])
+	require.NoFileExists(t, modules[2])
+
+	require.NoError(t, os.Rename(second+".saved", second))
+	require.NoError(t, chain.WarmWasmCache(context.Background(), home))
+	after, err := os.Stat(modules[0])
+	require.NoError(t, err)
+	require.True(t, os.SameFile(first, after))
+	require.Equal(t, first.ModTime(), after.ModTime())
+	require.FileExists(t, modules[1])
+	require.FileExists(t, modules[2])
+	require.True(t, noWorkerDir())
 }

@@ -59,3 +59,25 @@ func TestSearchHelpWithRootConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestFeeGranterDisabled(t *testing.T) {
+	root, _ := nibid.NewRootCmd()
+	path := []string{"tx", "bank", "send"}
+	send, rest, err := root.Find(path)
+	require.NoError(t, err)
+	require.Empty(t, rest)
+	require.NotContains(t, send.UsageString(), "--fee-granter")
+	root.SetArgs(append(path, "alice", "bob", "1unibi", "--fee-granter=sponsor", "--generate-only"))
+	require.ErrorContains(t, root.Execute(), "unknown flag: --fee-granter")
+}
+
+func TestSDKCommandRejectsFeeGranter(t *testing.T) {
+	root, _ := nibid.NewRootCmd()
+	path := []string{"tx", "gov", "deposit"}
+	deposit, rest, err := root.Find(path)
+	require.NoError(t, err)
+	require.Empty(t, rest)
+	require.NotContains(t, deposit.UsageString(), "--fee-granter")
+	root.SetArgs(append(path, "1", "1unibi", "--fee-granter=sponsor", "--generate-only"))
+	require.ErrorContains(t, root.Execute(), "unknown flag: --fee-granter")
+}

@@ -1,11 +1,16 @@
 package app
 
 import (
+	"github.com/NibiruChain/nibiru/v2/app/ibclegacy"
+	"github.com/NibiruChain/nibiru/v2/app/ibclegacy/transfer"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
+	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 )
 
 // EncodingConfig specifies the concrete encoding types to use for a given app.
@@ -35,5 +40,19 @@ func MakeEncodingConfig() EncodingConfig {
 	std.RegisterInterfaces(encodingConfig.InterfaceRegistry)
 	ModuleBasics.RegisterLegacyAminoCodec(encodingConfig.Amino)
 	ModuleBasics.RegisterInterfaces(encodingConfig.InterfaceRegistry)
+	RegisterRetiredTypes(encodingConfig.InterfaceRegistry, encodingConfig.Amino)
 	return encodingConfig
+}
+
+// RegisterRetiredTypes keeps historical transactions, accounts and proposals
+// decodable after the corresponding keepers have been removed.
+func RegisterRetiredTypes(registry types.InterfaceRegistry, amino *codec.LegacyAmino) {
+	ibclegacy.RegisterInterfaces(registry)
+	amino.RegisterConcrete(&transfer.MsgTransfer{}, "cosmos-sdk/MsgTransfer", nil)
+	authz.RegisterInterfaces(registry)
+	authz.RegisterLegacyAminoCodec(amino)
+	feegrant.RegisterInterfaces(registry)
+	feegrant.RegisterLegacyAminoCodec(amino)
+	devgastypes.RegisterInterfaces(registry)
+	devgastypes.RegisterLegacyAminoCodec(amino)
 }

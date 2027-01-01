@@ -21,7 +21,7 @@ var (
 )
 
 func TestAnteStepDetectZeroGas_NonEligible_NoMeta(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	// Ensure ZeroGasActors is empty so no tx is eligible.
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.DefaultZeroGasActors())
@@ -61,7 +61,7 @@ func TestAnteStepDetectZeroGas_NonEligible_NoMeta(t *testing.T) {
 }
 
 func TestAnteStepDetectZeroGas_Eligible_SetsMetaNoCredit(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	// Configure ZeroGasActors with an always_zero_gas_contracts entry.
 	targetAddr := addr2
@@ -102,7 +102,7 @@ func TestAnteStepDetectZeroGas_Eligible_SetsMetaNoCredit(t *testing.T) {
 }
 
 func TestAnteStepDetectZeroGas_Eligible_NonLegacyNonZeroFeeFields(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	targetAddr := addr3
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
@@ -135,7 +135,7 @@ func TestAnteStepDetectZeroGas_Eligible_NonLegacyNonZeroFeeFields(t *testing.T) 
 }
 
 func TestAnteStepDetectZeroGas_Eligible_NonZeroValue_SetsMeta(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	// Configure ZeroGasActors with an always_zero_gas_contracts entry.
 	targetAddr := addr3
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
@@ -175,7 +175,7 @@ func TestAnteStepDetectZeroGas_Eligible_NonZeroValue_SetsMeta(t *testing.T) {
 }
 
 func TestAnteStepDetectZeroGas_SetsMetaInContextWhenCheckTx(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	// Emulate CheckTx context.
 	deps.SetCtx(deps.Ctx().WithIsCheckTx(true))
@@ -219,7 +219,7 @@ func TestAnteStepDetectZeroGas_SetsMetaInContextWhenCheckTx(t *testing.T) {
 }
 
 func TestAnteStepDeductGas_SkipsForZeroGasTx(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	// Allowlist a contract for zero-gas.
 	targetAddr := addr1
@@ -268,7 +268,7 @@ func TestAnteStepDeductGas_SkipsForZeroGasTx(t *testing.T) {
 }
 
 func TestAnteStepDeductGas_DoesNotSetMetaForNormalTx(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	// Ensure ZeroGasActors is empty so no tx is eligible.
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.DefaultZeroGasActors())
@@ -301,7 +301,7 @@ func TestAnteStepDeductGas_DoesNotSetMetaForNormalTx(t *testing.T) {
 }
 
 func TestVerifyEthAcc_ZeroGas_CreatesAccountWhenMissing(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	targetAddr := addr2
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{

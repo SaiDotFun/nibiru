@@ -1,12 +1,48 @@
 package client_test
 
 import (
+	"encoding/base64"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 )
+
+// Responses print next_key in base64, and --page-key must accept that text.
+func TestReadPageRequestPageKey(t *testing.T) {
+	nextKey := []byte{0x14, 0xde, 0xc8, 0xc1, 0x00, 0xff}
+	testCases := []struct {
+		name    string
+		pageKey string
+		want    []byte
+		wantErr string
+	}{
+		{name: "not set", want: []byte{}},
+		{name: "as printed", pageKey: base64.StdEncoding.EncodeToString(nextKey), want: nextKey},
+		{name: "not base64", pageKey: "%", wantErr: "--page-key must be the base64 next_key"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			flags.AddPaginationFlagsToCmd(cmd, "entries")
+			require.NoError(t, cmd.Flags().Set(flags.FlagPageKey, tc.pageKey))
+
+			// Reading twice must not decode twice.
+			for range 2 {
+				got, err := client.ReadPageRequest(cmd.Flags())
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					continue
+				}
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got.Key)
+			}
+		})
+	}
+}
 
 func TestPaginate(t *testing.T) {
 	testCases := []struct {

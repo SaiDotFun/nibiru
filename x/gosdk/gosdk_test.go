@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc"
 
@@ -34,10 +35,11 @@ type Suite struct {
 	grpcConn     *grpc.ClientConn
 	localnetCLI  localnet.CLI
 	localnetInfo gosdk.NetworkInfo
-	from         sdk.AccAddress
+	accounts     []localnet.CLI
 }
 
 func TestGosdk(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(Suite))
 }
 
@@ -48,18 +50,17 @@ func (s *Suite) RPCEndpoint() string {
 // SetupSuite implements the suite.SetupAllSuite interface. This function runs
 // prior to all of the other tests in the suite.
 func (s *Suite) SetupSuite() {
-	s.Run("DoTestGetGrpcConnection_NoNetwork", s.DoTestGetGrpcConnection_NoNetwork)
-
 	if err := nutil.EnsureLocalBlockchain(); err != nil {
 		s.T().Skipf("skipping localnet-backed Go SDK tests: %v", err)
 	}
 
 	s.localnetInfo = gosdk.NETWORK_INFO_DEFAULT
-	s.from = nutil.LocalnetValAddr
 
 	localnetCLI, err := localnet.NewCLI()
 	s.Require().NoError(err)
 	s.localnetCLI = localnetCLI
+	s.accounts, err = localnetCLI.NewAccounts(2, sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 1_000_000)))
+	s.Require().NoError(err)
 
 	grpcConn, err := gosdk.GetGRPCConnection(
 		s.localnetInfo.GrpcEndpoint,
@@ -86,20 +87,13 @@ func (s *Suite) TestNewNibiruSdk() {
 	)
 	s.NoError(err)
 	s.nibiruSdk = &nibiruSdk
-	s.nibiruSdk.Keyring = s.localnetCLI.ClientCtx.Keyring
 
-	s.Run("DoTestBroadcastMsgs", func() {
-		txHashHex := s.DoTestBroadcastMsgs()
-		s.Require().NoError(s.localnetCLI.WaitForNextBlock())
-		_, err := s.localnetCLI.WaitForTx(txHashHex)
-		s.Require().NoError(err)
-	})
-	s.Run("DoTestBroadcastMsgsGrpc", func() {
-		txHashHex := s.DoTestBroadcastMsgsGrpc()
-		s.Require().NoError(s.localnetCLI.WaitForNextBlock())
-		_, err := s.localnetCLI.WaitForTx(txHashHex)
-		s.Require().NoError(err)
-	})
+	var hashes []string
+	s.Run("DoTestBroadcastMsgs", func() { hashes = append(hashes, s.DoTestBroadcastMsgs(s.accounts[0])) })
+	s.Run("DoTestBroadcastMsgsGrpc", func() { hashes = append(hashes, s.DoTestBroadcastMsgsGrpc(s.accounts[1])) })
+	s.Require().Len(hashes, 2)
+	_, err = s.localnetCLI.WaitForTxs(hashes...)
+	s.Require().NoError(err)
 	s.Run("DoTestNewQueryClient", func() {
 		s.NotNil(s.nibiruSdk.Querier)
 		s.NotNil(s.nibiruSdk.Querier.ClientConn)
@@ -119,28 +113,21 @@ func (s *Suite) AssertTxResponseSuccess(txResp *sdk.TxResponse) (txHashHex strin
 	return txResp.TxHash
 }
 
-func (s *Suite) msgSendVars() (from, to sdk.AccAddress, amt sdk.Coins, msgSend sdk.Msg) {
-	from = s.from
-	to = testutil.NewAccAddress()
-	amt = sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 420))
-	msgSend = banktypes.NewMsgSend(from, to, amt)
-	return from, to, amt, msgSend
+// msgSend returns a transfer from account and makes the SDK sign with its key.
+func (s *Suite) msgSend(account localnet.CLI) sdk.Msg {
+	s.nibiruSdk.Keyring = account.ClientCtx.Keyring
+	amt := sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 420))
+	return banktypes.NewMsgSend(account.FromAddr, testutil.NewAccAddress(), amt)
 }
 
-func (s *Suite) DoTestBroadcastMsgs() (txHashHex string) {
-	from, _, _, msgSend := s.msgSendVars()
-	txResp, err := s.nibiruSdk.BroadcastMsgs(
-		from, msgSend,
-	)
+func (s *Suite) DoTestBroadcastMsgs(account localnet.CLI) (txHashHex string) {
+	txResp, err := s.nibiruSdk.BroadcastMsgs(account.FromAddr, s.msgSend(account))
 	s.NoError(err)
 	return s.AssertTxResponseSuccess(txResp)
 }
 
-func (s *Suite) DoTestBroadcastMsgsGrpc() (txHashHex string) {
-	from, _, _, msgSend := s.msgSendVars()
-	txResp, err := s.nibiruSdk.BroadcastMsgsGrpc(
-		from, msgSend,
-	)
+func (s *Suite) DoTestBroadcastMsgsGrpc(account localnet.CLI) (txHashHex string) {
+	txResp, err := s.nibiruSdk.BroadcastMsgsGrpc(account.FromAddr, s.msgSend(account))
 	s.NoError(err)
 	txHashHex = s.AssertTxResponseSuccess(txResp)
 
@@ -159,10 +146,13 @@ func (s *Suite) TearDownSuite() {
 	s.T().Log("leaving localnet state in place")
 }
 
-func (s *Suite) DoTestGetGrpcConnection_NoNetwork() {
+// TestGetGrpcConnection_NoNetwork waits for the whole dial timeout, so it runs
+// beside the suite.
+func TestGetGrpcConnection_NoNetwork(t *testing.T) {
+	t.Parallel()
 	grpcConn, err := gosdk.GetGRPCConnection(
 		gosdk.NETWORK_INFO_DEFAULT.GrpcEndpoint+"notendpoint", true, 2,
 	)
-	s.Error(err)
-	s.Nil(grpcConn)
+	require.Error(t, err)
+	require.Nil(t, grpcConn)
 }

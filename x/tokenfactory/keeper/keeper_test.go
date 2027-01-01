@@ -3,6 +3,7 @@ package keeper_test
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -31,17 +32,27 @@ type TestSuite struct {
 	genesis tftypes.GenesisState
 }
 
+// genesisApp is one app at genesis for the whole package. Creating an app
+// wires every module and compiles the x-consensus contract.
+var genesisApp = sync.OnceValues(testapp.NewNibiruTestAppAndContext)
+
+// setup returns the shared app and a context on its own branch of the genesis
+// state, which is never written back. A test that commits blocks needs its own
+// app.
+func setup() (*app.NibiruApp, sdk.Context) {
+	nibiru, genesis := genesisApp()
+	return nibiru, testapp.BranchState(genesis)
+}
+
 func TestKeeperTestSuite(t *testing.T) {
 	suite.Run(t, new(TestSuite))
 }
 
-// SetupTest: Runs before each test in the suite. It initializes a fresh app
-// and ctx.
+// SetupTest: Runs before each test in the suite. It gives the test its own
+// branch of the genesis state.
 func (s *TestSuite) SetupTest() {
 	s.encConfig = app.MakeEncodingConfig()
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
-	s.app = nibiruApp
-	s.ctx = ctx
+	s.app, s.ctx = setup()
 	s.keeper = s.app.TokenFactoryKeeper
 	s.genesis = *tftypes.DefaultGenesis()
 	s.querier = s.keeper.Querier()

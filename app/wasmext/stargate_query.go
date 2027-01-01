@@ -5,7 +5,6 @@ import (
 
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 
-	devgas "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	epochs "github.com/NibiruChain/nibiru/v2/x/epochs"
 	inflation "github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
@@ -14,10 +13,6 @@ import (
 	auth "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	gov "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
-
-	ibctransfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
-	ibcclienttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/types"
-	ibcconnectiontypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/03-connection/types"
 )
 
 /*
@@ -70,21 +65,6 @@ deterministically.
 */
 func WasmAcceptedStargateQueries() wasmkeeper.AcceptedStargateQueries {
 	return wasmkeeper.AcceptedStargateQueries{
-		// ibc
-		"/ibc.core.client.v1.Query/ClientState":                  &ibcclienttypes.QueryClientStateResponse{},
-		"/ibc.core.client.v1.Query/ConsensusState":               &ibcclienttypes.QueryConsensusStateResponse{},
-		"/ibc.core.connection.v1.Query/Connection":               &ibcconnectiontypes.QueryConnectionResponse{},
-		"/ibc.core.connection.v1.Query/Connections":              &ibcconnectiontypes.QueryConnectionsResponse{},
-		"/ibc.core.connection.v1.Query/ClientConnections":        &ibcconnectiontypes.QueryClientConnectionsResponse{},
-		"/ibc.core.connection.v1.Query/ConnectionConsensusState": &ibcconnectiontypes.QueryConnectionConsensusStateResponse{},
-		"/ibc.core.connection.v1.Query/ConnectionParams":         &ibcconnectiontypes.QueryConnectionParamsResponse{},
-
-		// ibc transfer
-		"/ibc.applications.transfer.v1.Query/DenomTrace":          &ibctransfertypes.QueryDenomTraceResponse{},
-		"/ibc.applications.transfer.v1.Query/Params":              &ibctransfertypes.QueryParamsResponse{},
-		"/ibc.applications.transfer.v1.Query/DenomHash":           &ibctransfertypes.QueryDenomHashResponse{},
-		"/ibc.applications.transfer.v1.Query/EscrowAddress":       &ibctransfertypes.QueryEscrowAddressResponse{},
-		"/ibc.applications.transfer.v1.Query/TotalEscrowForDenom": &ibctransfertypes.QueryTotalEscrowForDenomResponse{},
 
 		// cosmos auth
 		"/cosmos.auth.v1beta1.Query/Account": new(auth.QueryAccountResponse),
@@ -136,11 +116,5 @@ func WasmAcceptedStargateQueries() wasmkeeper.AcceptedStargateQueries {
 		"/eth.evm.v1.Query/EstimateGas":     new(evm.EstimateGasResponse),
 		"/eth.evm.v1.Query/BaseFee":         new(evm.QueryBaseFeeResponse),
 		"/eth.evm.v1.Query/FunTokenMapping": new(evm.QueryFunTokenMappingResponse),
-
-		// nibiru devgas
-		"/nibiru.devgas.v1.Query/FeeShares":             new(devgas.QueryFeeSharesResponse),
-		"/nibiru.devgas.v1.Query/FeeShare":              new(devgas.QueryFeeShareResponse),
-		"/nibiru.devgas.v1.Query/Params":                new(devgas.QueryParamsResponse),
-		"/nibiru.devgas.v1.Query/FeeSharesByWithdrawer": new(devgas.QueryFeeSharesByWithdrawerResponse),
 	}
 }

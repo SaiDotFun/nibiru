@@ -18,6 +18,7 @@ func TestMetrics_Disabled(t *testing.T) {
 }
 
 func TestMetrics_InMem(t *testing.T) {
+	shortenMemSinkInterval(t)
 	m, err := New(Config{
 		Enabled:        true,
 		EnableHostname: false,
@@ -41,6 +42,7 @@ func TestMetrics_InMem(t *testing.T) {
 }
 
 func TestMetrics_Prom(t *testing.T) {
+	shortenMemSinkInterval(t)
 	m, err := New(Config{
 		Enabled:                 true,
 		EnableHostname:          false,
@@ -61,16 +63,22 @@ func TestMetrics_Prom(t *testing.T) {
 	require.True(t, strings.Contains(string(gr.Metrics), "test_dummy_counter 30"))
 }
 
-func emitMetrics() {
-	ticker := time.NewTicker(time.Second)
-	timeout := time.After(30 * time.Second)
+// shortenMemSinkInterval must run before New, which passes the interval to the
+// sink.
+func shortenMemSinkInterval(t *testing.T) {
+	previous := memSinkInterval
+	memSinkInterval = 500 * time.Millisecond
+	t.Cleanup(func() { memSinkInterval = previous })
+}
 
-	for {
-		select {
-		case <-ticker.C:
+// emitMetrics increments a counter 10 times in each of three consecutive
+// intervals of the in-memory sink. That sink reports the last finished interval,
+// so it shows 10, and Prometheus shows the total of 30.
+func emitMetrics() {
+	for range 3 {
+		time.Sleep(time.Until(time.Now().Truncate(memSinkInterval).Add(memSinkInterval)))
+		for range 10 {
 			metrics.IncrCounter([]string{"dummy_counter"}, 1.0)
-		case <-timeout:
-			return
 		}
 	}
 }

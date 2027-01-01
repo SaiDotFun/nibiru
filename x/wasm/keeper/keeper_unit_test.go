@@ -755,7 +755,7 @@ func TestInstantiateWithContractFactoryChildQueriesParent(t *testing.T) {
 	router := baseapp.NewMsgServiceRouter()
 	router.SetInterfaceRegistry(keepers.EncodingConfig.InterfaceRegistry)
 	types.RegisterMsgServer(router, NewMsgServerImpl(keeper))
-	keeper.messenger = NewDefaultMessageHandler(router, nil, nil, nil, nil, keepers.EncodingConfig.Codec, nil)
+	keeper.messenger = NewDefaultMessageHandler(router, nil, keepers.EncodingConfig.Codec)
 	// overwrite wasmvm in response handler
 	keeper.wasmVMResponseHandler = NewDefaultWasmVMContractResponseHandler(NewMessageDispatcher(keeper.messenger, keeper))
 
@@ -1178,14 +1178,14 @@ func TestMigrate(t *testing.T) {
 			migrateMsg:  migMsgBz,
 			expVerifier: newVerifierAddr,
 		},
-		"adds IBC port for IBC enabled contracts": {
+		"IBC enabled code gets no IBC port": {
 			admin:       fred,
 			caller:      fred,
 			initMsg:     initMsgBz,
 			fromCodeID:  originalCodeID,
 			toCodeID:    ibcCodeID,
 			migrateMsg:  []byte(`{}`),
-			expIBCPort:  true,
+			expIBCPort:  false,
 			expVerifier: fred, // not updated
 		},
 		"prevent migration when admin was not set on instantiate": {
@@ -1244,15 +1244,6 @@ func TestMigrate(t *testing.T) {
 			initMsg:    initMsgBz,
 			fromCodeID: originalCodeID,
 			toCodeID:   originalCodeID,
-			expErr:     types.ErrMigrationFailed,
-		},
-		"fail when no IBC callbacks": {
-			admin:      fred,
-			caller:     fred,
-			initMsg:    IBCReflectInitMsg{ReflectCodeID: StoreReflectContract(t, parentCtx, keepers).CodeID}.GetBytes(t),
-			fromCodeID: ibcCodeID,
-			toCodeID:   newCodeID,
-			migrateMsg: migMsgBz,
 			expErr:     types.ErrMigrationFailed,
 		},
 	}

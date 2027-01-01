@@ -24,7 +24,7 @@ import (
 )
 
 func (s *Suite) TestCommitRemovesDirties() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	evmObj, _ := deps.NewEVM()
 
 	deployResp, err := evmtest.DeployContract(
@@ -74,7 +74,7 @@ func AddBalanceSigned(sdb *evmstate.SDB, addr gethcommon.Address, wei *big.Int) 
 }
 
 func (s *Suite) TestCommitRemovesDirties_OnlyStateDB() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	evmObj, _ := deps.NewEVM()
 	sdb := evmObj.StateDB.(*evmstate.SDB)
 
@@ -92,7 +92,7 @@ func (s *Suite) TestCommitRemovesDirties_OnlyStateDB() {
 }
 
 func (s *Suite) TestContractCallsAnotherContract() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	evmObj, _ := deps.NewEVM()
 
 	s.Require().NoError(testapp.FundAccount(
@@ -169,7 +169,7 @@ func (s *Suite) TestContractCallsAnotherContract() {
 }
 
 func (s *Suite) TestRevertToSnapshotRollsBackEventManager() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	s.Require().NoError(testapp.FundAccount(
 		deps.App.BankKeeper,
 		deps.Ctx(),
@@ -241,7 +241,7 @@ func eventsJSON(events sdk.Events) string {
 }
 
 func (s *Suite) TestJournalReversion() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	s.Require().NoError(testapp.FundAccount(
 		deps.App.BankKeeper,
 		deps.Ctx(),

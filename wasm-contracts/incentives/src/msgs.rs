@@ -18,6 +18,7 @@ pub enum ExecuteMsg {
         denom: String,
         epochs: u64,
         epoch_block_duration: u64,
+        /// Funds must stay locked for longer than this many blocks after epoch end.
         min_lockup_blocks: u64,
     },
 

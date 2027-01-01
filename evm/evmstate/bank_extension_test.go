@@ -23,7 +23,7 @@ func (f FunctionalGasConsumedInvariantScenario) Run(s *Suite) {
 	)
 
 	{
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 
 		f.Setup(&deps)
 
@@ -34,7 +34,7 @@ func (f FunctionalGasConsumedInvariantScenario) Run(s *Suite) {
 	}
 
 	{
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.NewStateDB()
 
 		f.Setup(&deps)

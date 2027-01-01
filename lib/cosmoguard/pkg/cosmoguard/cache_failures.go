@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +54,12 @@ func jsonRPCTimedOut(method string, err *JsonRpcError) bool {
 		(err != nil && err.Code == -32002 && err.Message == "request timed out")
 }
 
+// blockTraceTimeout matches the tracing timeout of one transaction as Nibiru's
+// TraceBlock query wraps it, with the transaction hash and block height.
+var blockTraceTimeout = regexp.MustCompile(`^rpc error: code = (DeadlineExceeded|Internal) desc = ` +
+	`trace tx error \{ txhash: 0x[0-9a-f]{64}, blockHeight: [0-9]+ \}: ` +
+	`rpc error: code = (DeadlineExceeded|Internal) desc = execution timeout$`)
+
 func jsonRPCExecutionTimedOut(method string, err *JsonRpcError) bool {
 	if err == nil {
 		return false
@@ -68,6 +75,12 @@ func jsonRPCExecutionTimedOut(method string, err *JsonRpcError) bool {
 		case "rpc error: code = DeadlineExceeded desc = execution timeout", "rpc error: code = Internal desc = execution timeout":
 			switch method {
 			case "debug_traceCall", "debug_traceTransaction", "debug_traceBlockByNumber", "debug_traceBlockByHash":
+				return true
+			}
+		}
+		switch method {
+		case "debug_traceBlockByNumber", "debug_traceBlockByHash":
+			if blockTraceTimeout.MatchString(err.Message) {
 				return true
 			}
 		}

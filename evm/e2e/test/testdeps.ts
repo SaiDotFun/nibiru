@@ -1,6 +1,7 @@
 import { config } from "dotenv"
 import { ethers, Wallet } from "ethers"
 
+import { localnetOptions } from "../passkey-sdk/src/localnet-options"
 import { NonceRetryingSigner } from "../passkey-sdk/src/nonce-retry"
 
 config()
@@ -104,12 +105,27 @@ const preflight = async (): Promise<void> => {
 }
 
 // Hard-fail early at module load for suites importing testdeps.ts.
+const options = localnetOptions(JSON_RPC_ENDPOINT)
+export const fastLocalnet = options !== undefined
 await preflight()
+const provider = new ethers.JsonRpcProvider(
+  JSON_RPC_ENDPOINT,
+  undefined,
+  options,
+)
 
-const provider: ethers.JsonRpcProvider = await (async () => {
-  await preflight()
-  return new ethers.JsonRpcProvider(JSON_RPC_ENDPOINT)
-})()
+const TEST_TIMEOUT = Number(process.env.TEST_TIMEOUT) || 15000
+const TX_WAIT_TIMEOUT = Number(process.env.TX_WAIT_TIMEOUT) || 8000
+
+async function waitForSenderSlot() {
+  const block = await provider.getBlockNumber()
+  const deadline = performance.now() + TEST_TIMEOUT
+  do {
+    await Bun.sleep(fastLocalnet ? 10 : 250)
+    if ((await provider.getBlockNumber()) > block) return
+  } while (performance.now() < deadline)
+  throw new Error(`Sender slots full, no new block after ${block}`)
+}
 
 /**
  * `account` is the primary funded signer for many of the EVM E2E tests.
@@ -122,6 +138,8 @@ const provider: ethers.JsonRpcProvider = await (async () => {
 const account = new NonceRetryingSigner(
   Wallet.fromPhrase(process.env.MNEMONIC, provider),
   {
+    maxAttempts: 4,
+    waitForSenderSlot,
     onRetry: ({ attempt, maxAttempts, rejectedNonce, retryNonce }) => {
       console.log(
         `[nonceRetry:account] rejected nonce ${rejectedNonce}; retrying with ${retryNonce} after attempt ${attempt}/${maxAttempts}`,
@@ -129,8 +147,5 @@ const account = new NonceRetryingSigner(
     },
   },
 )
-
-const TEST_TIMEOUT = Number(process.env.TEST_TIMEOUT) || 15000
-const TX_WAIT_TIMEOUT = Number(process.env.TX_WAIT_TIMEOUT) || 8000
 
 export { account, provider, preflight, TEST_TIMEOUT, TX_WAIT_TIMEOUT }

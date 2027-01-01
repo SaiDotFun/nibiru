@@ -73,7 +73,7 @@ jobs:
   test:
     name: go test (race + cover)
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604 # The images on main wait for this job.
     steps:
       - uses: actions/checkout@v7
 
@@ -97,6 +97,8 @@ jobs:
     name: short fuzz pass
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     runs-on: ubuntu-latest
+    # The 8 targets take about 3 minutes on PRs and 42 on the daily run.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 10 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -110,6 +112,16 @@ jobs:
         env:
           FUZZTIME: ${{ github.event_name == 'schedule' && '5m' || '10s' }}
         run: make fuzz FUZZTIME="$FUZZTIME"
+
+      # Commit a failing input with its fix. Every `go test` then replays it.
+      # A job that hits its time limit counts as cancelled.
+      - name: Upload failing inputs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cosmoguard-fuzz
+          path: lib/cosmoguard/**/testdata/fuzz/**
+          if-no-files-found: ignore
 
   govulncheck:
     name: govulncheck
@@ -222,7 +234,11 @@ jobs:
 
   merge:
     name: multi-arch image
-    needs: [build]
+    needs: [build, bounded-l2]
+    # Main skips the storage matrix. Release tags must pass both architectures.
+    if: |
+      !cancelled() && needs.build.result == 'success' &&
+      (github.ref == 'refs/heads/main' || needs.bounded-l2.result == 'success')
     permissions:
       contents: read
       packages: write

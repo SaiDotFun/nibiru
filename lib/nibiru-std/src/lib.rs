@@ -17,6 +17,8 @@ pub mod errors;
 #[cfg(feature = "contract")]
 pub mod events;
 #[cfg(feature = "contract")]
+pub mod legacy_dec;
+#[cfg(feature = "contract")]
 pub mod math;
 #[cfg(feature = "contract")]
 pub mod proto;
@@ -28,6 +30,8 @@ pub mod sudo;
 pub mod tutil;
 #[cfg(feature = "contract")]
 pub mod wasm;
+#[cfg(feature = "contract")]
+pub mod xcontract;
 
 #[cfg(feature = "contract")]
 pub const VERSION_COSMOS_SDK: &str = "v0.47.5";

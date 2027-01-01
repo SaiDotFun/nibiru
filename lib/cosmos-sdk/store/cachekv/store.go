@@ -3,6 +3,7 @@ package cachekv
 import (
 	"bytes"
 	"io"
+	"maps"
 	"sort"
 	"sync"
 
@@ -35,14 +36,10 @@ type Store struct {
 
 var _ types.CacheKVStore = (*Store)(nil)
 
-// NewStore creates a new Store object
+// NewStore branches its parent. A query branches every mounted store but
+// usually touches few of them, so allocate each cache on first use.
 func NewStore(parent types.KVStore) *Store {
-	return &Store{
-		cache:         make(map[string]*cValue),
-		unsortedCache: make(map[string]struct{}),
-		sortedCache:   internal.NewBTree(),
-		parent:        parent,
-	}
+	return &Store{parent: parent}
 }
 
 // GetStoreType implements Store.
@@ -100,7 +97,7 @@ func (store *Store) Write() {
 	defer store.mtx.Unlock()
 
 	if len(store.cache) == 0 && len(store.unsortedCache) == 0 {
-		store.sortedCache = internal.NewBTree()
+		store.sortedCache = internal.BTree{}
 		return
 	}
 
@@ -141,7 +138,7 @@ func (store *Store) Write() {
 	for key := range store.unsortedCache {
 		delete(store.unsortedCache, key)
 	}
-	store.sortedCache = internal.NewBTree()
+	store.sortedCache = internal.BTree{}
 }
 
 // CacheWrap implements CacheWrapper.
@@ -159,31 +156,19 @@ func (store *Store) Copy() types.CacheKVStore {
 	store.mtx.Lock()
 	defer store.mtx.Unlock()
 
-	// Copy cache
-	cacheCopy := make(map[string]*cValue, len(store.cache))
-	for key, val := range store.cache {
-		newVal := *val // Create a copy of the cValue
-		cacheCopy[key] = &newVal
+	out := NewStore(store.parent)
+	if len(store.cache) != 0 {
+		out.cache = make(map[string]*cValue, len(store.cache))
+		for key, val := range store.cache {
+			newVal := *val
+			out.cache[key] = &newVal
+		}
 	}
-
-	// Copy unsortedCache
-	unsortedCacheCopy := make(map[string]struct{}, len(store.unsortedCache))
-	for key := range store.unsortedCache {
-		unsortedCacheCopy[key] = struct{}{}
+	out.unsortedCache = maps.Clone(store.unsortedCache)
+	if store.sortedCache != (internal.BTree{}) {
+		out.sortedCache = store.sortedCache.Copy()
 	}
-
-	// Copy sortedCache
-	sortedCacheCopy := store.sortedCache.Copy()
-
-	// Create new Store with copied values
-	newStore := &Store{
-		cache:         cacheCopy,
-		unsortedCache: unsortedCacheCopy,
-		sortedCache:   sortedCacheCopy,
-		parent:        store.parent,
-	}
-
-	return newStore
+	return out
 }
 
 //----------------------------------------
@@ -203,6 +188,9 @@ func (store *Store) iterator(start, end []byte, ascending bool) types.Iterator {
 	store.mtx.Lock()
 	defer store.mtx.Unlock()
 
+	if store.sortedCache == (internal.BTree{}) {
+		store.sortedCache = internal.NewBTree()
+	}
 	store.dirtyItems(start, end)
 	isoSortedCache := store.sortedCache.Copy()
 
@@ -412,12 +400,18 @@ func (store *Store) clearUnsortedCacheSubset(unsorted []*kv.Pair, sortState sort
 // Only entrypoint to mutate store.cache.
 // A `nil` value means a deletion.
 func (store *Store) setCacheValue(key, value []byte, dirty bool) {
+	if store.cache == nil {
+		store.cache = make(map[string]*cValue)
+	}
 	keyStr := conv.UnsafeBytesToStr(key)
 	store.cache[keyStr] = &cValue{
 		value: value,
 		dirty: dirty,
 	}
 	if dirty {
+		if store.unsortedCache == nil {
+			store.unsortedCache = make(map[string]struct{})
+		}
 		store.unsortedCache[keyStr] = struct{}{}
 	}
 }

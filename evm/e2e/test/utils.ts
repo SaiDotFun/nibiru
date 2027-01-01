@@ -18,7 +18,8 @@ import {
   TestERC20__factory,
   TransactionReverter__factory,
 } from "../types"
-import { account, provider, TX_WAIT_TIMEOUT } from "./testdeps"
+import { account, fastLocalnet, provider, TX_WAIT_TIMEOUT } from "./testdeps"
+import { traceTx } from "./trace"
 
 export const alice = Wallet.createRandom()
 
@@ -71,33 +72,8 @@ export const txResultLite = (
 }
 
 type WaitForTxReceiptOptions = {
-  attempts?: number
-  blockTimeoutMs?: number
-  pollIntervalMs?: number
   label?: string
   requireSuccess?: boolean
-}
-
-const waitForBlockAfter = async (
-  blockNumber: number,
-  timeoutMs: number,
-  pollIntervalMs: number,
-  txHash: string,
-): Promise<number> => {
-  const startedAt = Date.now()
-  let latestBlock = blockNumber
-
-  while (Date.now() - startedAt < timeoutMs) {
-    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
-    latestBlock = await provider.getBlockNumber()
-    if (latestBlock > blockNumber) {
-      return latestBlock
-    }
-  }
-
-  throw new Error(
-    `[txWait] timed out after ${timeoutMs}ms waiting for next block after ${blockNumber} while waiting for tx ${txHash}; latestBlock=${latestBlock}`,
-  )
 }
 
 type TxWaitInput = string | TransactionResponse | ContractTransactionResponse
@@ -115,89 +91,92 @@ export const txWait = async (
     throw new Error("txWait received an empty tx hash")
   }
 
-  const attempts = options.attempts ?? 4
-  const blockTimeoutMs = options.blockTimeoutMs ?? TX_WAIT_TIMEOUT
-  const pollIntervalMs = options.pollIntervalMs ?? 250
-  const requireSuccess = options.requireSuccess ?? true
   const label = options.label ?? "tx"
-  const startedAt = Date.now()
-
+  const startedAt = performance.now()
+  const elapsed = () => Math.round(performance.now() - startedAt)
+  let polls = 0
   let receipt: TransactionReceipt | null = null
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    const latestBlock = await provider.getBlockNumber()
-    console.log(
-      `[txWait:${label}] txQuery=${attempt}/${attempts} tx=${normalizedTxHash} latestBlock=${latestBlock}`,
-    )
-
-    receipt = await provider.getTransactionReceipt(normalizedTxHash)
-    if (receipt !== null) {
-      console.log(
-        `[txWait:${label}] confirmed txQuery=${attempt}/${attempts} tx=${normalizedTxHash} block=${receipt.blockNumber} status=${receipt.status} logs=${receipt.logs.length} elapsedMs=${Date.now() - startedAt}`,
-      )
-      break
+  let timedOut = false
+  try {
+    while (true) {
+      polls++
+      receipt = await provider.getTransactionReceipt(normalizedTxHash)
+      if (receipt) break
+      if (elapsed() >= TX_WAIT_TIMEOUT) {
+        timedOut = true
+        throw new Error(
+          `[txWait:${label}] timed out after ${elapsed()}ms and ${polls} queries for ${normalizedTxHash}`,
+        )
+      }
+      await Bun.sleep(fastLocalnet ? 10 : 250)
     }
-
-    if (attempt < attempts) {
-      await waitForBlockAfter(
-        latestBlock,
-        blockTimeoutMs,
-        pollIntervalMs,
-        normalizedTxHash,
+    // ContractTransactionResponse.wait decodes events using the contract ABI.
+    if (typeof tx !== "string") receipt = (await tx.wait(0)) ?? receipt
+    if ((options.requireSuccess ?? true) && receipt.status !== 1) {
+      throw new Error(
+        `transaction execution reverted: [txWait:${label}] tx=${normalizedTxHash} block=${receipt.blockNumber} status=${receipt.status}`,
       )
     }
+    return receipt
+  } finally {
+    traceTx({
+      label,
+      txHash: normalizedTxHash,
+      nonce: typeof tx === "string" ? undefined : tx.nonce,
+      polls,
+      elapsedMs: elapsed(),
+      block: receipt?.blockNumber,
+      gasUsed: receipt?.gasUsed.toString(),
+      status: receipt?.status,
+      outcome: timedOut
+        ? "timeout"
+        : !receipt
+          ? "rpc_error"
+          : receipt.status === 1
+            ? "confirmed"
+            : "reverted",
+    })
   }
-
-  if (receipt === null) {
-    throw new Error(
-      `[txWait:${label}] tx ${normalizedTxHash} not found after ${attempts} receipt queries and ${attempts - 1} block waits; elapsedMs=${Date.now() - startedAt}`,
-    )
-  }
-
-  if (typeof tx !== "string") {
-    receipt = (await tx.wait(0)) ?? receipt
-  }
-
-  if (requireSuccess && receipt.status !== 1) {
-    throw new Error(
-      `transaction execution reverted: [txWait:${label}] tx=${normalizedTxHash} block=${receipt.blockNumber} status=${receipt.status} logs=${receipt.logs.length} elapsedMs=${Date.now() - startedAt}`,
-    )
-  }
-
-  return receipt
 }
 
 export const deployContractTestERC20 = async () => {
   const factory = new TestERC20__factory(account)
   const contract = await factory.deploy()
-  await contract.waitForDeployment()
+  await txWait(contract.deploymentTransaction()!, { label: "deploy TestERC20" })
   return contract
 }
 
 export const deployContractSendNibi = async () => {
   const factory = new SendNibi__factory(account)
   const contract = await factory.deploy()
-  await contract.waitForDeployment()
+  await txWait(contract.deploymentTransaction()!, { label: "deploy SendNibi" })
   return contract
 }
 
 export const deployContractInfiniteLoopGas = async () => {
   const factory = new InifiniteLoopGas__factory(account)
   const contract = await factory.deploy()
-  await contract.waitForDeployment()
+  await txWait(contract.deploymentTransaction()!, {
+    label: "deploy InfiniteLoopGas",
+  })
   return contract
 }
 
 export const deployContractEventsEmitter = async () => {
   const factory = new EventsEmitter__factory(account)
   const contract = await factory.deploy()
-  await contract.waitForDeployment()
+  await txWait(contract.deploymentTransaction()!, {
+    label: "deploy EventsEmitter",
+  })
   return contract
 }
 
 export const deployContractTransactionReverter = async () => {
   const factory = new TransactionReverter__factory(account)
   const contract = await factory.deploy()
-  await contract.waitForDeployment()
+  await txWait(contract.deploymentTransaction()!, {
+    label: "deploy TransactionReverter",
+  })
   return contract
 }
 
@@ -209,7 +188,6 @@ export const sendTestNibi = async () => {
   }
   const txResponse = await account.sendTransaction(transaction)
   await txWait(txResponse, { label: "sendTestNibi" })
-  console.log("sendTestNibi txResp: %o", txResultLite(txResponse))
   return txResponse
 }
 
@@ -223,7 +201,7 @@ export const deployContractWNIBI = async (): Promise<{
   const { abi, bytecode } = WNIBI_JSON
   const factory = new ContractFactory(abi, bytecode, account)
   const contract = await factory.deploy()
-  await contract.waitForDeployment()
+  await txWait(contract.deploymentTransaction()!, { label: "deploy WNIBI" })
   return { contract: contract as unknown as WNIBI & DeploymentTx }
 }
 

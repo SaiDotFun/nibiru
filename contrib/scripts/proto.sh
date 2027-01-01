@@ -221,7 +221,7 @@ proto_gen() {
   run_cmd bash contrib/scripts/protocgen.sh
 }
 
-# proto_fmt: Format Nibiru, Cosmos SDK, and IBC-Go protobuf files with
+# proto_fmt: Format Nibiru and Cosmos SDK protobuf files with
 # clang-format and the repository's .clang-format rules.
 proto_fmt() {
   local dir
@@ -232,7 +232,7 @@ proto_fmt() {
     check_clang_format
   fi
 
-  for dir in ./proto ./lib/cosmos-sdk/proto ./lib/ibc-go/proto; do
+  for dir in ./proto ./lib/cosmos-sdk/proto; do
     if [[ -d "${dir}" ]]; then
       targets+=("${dir}")
     else

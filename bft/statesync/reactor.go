@@ -3,6 +3,7 @@ package statesync
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -33,13 +34,18 @@ type Reactor struct {
 	cfg       config.StateSyncConfig
 	conn      proxy.AppConnSnapshot
 	connQuery proxy.AppConnQuery
-	tempDir   string
 	metrics   *Metrics
 
 	// This will only be set when a state sync is in progress. It is used to feed received
 	// snapshots and chunks into the sync.
-	mtx    cmtsync.RWMutex
-	syncer *syncer
+	mtx      cmtsync.RWMutex
+	syncer   *syncer
+	onHeader func(int64, []byte, time.Time)
+}
+
+// SetSnapshotHeaderObserver must be called before starting the reactor.
+func (r *Reactor) SetSnapshotHeaderObserver(observe func(int64, []byte, time.Time)) {
+	r.onHeader = observe
 }
 
 // NewReactor creates a new state sync reactor.
@@ -262,6 +268,17 @@ func (r *Reactor) recentSnapshots(n uint32) ([]*snapshot, error) {
 	return snapshots, nil
 }
 
+// AppHasState reports whether the app has state. Sync then takes no snapshot.
+func (r *Reactor) AppHasState() (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	info, err := r.connQuery.Info(ctx, proxy.RequestInfo)
+	if err != nil {
+		return false, fmt.Errorf("query ABCI app: %w", err)
+	}
+	return info.LastBlockHeight > 0, nil
+}
+
 // Sync runs a state sync, returning the new state and last commit at the snapshot height.
 // The caller must store the state and commit in the state database and block store.
 func (r *Reactor) Sync(stateProvider StateProvider, discoveryTime time.Duration) (sm.State, *types.Commit, error) {
@@ -271,7 +288,8 @@ func (r *Reactor) Sync(stateProvider StateProvider, discoveryTime time.Duration)
 		return sm.State{}, nil, errors.New("a state sync is already in progress")
 	}
 	r.metrics.Syncing.Set(1)
-	r.syncer = newSyncer(r.cfg, r.Logger, r.conn, r.connQuery, stateProvider, r.tempDir)
+	r.syncer = newSyncer(r.cfg, r.Logger, r.conn, r.connQuery, stateProvider)
+	r.syncer.onHeader = r.onHeader
 	r.mtx.Unlock()
 
 	hook := func() {
@@ -284,9 +302,11 @@ func (r *Reactor) Sync(stateProvider StateProvider, discoveryTime time.Duration)
 		})
 	}
 
-	hook()
-
-	state, commit, err := r.syncer.SyncAny(discoveryTime, hook)
+	state, commit, resumed, err := r.syncer.resume()
+	if err == nil && !resumed {
+		hook()
+		state, commit, err = r.syncer.SyncAny(discoveryTime, hook)
+	}
 
 	r.mtx.Lock()
 	r.syncer = nil

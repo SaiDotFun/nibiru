@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -164,9 +165,7 @@ func setup() {
 			panic(err)
 		}
 	}()
-
-	// wait for servers to start
-	time.Sleep(time.Second * 2)
+	// Both listeners are open, so requests queue until the servers accept them.
 }
 
 func echoViaHTTP(cl client.Caller, val string) (string, error) {
@@ -418,7 +417,15 @@ func TestWSHandlesArrayParams(t *testing.T) {
 // TestWSClientPingPong checks that a client & server exchange pings
 // & pongs so connection stays alive.
 func TestWSClientPingPong(t *testing.T) {
-	cl, err := client.NewWS(tcpAddr, websocketEndpoint)
+	const readWait = time.Second
+	wm := server.NewWebsocketManager(Routes, server.ReadWait(readWait), server.PingPeriod(readWait/10))
+	wm.SetLogger(log.TestingLogger())
+	mux := http.NewServeMux()
+	mux.HandleFunc(websocketEndpoint, wm.WebsocketHandler)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cl, err := client.NewWS(srv.URL, websocketEndpoint, client.DisableReconnect())
 	require.Nil(t, err)
 	cl.SetLogger(log.TestingLogger())
 	err = cl.Start()
@@ -429,7 +436,15 @@ func TestWSClientPingPong(t *testing.T) {
 		}
 	})
 
-	time.Sleep(6 * time.Second)
+	// The server closes a connection without pongs after readWait.
+	select {
+	case <-cl.Quit():
+		t.Fatal("connection closed despite pings and pongs")
+	case <-time.After(readWait * 3 / 2):
+	}
+	got, err := echoViaWS(cl, testVal)
+	require.NoError(t, err)
+	require.Equal(t, testVal, got)
 }
 
 func TestJSONRPCCaching(t *testing.T) {

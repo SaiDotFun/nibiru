@@ -456,7 +456,8 @@ func TestBanBadPeers(t *testing.T) {
 	addr := randIPv4Address(t)
 	_ = book.AddAddress(addr, addr)
 
-	book.MarkBad(addr, 1*time.Second)
+	const banTime = 10 * time.Millisecond
+	book.MarkBad(addr, banTime)
 	// addr should not reachable
 	assert.False(t, book.HasAddress(addr))
 	assert.True(t, book.IsBanned(addr))
@@ -465,7 +466,7 @@ func TestBanBadPeers(t *testing.T) {
 	// book should not add address from the blacklist
 	assert.Error(t, err)
 
-	time.Sleep(1 * time.Second)
+	time.Sleep(banTime)
 	book.ReinstateBadPeers()
 	// address should be reinstated in the new bucket
 	assert.EqualValues(t, 1, book.Size())

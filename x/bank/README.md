@@ -571,16 +571,16 @@ pagination:
 
 ##### denom-metadata
 
-The `denom-metadata` command allows users to query metadata for coin denominations. A user can query metadata for a single denomination using the `--denom` flag or all denominations without it.
+The `denom-metadata` command queries the metadata of one coin denomination.
 
 ```bash
-nibid query bank denom-metadata [flags]
+nibid query bank denom-metadata [denom] [flags]
 ```
 
 Example:
 
 ```bash
-nibid query bank denom-metadata --denom unibi
+nibid query bank denom-metadata unibi
 ```
 
 Example Output:
@@ -596,6 +596,20 @@ metadata:
   display: unibi
   name: SimApp Token
   symbol: STK
+```
+
+##### denoms-metadata
+
+The `denoms-metadata` command lists the metadata of all coin denominations, 100 per page by default. Pass `next_key` from a response as `--page-key` to get the next page.
+
+```bash
+nibid query bank denoms-metadata [flags]
+```
+
+Example:
+
+```bash
+nibid query bank denoms-metadata --limit 20
 ```
 
 ##### total

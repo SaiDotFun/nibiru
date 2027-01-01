@@ -27,7 +27,6 @@ import (
 	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	tmnode "github.com/NibiruChain/nibiru/v2/bft/node"
 
 	tmstore "github.com/NibiruChain/nibiru/v2/bft/store"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
@@ -87,9 +86,6 @@ func bindFlags(basename string, cmd *cobra.Command, v *viper.Viper) (err error) 
 	}()
 
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		if f.Name == tmnode.SkipMainnetBuildCheckFlag {
-			return
-		}
 		// Environment variables can't have dashes in them, so bind them to their equivalent
 		// keys with underscores, e.g. --favorite-color to STING_FAVORITE_COLOR
 		err = v.BindEnv(f.Name, fmt.Sprintf("%s_%s", basename, strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))))
@@ -406,8 +402,24 @@ func WaitForQuitSignals() ErrorCode {
 	return ErrorCode{Code: int(sig.(syscall.Signal)) + 128}
 }
 
-// GetAppDBBackend gets the backend type to use for the application DBs.
+// GetAppDBBackend returns the backend for application.db.
 func GetAppDBBackend(opts types.AppOptions) dbm.BackendType {
+	return AppDBBackendFor(opts, "application")
+}
+
+// Only startup can supply this type. Configuration strings must not select
+// a different engine for an individual database.
+type detectedBackend string
+
+func (ctx *Context) SetAppDBBackend(name, engine string) {
+	ctx.Viper.Set("detected-backend-"+name, detectedBackend(engine))
+}
+
+func AppDBBackendFor(opts types.AppOptions, name string) dbm.BackendType {
+	if engine, ok := opts.Get("detected-backend-" + name).(detectedBackend); ok {
+		return dbm.BackendType(engine)
+	}
+
 	rv := cast.ToString(opts.Get("app-db-backend"))
 	if len(rv) == 0 {
 		rv = cast.ToString(opts.Get("db_backend"))
@@ -568,7 +580,7 @@ func GetSnapshotStore(appOpts types.AppOptions, loggers ...tmlog.Logger) (*snaps
 		return nil, fmt.Errorf("failed to create snapshots directory: %w", err)
 	}
 
-	snapshotDB, err := cmtcfg.OpenDBWithLogger("metadata", GetAppDBBackend(appOpts), snapshotDir, logger)
+	snapshotDB, err := cmtcfg.OpenDBWithLogger("metadata", AppDBBackendFor(appOpts, "metadata"), snapshotDir, logger)
 	if err != nil {
 		return nil, err
 	}

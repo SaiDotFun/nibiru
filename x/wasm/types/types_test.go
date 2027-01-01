@@ -634,3 +634,17 @@ func TestContractCodeHistoryEntryValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestRaiseMemoryCacheSize(t *testing.T) {
+	for _, tc := range []struct{ set, used, ignored uint32 }{
+		{0, 0, 0},
+		{1, 100, 1},
+		{99, 100, 99},
+		{100, 100, 0},
+		{300, 300, 0},
+	} {
+		cfg := WasmConfig{MemoryCacheSize: tc.set}
+		require.Equal(t, tc.ignored, cfg.RaiseMemoryCacheSize(), "set to %d", tc.set)
+		require.Equal(t, tc.used, cfg.MemoryCacheSize, "set to %d", tc.set)
+	}
+}

@@ -34,12 +34,16 @@ RUN go mod download
 
 COPY . .
 
+# Cargo trusts file times. A cached COPY layer can be older than the target cache
+# of another branch, so without `touch` Cargo could keep that branch's library.
 ARG VERSION=v0.0.0-multival
 ARG NIBID_EXTRA_TAGS=""
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,id=wasmvm-registry,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=nibid-wasmvm-${TARGETARCH},sharing=locked,target=/nibiru/lib/wasmvm/libwasmvm/target \
-    NIBIRU_WASMVM_NATIVE=true NIBID_STATIC_PIE=true \
+    find lib/wasmer lib/cosmwasm-vm lib/nibiru-std lib/nibiru-std-derive lib/wasmvm/libwasmvm \
+      -path lib/wasmvm/libwasmvm/target -prune -o -type f -exec touch {} + \
+  && NIBIRU_WASMVM_NATIVE=true NIBID_STATIC_PIE=true \
     VERSION="${VERSION}" NIBID_EXTRA_TAGS="${NIBID_EXTRA_TAGS}" \
     bash contrib/scripts/build-nibiru.sh --run --just-build \
   && cp build/nibid /usr/local/bin/nibid

@@ -35,7 +35,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/tmservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
@@ -107,6 +106,9 @@ type Config struct {
 	RPCAddress       string                     // RPC listen address (including port)
 	APIAddress       string                     // REST API listen address (including port)
 	GRPCAddress      string                     // GRPC server listen address (including port)
+	SkipREST         bool                       // omit the HTTP API when only RPC or gRPC is under test
+	SkipGRPC         bool                       // also skips gRPC-Web
+	SkipGRPCWeb      bool                       // omit the gRPC-Web proxy
 	PrintMnemonic    bool                       // print the mnemonic of first validator as log output for testing
 }
 
@@ -298,7 +300,7 @@ func NewCLILogger(cmd *cobra.Command) CLILogger {
 }
 
 // New creates a new Network for integration tests or in-process testnets run via the CLI
-func New(l Logger, baseDir string, cfg Config) (*Network, error) {
+func New(l Logger, baseDir string, cfg Config) (_ *Network, err error) {
 	// only one caller/test can create and use a network at a time
 	l.Log("acquiring test network lock")
 	lock.Lock()
@@ -309,6 +311,12 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		Validators: make([]*Validator, cfg.NumValidators),
 		Config:     cfg,
 	}
+	// The caller gets no network to clean up, so stop what started and unlock.
+	defer func() {
+		if err != nil {
+			network.Cleanup()
+		}
+	}()
 
 	l.Logf("preparing test network with chain-id \"%s\"\n", cfg.ChainID)
 
@@ -329,7 +337,7 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		appCfg := srvconfig.DefaultConfig()
 		appCfg.Pruning = cfg.PruningStrategy
 		appCfg.MinGasPrices = cfg.MinGasPrices
-		appCfg.API.Enable = true
+		appCfg.API.Enable = !cfg.SkipREST
 		appCfg.API.Swagger = false
 		appCfg.Telemetry.Enabled = false
 
@@ -344,7 +352,7 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		appCfg.GRPC.Enable = false
 		appCfg.GRPCWeb.Enable = false
 		apiListenAddr := ""
-		if i == 0 {
+		if i == 0 && !cfg.SkipREST {
 			if cfg.APIAddress != "" {
 				apiListenAddr = cfg.APIAddress
 			} else {
@@ -361,7 +369,8 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 				return nil, err
 			}
 			apiAddr = fmt.Sprintf("http://%s:%s", apiURL.Hostname(), apiURL.Port())
-
+		}
+		if i == 0 {
 			if cfg.RPCAddress != "" {
 				tmCfg.RPC.ListenAddress = cfg.RPCAddress
 			} else {
@@ -371,7 +380,8 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 				}
 				tmCfg.RPC.ListenAddress = rpcAddr
 			}
-
+		}
+		if i == 0 && !cfg.SkipGRPC {
 			if cfg.GRPCAddress != "" {
 				appCfg.GRPC.Address = cfg.GRPCAddress
 			} else {
@@ -382,7 +392,8 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 				appCfg.GRPC.Address = fmt.Sprintf("0.0.0.0:%s", grpcPort)
 			}
 			appCfg.GRPC.Enable = true
-
+		}
+		if appCfg.GRPC.Enable && !cfg.SkipGRPCWeb {
 			_, grpcWebPort, err := server.FreeTCPAddr()
 			if err != nil {
 				return nil, err
@@ -574,7 +585,7 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		}
 	}
 
-	err := initGenFiles(cfg, genAccounts, genBalances, genFiles)
+	err = initGenFiles(cfg, genAccounts, genBalances, genFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -605,73 +616,39 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 	return network, nil
 }
 
-// LatestHeight returns the latest height of the network or an error if the
-// query fails or no validators exist.
+// LatestHeight reports the height visible to application queries.
 func (n *Network) LatestHeight() (int64, error) {
-	if len(n.Validators) == 0 {
-		return 0, errors.New("no validators available")
-	}
-
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-
-	timeout := time.NewTimer(time.Second * 5)
-	defer timeout.Stop()
-
-	var latestHeight int64
-	val := n.Validators[0]
-	queryClient := tmservice.NewServiceClient(val.ClientCtx)
-
-	for {
-		select {
-		case <-timeout.C:
-			return latestHeight, errors.New("timeout exceeded waiting for block")
-		case <-ticker.C:
-			res, err := queryClient.GetLatestBlock(context.Background(), &tmservice.GetLatestBlockRequest{})
-			if err == nil && res != nil {
-				return res.SdkBlock.Header.Height, nil
-			}
-		}
-	}
+	return n.WaitForHeightWithTimeout(1, 5*time.Second)
 }
 
-// WaitForHeight performs a blocking check where it waits for a block to be
-// committed after a given block. If that height is not reached within a timeout,
-// an error is returned. Regardless, the latest height queried is returned.
+// WaitForHeight waits until the application has committed at least h.
 func (n *Network) WaitForHeight(h int64) (int64, error) {
 	return n.WaitForHeightWithTimeout(h, 10*time.Second)
 }
 
-// WaitForHeightWithTimeout is the same as WaitForHeight except the caller can
-// provide a custom timeout.
-func (n *Network) WaitForHeightWithTimeout(h int64, t time.Duration) (int64, error) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-
-	timeout := time.NewTimer(t)
-	defer timeout.Stop()
-
+// WaitForHeightWithTimeout returns the last height observed, even on timeout.
+// BFT can store a block before the application commits its state.
+func (n *Network) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, error) {
 	if len(n.Validators) == 0 {
 		return 0, errors.New("no validators available")
 	}
-
-	var latestHeight int64
-	val := n.Validators[0]
-	queryClient := tmservice.NewServiceClient(val.ClientCtx)
-
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var latest int64
 	for {
-		select {
-		case <-timeout.C:
-			return latestHeight, errors.New("timeout exceeded waiting for block")
-		case <-ticker.C:
-
-			res, err := queryClient.GetLatestBlock(context.Background(), &tmservice.GetLatestBlockRequest{})
-			if err == nil && res != nil {
-				latestHeight = res.GetSdkBlock().Header.Height
-				if latestHeight >= h {
-					return latestHeight, nil
-				}
+		info, err := n.Validators[0].RPCClient.ABCIInfo(ctx)
+		if err == nil && info != nil {
+			latest = info.Response.LastBlockHeight
+			if latest >= h {
+				return latest, nil
 			}
+		}
+		select {
+		case <-ctx.Done():
+			return latest, fmt.Errorf("waiting for application height %d, last height %d: %w", h, latest, ctx.Err())
+		case <-ticker.C:
 		}
 	}
 }
@@ -723,6 +700,9 @@ func (n *Network) Cleanup() {
 	n.Logger.Log("cleaning up test network...")
 
 	for _, v := range n.Validators {
+		if v == nil { // New failed before creating it
+			continue
+		}
 		if v.tmNode != nil && v.tmNode.IsRunning() {
 			_ = v.tmNode.Stop()
 		}
