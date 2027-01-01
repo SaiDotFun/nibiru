@@ -1,6 +1,6 @@
 //go:build cgo
 
-// Package archive serves historical block metadata and parts from Zstd
+// Package archive serves historical metadata, parts and commits from Zstd
 // frames alongside an intact, immutable block store.
 package archive
 
@@ -25,6 +25,8 @@ const (
 
 	// The prefix gives the decoded size and CRC32, both little-endian uint32.
 	headerSize = 8
+	// An absent commit differs from an empty encoded value.
+	absent = ^uint32(0)
 )
 
 func metaKey(height int64) []byte {
@@ -45,13 +47,14 @@ func parseMeta(raw []byte, height int64) (*cmtproto.BlockMeta, error) {
 
 // Each height stores the original length-prefixed metadata followed by its
 // length-prefixed parts in index order. The metadata supplies the part count.
-func walkFrame(first, last int64, next func(key []byte) ([]byte, error)) error {
+// Version 2 appends two optional commit records after those parts.
+func walkFrame(chainID string, first, last int64, next func(key []byte, optional bool) ([]byte, error)) error {
 	if first < 1 || last < first || last-first >= FrameHeights {
 		return fmt.Errorf("invalid frame range %d..%d", first, last)
 	}
 	for offset := int64(0); offset <= last-first; offset++ {
 		h := first + offset
-		raw, err := next(metaKey(h))
+		raw, err := next(metaKey(h), false)
 		if err != nil {
 			return err
 		}
@@ -59,10 +62,24 @@ func walkFrame(first, last int64, next func(key []byte) ([]byte, error)) error {
 		if err != nil {
 			return err
 		}
+		if chainID == "" {
+			chainID = meta.Header.ChainID
+		}
+		if chainID == "" || meta.Header.ChainID != chainID {
+			return fmt.Errorf("unexpected chain ID at H:%d", h)
+		}
 		for i := range meta.BlockID.PartSetHeader.Total {
-			if _, err := next(fmt.Appendf(nil, "P:%d:%d", h, i)); err != nil {
+			if _, err := next(fmt.Appendf(nil, "P:%d:%d", h, i), false); err != nil {
 				return err
 			}
+		}
+		// Saving block h writes its canonical last commit at C:h-1. The
+		// locally observed commit SC:h may later differ from C:h.
+		if _, err := next(fmt.Appendf(nil, "C:%d", h-1), true); err != nil {
+			return err
+		}
+		if _, err := next(fmt.Appendf(nil, "SC:%d", h), true); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -71,16 +88,20 @@ func walkFrame(first, last int64, next func(key []byte) ([]byte, error)) error {
 // EncodeFrame reads a closed copy of a block store over [first, last].
 func EncodeFrame(db dbm.DB, first, last int64) ([]byte, error) {
 	var raw []byte
-	err := walkFrame(first, last, func(key []byte) ([]byte, error) {
+	err := walkFrame("", first, last, func(key []byte, optional bool) ([]byte, error) {
 		value, err := db.Get(key)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", key, err)
 		}
-		if len(value) == 0 {
+		if !optional && len(value) == 0 {
 			return nil, fmt.Errorf("missing record %s", key)
 		}
 		if len(value) > MaxDecodedSize-len(raw)-4 {
 			return nil, fmt.Errorf("frame exceeds %d decoded bytes at %s", MaxDecodedSize, key)
+		}
+		if value == nil {
+			raw = binary.LittleEndian.AppendUint32(raw, absent)
+			return nil, nil
 		}
 		raw = binary.LittleEndian.AppendUint32(raw, uint32(len(value)))
 		raw = append(raw, value...)
@@ -102,7 +123,7 @@ func EncodeFrame(db dbm.DB, first, last int64) ([]byte, error) {
 	return append(frame, compressed...), nil
 }
 
-func decodeFrame(first, last int64, encoded []byte) (map[string][]byte, error) {
+func decodeFrame(chainID string, first, last int64, encoded []byte) (map[string][]byte, error) {
 	if len(encoded) <= headerSize || len(encoded) > MaxEncodedSize {
 		return nil, fmt.Errorf("invalid encoded frame size %d", len(encoded))
 	}
@@ -119,13 +140,17 @@ func decodeFrame(first, last int64, encoded []byte) (map[string][]byte, error) {
 		return nil, fmt.Errorf("frame length or checksum mismatch")
 	}
 	records := make(map[string][]byte)
-	err = walkFrame(first, last, func(key []byte) ([]byte, error) {
+	err = walkFrame(chainID, first, last, func(key []byte, optional bool) ([]byte, error) {
 		if len(raw) < 4 {
 			return nil, fmt.Errorf("missing length for %s", key)
 		}
 		length := binary.LittleEndian.Uint32(raw)
 		raw = raw[4:]
-		if length == 0 || length > uint32(len(raw)) {
+		if optional && length == absent {
+			records[string(key)] = nil
+			return nil, nil
+		}
+		if (!optional && length == 0) || length > uint32(len(raw)) {
 			return nil, fmt.Errorf("invalid record length %d for %s", length, key)
 		}
 		value := raw[:length:length]
@@ -142,9 +167,9 @@ func decodeFrame(first, last int64, encoded []byte) (map[string][]byte, error) {
 	return records, nil
 }
 
-// VerifyFrame compares every decoded record with the source before publication.
-func VerifyFrame(db dbm.DB, first, last int64, encoded []byte) error {
-	records, err := decodeFrame(first, last, encoded)
+// VerifyFrame checks metadata against chainID and every record against the source.
+func VerifyFrame(db dbm.DB, chainID string, first, last int64, encoded []byte) error {
+	records, err := decodeFrame(chainID, first, last, encoded)
 	if err != nil {
 		return err
 	}
@@ -153,7 +178,7 @@ func VerifyFrame(db dbm.DB, first, last int64, encoded []byte) error {
 		if err != nil {
 			return fmt.Errorf("verify %s: %w", key, err)
 		}
-		if !bytes.Equal(src, value) {
+		if (src == nil) != (value == nil) || !bytes.Equal(src, value) {
 			return fmt.Errorf("source mismatch for %s", key)
 		}
 	}
