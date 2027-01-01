@@ -53,7 +53,7 @@ the state transitions (transactions) it contains.
 | [Wasm][code-x-wasm] |  ✔️ |  Handles Wasm smart contracts.  This is the interface with the Wasm VM. |
 | [Dev Gas][code-x-devgas] |  ✖️  |  Retired. Shared contract execution fees with smart contract developers. |
 | [Epochs][code-x-epochs] |  ✔️ | Often in the SDK, we would like to run certain code every so often. The purpose of `epochs` module is to allow other modules to set that they would like to be signaled at regular intervals. So another module can specify it wants to execute code once a week, starting at UTC-time = x. `epochs` creates a generalized epoch interface to other modules so that they can easily be signaled upon such events. |
-| [Oracle][code-x-oracle] |  ✔️  |  Handles the decentralized oracle module. |
+| [Oracle][code-x-oracle] |  ✖️  |  Removed. Prices come from the Sai oracle through the `x-oracle` Wasm adapter. |
 | [Common][code-x-common]    |  ✔️ | Holds helper and utility functions to be utilized by other `x/` cosmos-sdk modules. |
 | [Common/testutil][code-x-testutil] |  ✔️ | Helper functions for unit and integration tests. |
 
@@ -75,7 +75,7 @@ Production-grade modules imported from the Cosmos-SDK:
 |  [bank][cosmos-x-bank]    |  ✔️ | Token transfer functionalities. |
 |  [base][cosmos-x-base]    |  ✔️ |
 |  [capability][cosmos-x-capability]  |  ✔️ | Object capability implementation. |
-|  [crisis][cosmos-x-crisis]  |  ✔️ | Halting the blockchain under certain circumstances (e.g. if an invariant is broken). |
+|  [crisis][cosmos-x-crisis]  |  ✖️ | Removed. Halted the chain when an invariant broke. |
 |  [crypto][cosmos-x-crypto]  |  ✔️ |
 |  [distribution][cosmos-x-distribution]  |  ✔️ | Fee distribution, and staking token provision distribution. |
 |  [evidence][cosmos-x-evidence]  |  ✔️ | Evidence handling for double signing, misbehaviour, etc. |

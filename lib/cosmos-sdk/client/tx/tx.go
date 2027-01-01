@@ -81,7 +81,7 @@ func BroadcastTx(clientCtx client.Context, txf Factory, msgs ...sdk.Msg) error {
 		}
 
 		txf = txf.WithGas(adjusted)
-		_, _ = fmt.Fprintf(os.Stderr, "%s\n", gasEstimateResponse(simRes, txf, msgs...))
+		_, _ = fmt.Fprintf(os.Stderr, "%s\n", gasEstimateResponse(simRes, txf))
 	}
 
 	if clientCtx.Simulate {

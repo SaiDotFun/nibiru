@@ -67,11 +67,11 @@ func (h Handler_v3_0) Handler(mm *module.Manager, cfg module.Configurator, k *ke
 // RetiredStoreNames returns a fresh slice so plan edits cannot change the
 // expected layout. Old databases may still contain these prefixes.
 func (Handler_v3_0) RetiredStoreNames() []string {
-	return []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer"}
+	return []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer", "crisis", "oracle"}
 }
 
 // RetiredModuleNames lists module versions. Interchain accounts owns two stores
 // (icahost and icacontroller) but has one module version.
 func (Handler_v3_0) RetiredModuleNames() []string {
-	return []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "interchainaccounts", "transfer"}
+	return []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "interchainaccounts", "transfer", "crisis", "oracle"}
 }

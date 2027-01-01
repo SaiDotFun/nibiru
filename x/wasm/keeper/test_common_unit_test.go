@@ -35,8 +35,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distributionkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	distributiontypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
@@ -76,7 +74,6 @@ var moduleBasics = module.NewBasicManager(
 		upgradeclient.LegacyCancelProposalHandler,
 	}),
 	params.AppModuleBasic{},
-	crisis.AppModuleBasic{},
 	slashing.AppModuleBasic{},
 	upgrade.AppModuleBasic{},
 	evidence.AppModuleBasic{},
@@ -258,7 +255,6 @@ func createTestInput(
 		stakingtypes.ModuleName,
 		distributiontypes.ModuleName,
 		slashingtypes.ModuleName,
-		crisistypes.ModuleName,
 		govtypes.ModuleName,
 		types.ModuleName,
 	} {
@@ -282,8 +278,6 @@ func createTestInput(
 			keyTable = slashingtypes.ParamKeyTable() //nolint:staticcheck
 		case govtypes.ModuleName:
 			keyTable = govv1.ParamKeyTable() //nolint:staticcheck
-		case crisistypes.ModuleName:
-			keyTable = crisistypes.ParamKeyTable() //nolint:staticcheck
 			// wasm
 		case types.ModuleName:
 			keyTable = types.ParamKeyTable() //nolint:staticcheck

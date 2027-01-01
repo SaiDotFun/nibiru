@@ -31,14 +31,14 @@ import localnet4 as lab
 from activation import migrate_contract
 
 RETIRED = {
-    "08-wasm", "authz", "capability", "devgas", "feegrant", "feeibc",
+    "08-wasm", "authz", "crisis", "oracle", "capability", "devgas", "feegrant", "feeibc",
     "ibc", "icacontroller", "icahost", "transfer",
 }
 # Interchain accounts has a single module version for two stores.
 RETIRED_MODULES = (RETIRED - {"icacontroller", "icahost"}) | {"interchainaccounts"}
 STORES = RETIRED | {
-    "acc", "bank", "consensus", "crisis", "distribution", "epochs", "evidence", "evm",
-    "gov", "inflation", "oracle", "params", "slashing", "staking", "sudo", "tokenfactory",
+    "acc", "bank", "consensus", "distribution", "epochs", "evidence", "evm",
+    "gov", "inflation", "params", "slashing", "staking", "sudo", "tokenfactory",
     "upgrade", "wasm",
 }
 SWITCHED = "this node has switched to the flat store"

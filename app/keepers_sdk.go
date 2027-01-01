@@ -1,15 +1,8 @@
 package app
 
 import (
-	"github.com/spf13/cast"
-
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
-	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
-	crisiskeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/keeper"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
@@ -31,12 +24,12 @@ import (
 
 // initSDKKeepers builds the Cosmos SDK keepers that depinject used to
 // provide, the way its providers built them: params, staking,
-// distribution, slashing, evidence and crisis. Their stores
+// distribution, slashing and evidence. Their stores
 // are mounted in [NewNibiruApp] under the names depinject gave them.
 //
 // It needs the codecs, the account and bank keepers and the BaseApp, and it
 // must run before [NibiruApp.initGovKeeper], which takes the staking keeper.
-func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
+func (app *NibiruApp) initSDKKeepers() {
 	cdc := app.appCodec
 	govAddr := authtypes.NewModuleAddress(govtypes.ModuleName).String()
 
@@ -63,23 +56,13 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 	app.evidenceKeeper = *evidencekeeper.NewKeeper(cdc,
 		app.keys[evidencetypes.StoreKey], app.StakingKeeper, app.slashingKeeper)
 
-	var invCheckPeriod uint
-	if appOpts != nil {
-		invCheckPeriod = cast.ToUint(appOpts.Get(server.FlagInvCheckPeriod))
-	}
-	app.crisisKeeper = crisiskeeper.NewKeeper(cdc, app.keys[crisistypes.StoreKey],
-		invCheckPeriod, app.BankKeeper, authtypes.FeeCollectorName, govAddr)
 }
 
 // sdkModules returns the modules of the keepers [NibiruApp.initSDKKeepers]
 // builds, plus genutil. Their legacy param subspaces are nil, as depinject
 // left them: they only serve migrations from x/params, which have all run.
-func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppModule {
+func (app *NibiruApp) sdkModules() []module.AppModule {
 	cdc := app.appCodec
-	var skipGenesisInvariants bool
-	if appOpts != nil {
-		skipGenesisInvariants = cast.ToBool(appOpts.Get(crisis.FlagSkipGenesisInvariants))
-	}
 	return []module.AppModule{
 		params.NewAppModule(app.paramsKeeper),
 		staking.NewAppModule(cdc, app.StakingKeeper,
@@ -89,7 +72,6 @@ func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppMod
 		slashing.NewAppModule(cdc, app.slashingKeeper,
 			app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),
 		evidence.NewAppModule(app.evidenceKeeper),
-		crisis.NewAppModule(app.crisisKeeper, skipGenesisInvariants, nil),
 		genutil.NewAppModule(app.AccountKeeper, app.StakingKeeper,
 			app.DeliverTx, app.txConfig),
 	}

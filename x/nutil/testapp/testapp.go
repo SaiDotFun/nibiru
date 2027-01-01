@@ -32,9 +32,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/denoms"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
-	"github.com/NibiruChain/nibiru/v2/x/oracle/types"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 )
 
@@ -43,10 +41,6 @@ import (
 func NewNibiruTestAppAndContext() (*app.NibiruApp, sdk.Context) {
 	app, _ := NewNibiruTestApp(app.GenesisState{})
 	ctx := NewContext(app)
-
-	// Set defaults for certain modules.
-	app.OracleKeeper.SetPrice(ctx, types.NewPair(denoms.BTC, denoms.NUSD), sdkmath.LegacyNewDec(20000))
-	app.OracleKeeper.SetPrice(ctx, "xxx:yyy", sdkmath.LegacyNewDec(20000))
 
 	return app, ctx
 }
@@ -58,8 +52,6 @@ func NewNibiruTestAppAndContext() (*app.NibiruApp, sdk.Context) {
 func NewNibiruTestAppAndContextPreXConsensus() (*app.NibiruApp, sdk.Context) {
 	app, _ := NewNibiruTestAppPreXConsensus()
 	ctx := NewContext(app)
-	app.OracleKeeper.SetPrice(ctx, types.NewPair(denoms.BTC, denoms.NUSD), sdkmath.LegacyNewDec(20000))
-	app.OracleKeeper.SetPrice(ctx, "xxx:yyy", sdkmath.LegacyNewDec(20000))
 	return app, ctx
 }
 
