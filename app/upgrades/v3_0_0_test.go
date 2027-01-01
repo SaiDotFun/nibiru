@@ -25,9 +25,9 @@ func TestUpgrade3_0_0Registered(t *testing.T) {
 		require.Equal(t, &plan, entry)
 	}
 	handler := upgrades.Handler_v3_0{}
-	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "interchainaccounts", "transfer"}, handler.RetiredModuleNames())
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "interchainaccounts", "transfer", "crisis", "oracle"}, handler.RetiredModuleNames())
 	names := handler.RetiredStoreNames()
-	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer"}, names)
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer", "crisis", "oracle"}, names)
 	require.Equal(t, names, plan.StoreUpgrades.Deleted)
 	names[0] = "changed"
 	require.Equal(t, handler.RetiredStoreNames(), plan.StoreUpgrades.Deleted)

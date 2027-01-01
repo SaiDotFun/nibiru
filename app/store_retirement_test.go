@@ -48,7 +48,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	plan := upgrades.Upgrade3_0_0
 	names := plan.StoreUpgrades.Deleted
-	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer"}, names)
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer", "crisis", "oracle"}, names)
 	// Copying this plan's keys into an unrelated upgrade must not authorize detachment.
 	other := upgrades.NewVanillaUpgrade("unrelated")
 	other.StoreUpgrades.Deleted = names
@@ -105,7 +105,7 @@ func TestInertStoreRetirement(t *testing.T) {
 		require.Nil(t, current.GetStoreByName(name))
 		require.Nil(t, after.GetStoreByName(name))
 	}
-	for _, name := range []string{"feeibc", "transfer", "interchainaccounts"} {
+	for _, name := range []string{"feeibc", "transfer", "interchainaccounts", "oracle"} {
 		require.True(t, restarted.BankKeeper.BlockedAddr(authtypes.NewModuleAddress(name)), name)
 	}
 	require.Equal(t, []byte("fixture"), after.GetStoreByName("bank").(storetypes.KVStore).Get(key))

@@ -15,7 +15,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keyring"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/multisig"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
@@ -24,7 +23,6 @@ import (
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
-	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
 
 type simulationRecorder struct {
@@ -244,27 +242,6 @@ func TestCalculateGasIgnoresManualGasForDryRun(t *testing.T) {
 	require.EqualValues(t, 3529, limit)
 }
 
-func TestCalculateGasOracleFixedGas(t *testing.T) {
-	config, cdc := newTestTxConfig(t)
-	oracletypes.RegisterInterfaces(cdc.(*codec.ProtoCodec).InterfaceRegistry())
-	for _, msgs := range [][]sdk.Msg{
-		{&oracletypes.MsgAggregateExchangeRatePrevote{}},
-		{&oracletypes.MsgAggregateExchangeRateVote{}},
-		{&oracletypes.MsgAggregateExchangeRatePrevote{}, &oracletypes.MsgAggregateExchangeRateVote{}},
-	} {
-		recorder := &simulationRecorder{t: t, config: config, gas: func(sdk.FeeTx, int) (*sdk.GasInfo, error) {
-			return &sdk.GasInfo{GasUsed: 500, GasWanted: math.MaxUint64}, nil
-		}}
-		f := Factory{}.WithTxConfig(config).WithChainID("test").WithGasAdjustment(1.05)
-		res, limit, err := CalculateGas(recorder, f, msgs...)
-		require.NoError(t, err)
-		require.EqualValues(t, 525, limit)
-		require.Zero(t, estimationAllowance(res, msgs...))
-	}
-	// An unconfined simulation meter alone does not identify a fixed charge.
-	require.EqualValues(t, 3429, estimationAllowance(&txtypes.SimulateResponse{GasInfo: &sdk.GasInfo{GasUsed: 500, GasWanted: math.MaxUint64}}))
-}
-
 func TestCalculateGasMultisig(t *testing.T) {
 	config, cdc := newTestTxConfig(t)
 	kb := keyring.NewInMemory(cdc)
@@ -314,8 +291,6 @@ func TestFeeCollectorGasAllowance(t *testing.T) {
 			require.Equal(t, tc.want, feeCollectorGasAllowance(tc.f))
 			zero := &txtypes.SimulateResponse{GasInfo: &sdk.GasInfo{GasUsed: 0}}
 			require.Zero(t, totalEstimationAllowance(zero, tc.f))
-			fixed := &txtypes.SimulateResponse{GasInfo: &sdk.GasInfo{GasUsed: 500}}
-			require.Zero(t, totalEstimationAllowance(fixed, tc.f, &oracletypes.MsgAggregateExchangeRateVote{}))
 		})
 	}
 }

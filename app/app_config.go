@@ -5,7 +5,6 @@ import (
 	appv1alpha1 "cosmossdk.io/api/cosmos/app/v1alpha1"
 	authmodulev1 "cosmossdk.io/api/cosmos/auth/module/v1"
 	bankmodulev1 "cosmossdk.io/api/cosmos/bank/module/v1"
-	crisismodulev1 "cosmossdk.io/api/cosmos/crisis/module/v1"
 	distrmodulev1 "cosmossdk.io/api/cosmos/distribution/module/v1"
 	evidencemodulev1 "cosmossdk.io/api/cosmos/evidence/module/v1"
 	genutilmodulev1 "cosmossdk.io/api/cosmos/genutil/module/v1"
@@ -21,7 +20,6 @@ import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config" // Register the tx provider used by AppConfig.
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
@@ -114,7 +112,6 @@ var (
 		// --------------------------------------------------------------------
 		// Native x/ Modules
 		epochs.ModuleName,
-		oracletypes.ModuleName,
 		mint.ModuleName,
 		sudo.ModuleName,
 
@@ -125,12 +122,6 @@ var (
 		// CosmWasm
 		wasmtypes.ModuleName,
 		tftypes.ModuleName,
-
-		// NOTE (EndBlocker requirement): EVM corrects invariants for x/bank in
-		// its end block hook. Crisis enforces [sdk.Invariant] checks, like the
-		// total supply of coins and wei. This means crisis needs to come after
-		// the EVM.
-		crisistypes.ModuleName,
 
 		// Everything else should be before genmsg
 		genmsg.ModuleName,
@@ -209,10 +200,6 @@ func init() {
 					FeeCollectorName: authtypes.FeeCollectorName,
 					Authority:        authtypes.NewModuleAddress(govtypes.ModuleName).String(),
 				}),
-			},
-			{
-				Name:   crisistypes.ModuleName,
-				Config: appconfig.WrapAny(&crisismodulev1.Module{}),
 			},
 			{
 				Name:   slashingtypes.ModuleName,

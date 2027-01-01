@@ -14,8 +14,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
 	govclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/client"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
@@ -173,19 +171,6 @@ func (StakingModule) ValidateGenesis(
 		)
 	}
 	return staking.ValidateGenesis(gen)
-}
-
-// CrisisModule defines a custom wrapper around the x/crisis module's
-// AppModuleBasic implementation to provide custom default genesis state.
-type CrisisModule struct {
-	crisis.AppModuleBasic
-}
-
-// DefaultGenesis returns custom Nibiru x/crisis module genesis state.
-func (CrisisModule) DefaultGenesis(cdc codec.JSONCodec) json.RawMessage {
-	genState := crisistypes.DefaultGenesisState()
-	genState.ConstantFee = sdk.NewCoin(appconst.DENOM_UNIBI, genState.ConstantFee.Amount)
-	return cdc.MustMarshalJSON(genState)
 }
 
 // GovModule defines a custom wrapper around the x/gov module's

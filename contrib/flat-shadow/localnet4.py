@@ -106,9 +106,6 @@ def create(nibid, out, bulk=0, first_ip=11, mixed=False, count=COUNT):
     run(nibid, "genesis", "collect-gentxs", *home)
     run(nibid, "genesis", "validate-genesis", *home)
     if bulk:
-        for net in nets:
-            # At genesis the bank invariant takes time quadratic in the number of coins.
-            net.flags.append("--x-crisis-skip-assert-invariants")
         with open(f"{first}/genesis.json") as f:
             genesis = json.load(f)
         bank = genesis["app_state"]["bank"]
