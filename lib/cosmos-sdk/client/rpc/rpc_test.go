@@ -30,13 +30,17 @@ func (s *IntegrationTestSuite) SetupSuite() {
 	s.T().Log("setting up integration test suite")
 
 	cfg, err := network.DefaultConfigWithAppConfig(network.MinimumAppConfig())
-
-	s.NoError(err)
+	s.Require().NoError(err)
+	cfg.NumValidators = 1
+	cfg.TimeoutCommit = 0
+	cfg.SkipREST = true
+	cfg.SkipGRPC = true
 
 	s.network, err = network.New(s.T(), s.T().TempDir(), cfg)
 	s.Require().NoError(err)
 
-	s.Require().NoError(s.network.WaitForNextBlock())
+	_, err = s.network.WaitForHeight(4)
+	s.Require().NoError(err)
 }
 
 func (s *IntegrationTestSuite) TearDownSuite() {
@@ -93,14 +97,12 @@ func (s *IntegrationTestSuite) TestQueryABCIHeight() {
 			name:      "empty request height and context height - use latest height",
 			reqHeight: 0,
 			ctxHeight: 0,
-			expHeight: 4,
+			expHeight: 0, // latest committed application height
 		},
 	}
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			s.network.WaitForHeight(tc.expHeight) //nolint:errcheck
-
 			val := s.network.Validators[0]
 
 			clientCtx := val.ClientCtx
@@ -113,10 +115,20 @@ func (s *IntegrationTestSuite) TestQueryABCIHeight() {
 				Prove:  true,
 			}
 
+			before, err := s.network.LatestHeight()
+			s.Require().NoError(err)
 			res, err := clientCtx.QueryABCI(req)
 			s.Require().NoError(err)
 
-			s.Require().Equal(tc.expHeight, res.Height)
+			if tc.expHeight != 0 {
+				s.Require().Equal(tc.expHeight, res.Height)
+				return
+			}
+			// A commit may finish between the height check and the query.
+			after, err := s.network.LatestHeight()
+			s.Require().NoError(err)
+			s.Require().GreaterOrEqual(res.Height, before)
+			s.Require().LessOrEqual(res.Height, after)
 		})
 	}
 }

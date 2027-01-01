@@ -12,6 +12,7 @@ import {
   PasskeyAccountFactory__factory,
 } from "../types"
 import { account, provider } from "./testdeps"
+import { txWait } from "./utils"
 
 const PASSKEY_SDK_DIR = path.resolve(__dirname, "..", "passkey-sdk")
 const PASSKEY_BUNDLER_DIR = path.resolve(
@@ -81,13 +82,17 @@ async function buildPasskeyBundlerIfNeeded() {
 
 async function deployPasskeyContracts() {
   const entryPoint = await new EntryPointV06__factory(account).deploy()
-  await entryPoint.waitForDeployment()
+  await txWait(entryPoint.deploymentTransaction()!, {
+    label: "passkey deploy entryPoint",
+  })
   const entryPointAddr = await entryPoint.getAddress()
 
   const factory = await new PasskeyAccountFactory__factory(account).deploy(
     entryPointAddr,
   )
-  await factory.waitForDeployment()
+  await txWait(factory.deploymentTransaction()!, {
+    label: "passkey deploy factory",
+  })
   const factoryAddr = await factory.getAddress()
 
   return { entryPointAddr, factoryAddr }
@@ -98,7 +103,7 @@ async function fundBundlerSigner() {
     to: BUNDLER_DEV_ADDRESS,
     value: parseEther("10"),
   })
-  await tx.wait()
+  await txWait(tx, { label: "passkey fund bundler" })
 }
 
 async function startBundler(entryPointAddr: string, chainId: bigint) {

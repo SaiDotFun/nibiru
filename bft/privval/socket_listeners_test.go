@@ -1,6 +1,7 @@
 package privval
 
 import (
+	"errors"
 	"net"
 	"os"
 	"testing"
@@ -136,5 +137,36 @@ func TestListenerTimeoutReadWrite(t *testing.T) {
 		if !opErr.Timeout() {
 			t.Errorf("for %s listener, got unexpected error: have %v, want Timeout error", tc.description, opErr)
 		}
+	}
+}
+
+// A dialer that fails the handshake must see its connection closed, otherwise
+// each failed attempt keeps a socket open.
+func TestTCPListenerClosesConnOnFailedHandshake(t *testing.T) {
+	tc := tcpListenerTestCase(t, time.Second, time.Second)
+	defer tc.listener.Close()
+
+	conn, err := net.Dial("tcp", tc.listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// An invalid length prefix in place of the ephemeral public key.
+	if _, err := conn.Write([]byte("\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.listener.Accept(); err == nil {
+		t.Fatal("expected the handshake to fail")
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1024)
+	for err == nil {
+		_, err = conn.Read(buf)
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("connection is still open after the failed handshake")
 	}
 }

@@ -1,22 +1,29 @@
 # Bundled WasmVM libraries
 
-The binary module reader requires ABI `1.6.0`. Its additional
-querier callback changes the size of the structure passed by value.
-Use `just wasmvm build-rust --features cranelift` on Linux to build the
-matching shared library before running the node or its Go tests. Keep
-older node binaries paired with their original libraries. Refresh all
-bundled platforms together from a verified release and update the
-checksum manifest before shipping a binary that relies on them.
+The binary module reader requires ABI `1.6.0`. Its additional querier
+callback changes the size of the structure passed by value. For a dynamically linked
+node, replace the executable and shared library together. The static Linux
+release includes the VM in the executable. Keep
+older node binaries paired with their original libraries.
 
-## Previous Release
+## Source
 
-The shared libraries come from [lib/wasmvm/v1.13.2](https://github.com/NibiruChain/nibiru/releases/tag/lib%2Fwasmvm%2Fv1.13.2).
-The release uses Wasmer 7.4.2 and reports WasmVM ABI version
-`1.5.10-nibiru.1`. It adds saturating gas accounting, complete static
-validation of uploaded contracts, and freeing of out-of-gas error buffers.
+The Linux amd64 and arm64 shared libraries and the universal macOS library
+come from the [v1.14.0-rc.1 test build](https://github.com/SaiDotFun/nibiru/releases/tag/lib/wasmvm/v1.14.0-rc.1).
+[Workflow run 51762849949](https://github.com/SaiDotFun/nibiru/actions/runs/51762849949)
+built them from [b2f913ac9](https://github.com/SaiDotFun/nibiru/commit/b2f913ac9bd59d8ec72a3bc6e7d8dd4ac16187ec).
+The separate [build of #3081](https://github.com/SaiDotFun/nibiru/actions/runs/51776593465)
+produced byte-identical shared libraries.
 
-The artifacts were built and tested by [tag CI run 40265684557](https://github.com/NibiruChain/nibiru/actions/runs/40265684557)
-at release source commit `2618092ba4df81092246e34913d26680ca711bf8` on main.
-All six library assets and the checksum manifest were verified against their
-GitHub SHA-256 digests before updating the bundled libraries.
-Their SHA-256 digests are pinned in `contrib/scripts/wasmvm-checksums.txt`.
+## Verification
+
+Run `python3 contrib/scripts/wasmvm-bundle.py check` from the repository
+root to check the three bundled libraries against the ABI, platform and
+SHA-256 manifest. The manifest also pins the two Linux musl archives and
+the macOS static archive, which are distributed separately.
+
+To refresh the bundle, download all six files listed in the release's
+`checksums.txt` and the manifest into one directory. Verify the manifest
+against the release digest, then run
+`python3 contrib/scripts/wasmvm-bundle.py install DIR`. It checks all six
+files before copying the shared libraries and manifest.

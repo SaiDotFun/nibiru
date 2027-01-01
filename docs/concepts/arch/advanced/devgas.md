@@ -12,6 +12,6 @@ Module `devgas` is retired. It paid a contract's deployer a share of the gas
 fees on transactions that called the contract. Zero-gas transactions pay no
 fee, so there is nothing to share.
 
-Registering, updating, and canceling a fee share all fail, and transactions pay
-out no fee share. The read-only queries under `nibiru q devgas` and the
-[REST endpoints](../../../dev/rest-api/nibiru-devgas.md) still work.
+The retirement upgrade removes the store, CLI commands and RPC endpoints.
+Use a node with the historical binary and state to query earlier heights.
+New nodes still decode devgas messages in old transactions and proposals.

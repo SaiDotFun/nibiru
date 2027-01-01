@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
-	tmnode "github.com/NibiruChain/nibiru/v2/bft/node"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
@@ -282,34 +281,9 @@ func TestInterceptConfigsPreRunHandlerReadsEnvVars(t *testing.T) {
 	}
 }
 
-func TestInterceptConfigsLeavesMainnetBuildOptOutCLIOnly(t *testing.T) {
-	key := tmnode.SkipMainnetBuildCheckFlag
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	envName := filepath.Base(exe) + "_UNSAFE_SKIP_MAINNET_BUILD_CHECK"
-
-	for _, source := range []string{"config", "environment", "command line"} {
-		t.Run(source, func(t *testing.T) {
-			tempDir := t.TempDir()
-			cmd := server.StartCmd(nil, tempDir)
-			cmd.SetArgs([]string{})
-			cmd.PreRunE = preRunETestImpl
-			switch source {
-			case "config":
-				require.NoError(t, os.MkdirAll(filepath.Join(tempDir, "config"), 0o755))
-				require.NoError(t, os.WriteFile(filepath.Join(tempDir, "config", "app.toml"), []byte(key+" = true\n"), 0o600))
-			case "environment":
-				t.Setenv(envName, "true")
-			case "command line":
-				cmd.SetArgs([]string{"--" + key})
-			}
-			ctx := context.WithValue(context.Background(), server.ServerContextKey, &server.Context{})
-			require.ErrorIs(t, cmd.ExecuteContext(ctx), cancelledInPreRun)
-			optOut, err := cmd.Flags().GetBool(key)
-			require.NoError(t, err)
-			require.Equal(t, source == "command line", optOut)
-		})
-	}
+func TestMainnetBuildOptOutRemoved(t *testing.T) {
+	cmd := server.StartCmd(nil, t.TempDir())
+	require.ErrorContains(t, cmd.ParseFlags([]string{"--unsafe-skip-mainnet-build-check"}), "unknown flag")
 }
 
 /*

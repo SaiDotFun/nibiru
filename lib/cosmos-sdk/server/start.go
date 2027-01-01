@@ -272,13 +272,13 @@ func startStandAlone(ctx *Context, clientCtx client.Context, appCreator types.Ap
 	)
 
 	if config.GRPC.Enable {
-		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, config.GRPC)
+		grpcSrv, err = servergrpc.StartGRPCServer(ctx.Logger, clientCtx, app, config.GRPC)
 		if err != nil {
 			return err
 		}
 		defer grpcSrv.Stop()
 		if config.GRPCWeb.Enable {
-			grpcWebSrv, err = servergrpc.StartGRPCWeb(grpcSrv, config)
+			grpcWebSrv, err = servergrpc.StartGRPCWeb(ctx.Logger, grpcSrv, config)
 			if err != nil {
 				ctx.Logger.Error("failed to start grpc-web http server: ", err)
 				return err
@@ -419,13 +419,13 @@ func startInProcess(ctx *Context, clientCtx client.Context, appCreator types.App
 	)
 
 	if config.GRPC.Enable {
-		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, config.GRPC)
+		grpcSrv, err = servergrpc.StartGRPCServer(ctx.Logger, clientCtx, app, config.GRPC)
 		if err != nil {
 			return err
 		}
 		defer grpcSrv.Stop()
 		if config.GRPCWeb.Enable {
-			grpcWebSrv, err = servergrpc.StartGRPCWeb(grpcSrv, config)
+			grpcWebSrv, err = servergrpc.StartGRPCWeb(ctx.Logger, grpcSrv, config)
 			if err != nil {
 				ctx.Logger.Error("failed to start grpc-web http server: ", err)
 				return err

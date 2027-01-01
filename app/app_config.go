@@ -2,13 +2,10 @@ package app
 
 import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
@@ -17,15 +14,9 @@ import (
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
 
-	icatypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/types"
-	ibctransfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
-	ibcexported "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/exported"
-	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
-
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 
 	"github.com/NibiruChain/nibiru/v2/evm"
-	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/genmsg"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
@@ -44,9 +35,9 @@ var (
 		stakingtypes.BondedPoolName,
 		stakingtypes.NotBondedPoolName,
 		oracletypes.ModuleName,
-		ibctransfertypes.ModuleName,
+		retiredIBCTransferModule,
 		deprecatedIBCFeeStoreKey,
-		icatypes.ModuleName,
+		retiredICAModule,
 
 		evm.ModuleName,
 		epochs.ModuleName,
@@ -63,13 +54,6 @@ var (
 		// NOTE: (BeginBlocker requirement): upgrade module must occur first
 		upgradetypes.ModuleName,
 
-		// NOTE (InitGenesis requirement): Capability module must occur
-		//   first so that it can initialize any capabilities, allowing other
-		//   modules that want to create or claim capabilities afterwards in
-		//   "InitChain" safely.
-		// NOTE (BeginBlocker requirement): Capability module's beginblocker
-		//   must come before any modules using capabilities (e.g. IBC)
-		capabilitytypes.ModuleName,
 		authtypes.ModuleName,
 		banktypes.ModuleName,
 		// NOTE (BeginBlocker requirement): During begin block, x/slashing must
@@ -87,8 +71,6 @@ var (
 		//   staking so that pools will be properly initialized with tokens from
 		//   genesis accounts.
 		evidencetypes.ModuleName,
-		authz.ModuleName,
-		feegrant.ModuleName,
 		paramstypes.ModuleName,
 
 		// --------------------------------------------------------------------
@@ -99,19 +81,11 @@ var (
 		sudo.ModuleName,
 
 		// --------------------------------------------------------------------
-		// IBC modules
-		ibctransfertypes.ModuleName,
-		ibcexported.ModuleName,
-		icatypes.ModuleName,
-		ibcwasmtypes.ModuleName,
-
-		// --------------------------------------------------------------------
 		evm.ModuleName,
 
 		// --------------------------------------------------------------------
 		// CosmWasm
 		wasmtypes.ModuleName,
-		devgastypes.ModuleName,
 		tftypes.ModuleName,
 
 		// NOTE (EndBlocker requirement): EVM corrects invariants for x/bank in
@@ -137,5 +111,4 @@ var (
 const (
 	bankTransientKey   = "transient:bank"
 	paramsTransientKey = "transient:params"
-	capabilityMemKey   = "memory:capability"
 )

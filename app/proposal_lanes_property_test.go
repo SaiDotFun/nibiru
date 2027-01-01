@@ -616,7 +616,7 @@ func lanePropertySeed(t *testing.T) uint64 {
 // NIBIRU_LANE_PROPERTY_ITERS to raise the iteration count and
 // NIBIRU_LANE_PROPERTY_SEED to change the seed.
 func TestPrepareProposalLaneProperties(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := proposalDeps(t)
 	world := newLanePropertyWorld(t, &deps)
 	seed := lanePropertySeed(t)
 	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))

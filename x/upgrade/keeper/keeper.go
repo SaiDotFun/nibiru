@@ -7,7 +7,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
+	"time"
+	"unicode/utf8"
+
+	"github.com/cockroachdb/pebble/vfs"
 
 	contracttypes "github.com/NibiruChain/nibiru/v2/x/upgrade/types"
 
@@ -25,6 +30,10 @@ import (
 )
 
 type Keeper struct {
+	warnedPlan         string
+	warnedHeight       int64
+	warnedTarget       uint64 // request ID
+	mandatoryUpgrade   string
 	wasm               ContractAdapter
 	permissions        SudoKeeper
 	contractCode       func() []byte
@@ -55,6 +64,53 @@ func NewKeeper(skipUpgradeHeights map[int64]bool, storeKey storetypes.StoreKey, 
 		versionSetter:      vs,
 		authority:          authority,
 	}
+}
+
+// ReportUpgradeSpace is advisory. The predecessor need not know which
+// store layout the next binary uses. Disk readings never change execution.
+func (k *Keeper) ReportUpgradeSpace(ctx sdk.Context, plan types.Plan, found bool) {
+	if !found {
+		k.warnedPlan, k.warnedHeight = "", 0
+		return
+	}
+	if k.HasHandler(plan.Name) || plan.Height <= ctx.BlockHeight() {
+		return
+	}
+	if k.warnedPlan == plan.Name && k.warnedHeight == plan.Height && ctx.BlockHeight()%1000 != 0 {
+		return
+	}
+	k.warnedPlan, k.warnedHeight = plan.Name, plan.Height
+	k.logUpgradeSpace(ctx, plan.Name, "height", plan.Height)
+}
+
+// reportTargetSpace gives the same notice for a time target, which has no
+// height yet. Every scheduling request has its own ID, so a replacement is
+// reported again without tracking cancellation.
+func (k *Keeper) reportTargetSpace(ctx sdk.Context, target TimeTarget) {
+	if k.warnedTarget == target.ID && ctx.BlockHeight()%1000 != 0 {
+		return
+	}
+	k.warnedTarget = target.ID
+	const second = uint64(time.Second)
+	due := time.Unix(int64(target.TargetTimeUnixNanos/second), int64(target.TargetTimeUnixNanos%second))
+	k.logUpgradeSpace(ctx, target.Name, "target_time", due.UTC().Format(time.RFC3339Nano))
+}
+
+func (k Keeper) logUpgradeSpace(ctx sdk.Context, name, dueKey string, due any) {
+	dir := filepath.Join(k.homePath, "data")
+	usage, err := vfs.Default.GetDiskUsage(dir)
+	if err != nil {
+		ctx.Logger().Error("cannot check free disk space before upgrade", "upgrade", name, dueKey, due, "err", err)
+		return
+	}
+	ctx.Logger().Info("check free disk space before upgrade, allowing room for any new store alongside the old one", "upgrade", name, dueKey, due, "available_mib", usage.AvailBytes>>20, "directory", dir)
+}
+
+// SetMandatoryUpgrade prevents local skip heights from bypassing the selected transition.
+func (k *Keeper) SetMandatoryUpgrade(name string) { k.mandatoryUpgrade = name }
+func (k Keeper) HasMandatoryUpgrade() bool        { return k.mandatoryUpgrade != "" }
+func (k Keeper) IsMandatoryUpgrade(name string) bool {
+	return k.HasMandatoryUpgrade() && k.mandatoryUpgrade == name
 }
 
 // SetVersionSetter sets the interface implemented by baseapp which allows setting baseapp's protocol version field
@@ -147,6 +203,32 @@ func (k Keeper) SetModuleVersionMap(ctx sdk.Context, vm module.VersionMap) {
 			versionStore.Set(nameBytes, verBytes)
 		}
 	}
+}
+
+// DeleteModuleVersions removes only the module names selected by the upgrade
+// handler. The handler must also omit them from the map returned to ApplyUpgrade.
+func (k Keeper) DeleteModuleVersions(ctx sdk.Context, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	for _, name := range names {
+		// JSON would replace invalid bytes and could select a different key.
+		if name == "" || !utf8.ValidString(name) {
+			return fmt.Errorf("invalid module version name %q", name)
+		}
+	}
+	names = slices.Clone(names)
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if k.ContractActive(ctx) {
+		return k.deleteContractModuleVersions(ctx, names)
+	}
+
+	versions := prefix.NewStore(ctx.KVStore(k.storeKey), []byte{types.VersionMapByte})
+	for _, name := range names {
+		versions.Delete([]byte(name))
+	}
+	return nil
 }
 
 // GetModuleVersionMap returns a map of key module name and value module consensus version

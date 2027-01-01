@@ -21,7 +21,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/ante"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
-	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
@@ -326,22 +325,6 @@ func (s *Suite) TestZeroGasActors() {
 		return sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, x))
 	}
 
-	s.T().Log("both contracts have a fee share left over from x/devgas")
-	withdrawerWithGasFees := evmtest.NewEthPrivAcc().NibiruAddr
-	withdrawerZeroGas := evmtest.NewEthPrivAcc().NibiruAddr
-	for _, reg := range []struct{ contract, withdrawer sdk.AccAddress }{
-		{counterContractWithGasFees, withdrawerWithGasFees},
-		{counterContractZeroGas, withdrawerZeroGas},
-	} {
-		contract, withdrawer := reg.contract, reg.withdrawer
-		deps.App.DevGasKeeper.SetFeeShare(deps.Ctx(), devgastypes.FeeShare{
-			ContractAddress:   contract.String(),
-			DeployerAddress:   deps.Sender.NibiruAddr.String(),
-			WithdrawerAddress: withdrawer.String(),
-		})
-	}
-	devgasParams := deps.App.DevGasKeeper.GetParams(deps.Ctx())
-	s.Require().True(devgasParams.EnableFeeShare)
 	feeCollector := deps.App.AccountKeeper.GetModuleAddress(authtypes.FeeCollectorName)
 	s.Require().NoError(testapp.FundModuleAccount(
 		deps.App.BankKeeper, deps.Ctx(), authtypes.FeeCollectorName, unibi(1_000_000),
@@ -409,8 +392,6 @@ func (s *Suite) TestZeroGasActors() {
 			s.Greaterf(r.GasUsed, int64(100_000), `gasUsed="%d", resp: %#v`, r.GasUsed, r)
 			s.EqualValuesf(250_000, r.GasWanted, `gasWanted="%d", resp: %#v`, r.GasWanted, r)
 		}
-		s.True(unibiBalance(withdrawerWithGasFees).IsZero(),
-			"a registered fee share receives no payout")
 		s.Equal(
 			feeCollectorBeforeFeeTx.Add(sdkmath.NewInt(500)).String(),
 			unibiBalance(feeCollector).String(),
@@ -494,8 +475,6 @@ func (s *Suite) TestZeroGasActors() {
 
 		balAfter := deps.App.BankKeeper.GetWeiBalance(deps.Ctx(), sender.NibiruAddr)
 		s.Equal(balAfter, balBefore, "expect zero gas charged")
-		s.True(unibiBalance(withdrawerZeroGas).IsZero(),
-			"a registered fee share receives no payout")
 		s.Equal(feeCollectorBefore.String(), unibiBalance(feeCollector).String(),
 			"the fee collector is unchanged by a zero-gas actor tx")
 	}

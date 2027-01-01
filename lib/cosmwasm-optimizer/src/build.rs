@@ -3,10 +3,11 @@ use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
 };
 
 pub const TOOLCHAIN: &str = "1.86.0";
@@ -161,6 +162,7 @@ pub struct ContractBuild {
     pub manifest: PathBuf,
     pub target: String,
     pub artifact: String,
+    pub crate_types: Vec<String>,
     pub cargo_args: Vec<String>,
 }
 
@@ -252,6 +254,7 @@ fn plan(metadata: Metadata, requested: &[String]) -> Result<Vec<ContractBuild>> 
                 manifest: package.manifest_path.clone(),
                 target: target.name.clone(),
                 artifact,
+                crate_types: target.crate_types.clone(),
                 cargo_args,
             });
         }
@@ -281,14 +284,79 @@ fn workspace_root(manifest: &Path) -> Result<PathBuf> {
     }
     Ok(parent.into())
 }
-fn mounted(tools: &Tools, root: &Path, cache: &str) -> Result<Command> {
+/// Each dependency with the feature sets Cargo builds it with.
+type Features = BTreeMap<String, BTreeSet<String>>;
+
+const TREE_SCRIPT: &str = r#"set -eu
+for package in "$@"; do
+  printf '\n%s\n' "$package"
+  cargo tree --locked --target wasm32-unknown-unknown --edges normal,build \
+    --prefix none --no-dedupe --format '{p}|{f}' --package "$package"
+done
+"#;
+
+fn parse_trees(text: &str) -> BTreeMap<String, Features> {
+    let mut trees = BTreeMap::new();
+    for section in text.split("\n\n") {
+        let mut lines = section.trim().lines();
+        let Some(package) = lines.next() else {
+            continue;
+        };
+        let mut features = Features::new();
+        // The first line of a tree is the contract itself.
+        for (name, set) in lines.skip(1).filter_map(|l| l.split_once('|')) {
+            features.entry(name.into()).or_default().insert(set.into());
+        }
+        trees.insert(package.into(), features);
+    }
+    trees
+}
+
+/// Group contracts that can share compiled dependencies. Contracts that need the
+/// same dependency with other features, or for another crate type, go to
+/// different lanes. A wrong group costs time, but never changes an artifact.
+fn lanes<'a>(
+    builds: &'a [ContractBuild],
+    trees: &BTreeMap<String, Features>,
+) -> Vec<Vec<&'a ContractBuild>> {
+    let mut lanes: Vec<(&[String], Features, Vec<&ContractBuild>)> = vec![];
+    for build in builds {
+        let tree = trees.get(&build.package).cloned().unwrap_or_default();
+        let lane = lanes.iter_mut().find(|(crate_types, features, _)| {
+            *crate_types == build.crate_types
+                && tree
+                    .iter()
+                    .all(|(k, v)| features.get(k).is_none_or(|f| f == v))
+        });
+        if let Some((_, features, members)) = lane {
+            features.extend(tree);
+            members.push(build);
+        } else {
+            lanes.push((build.crate_types.as_slice(), tree, vec![build]));
+        }
+    }
+    lanes.into_iter().map(|(_, _, members)| members).collect()
+}
+
+fn mounted(
+    tools: &Tools,
+    root: &Path,
+    cache: &str,
+    lane: usize,
+) -> Result<Command> {
     // Docker --mount uses commas as delimiters and cannot encode them in paths.
     ensure!(
         !root.to_string_lossy().contains(','),
         "workspace path contains a comma, unsupported by Docker --mount"
     );
     let mut command = tools.docker();
-    command.args(["--mount", &format!("type=bind,source={},target=/code,readonly", root.display()), "--mount", &format!("type=volume,source={cache},target=/target"), "--mount", &format!("type=volume,source={cache}-registry,target=/usr/local/cargo/registry"), "--workdir", "/code", "--env", "CARGO_TARGET_DIR=/target", "--env", "RUSTFLAGS=-C link-arg=-s", &tools.image]);
+    // Every lane sees its volume as /target, so the path in a build never differs.
+    let target = if lane == 0 {
+        cache.to_owned()
+    } else {
+        format!("{cache}-{lane}")
+    };
+    command.args(["--mount", &format!("type=bind,source={},target=/code,readonly", root.display()), "--mount", &format!("type=volume,source={target},target=/target"), "--mount", &format!("type=volume,source={cache}-registry,target=/usr/local/cargo/registry"), "--workdir", "/code", "--env", "CARGO_TARGET_DIR=/target", "--env", "RUSTFLAGS=-C link-arg=-s", &tools.image]);
     Ok(command)
 }
 
@@ -328,7 +396,7 @@ pub fn run(args: BuildArgs) -> Result<()> {
         tools.architecture,
         TOOLCHAIN.replace('.', "-")
     );
-    let metadata_bytes = output(mounted(&tools, &root, &cache)?.args(["-c", "cargo metadata --locked --no-deps --format-version 1 --manifest-path \"$1\"", "metadata", container_manifest.to_str().context("manifest path must be UTF-8")?]), "discover workspace contracts")?;
+    let metadata_bytes = output(mounted(&tools, &root, &cache, 0)?.args(["-c", "cargo metadata --locked --no-deps --format-version 1 --manifest-path \"$1\"", "metadata", container_manifest.to_str().context("manifest path must be UTF-8")?]), "discover workspace contracts")?;
     let builds = plan(
         serde_json::from_slice(&metadata_bytes)
             .context("parse Cargo metadata")?,
@@ -339,10 +407,21 @@ pub fn run(args: BuildArgs) -> Result<()> {
         builds.len(),
         tools.platform
     );
+    let packages: BTreeSet<_> =
+        builds.iter().map(|b| b.package.as_str()).collect();
+    let trees = output(
+        mounted(&tools, &root, &cache, 0)?
+            .args(["-c", TREE_SCRIPT, "tree"])
+            .args(packages),
+        "read contract dependencies",
+    )?;
+    let lanes = lanes(&builds, &parse_trees(std::str::from_utf8(&trees)?));
     if args.dry_run {
-        for build in &builds {
-            let command = build_command(&tools, &root, &cache, build)?;
-            println!("{}: {command:?}", build.artifact);
+        for (lane, members) in lanes.iter().enumerate() {
+            for build in members {
+                let command = build_command(&tools, &root, &cache, lane, build)?;
+                println!("{}: {command:?}", build.artifact);
+            }
         }
         return Ok(());
     }
@@ -350,16 +429,32 @@ pub fn run(args: BuildArgs) -> Result<()> {
     let staging = tempfile::tempdir_in(&args.output_dir)?;
     let mut artifacts = Vec::new();
     let mut checksums = String::new();
+    let compile = |lane: usize, members: &[&ContractBuild]| -> Result<()> {
+        for build in members {
+            eprintln!("Building {} in lane {lane}", build.artifact);
+            let bytes = output(
+                &mut build_command(&tools, &root, &cache, lane, build)?,
+                &format!("compile and optimize {}", build.artifact),
+            )?;
+            let path = staging.path().join(&build.artifact);
+            fs::write(&path, bytes)?;
+            crate::validation::check_file(&path)
+                .with_context(|| format!("validate {}", build.artifact))?;
+        }
+        Ok(())
+    };
+    thread::scope(|scope| {
+        let running: Vec<_> = lanes
+            .iter()
+            .enumerate()
+            .map(|(lane, members)| scope.spawn(move || compile(lane, members)))
+            .collect();
+        running
+            .into_iter()
+            .try_for_each(|lane| lane.join().expect("a build lane panicked"))
+    })?;
     for build in &builds {
-        eprintln!("Building {}", build.artifact);
-        let bytes = output(
-            &mut build_command(&tools, &root, &cache, build)?,
-            &format!("compile and optimize {}", build.artifact),
-        )?;
-        let path = staging.path().join(&build.artifact);
-        fs::write(&path, &bytes)?;
-        crate::validation::check_file(&path)
-            .with_context(|| format!("validate {}", build.artifact))?;
+        let bytes = fs::read(staging.path().join(&build.artifact))?;
         let checksum = hex::encode(Sha256::digest(&bytes));
         checksums.push_str(&format!("{checksum}  {}\n", build.artifact));
         artifacts.push(serde_json::json!({"file": build.artifact, "sha256": checksum, "bytes": bytes.len(), "package": build.package, "cargo_args": build.cargo_args}));
@@ -413,9 +508,10 @@ fn build_command(
     tools: &Tools,
     root: &Path,
     cache: &str,
+    lane: usize,
     build: &ContractBuild,
 ) -> Result<Command> {
-    let mut command = mounted(tools, root, cache)?;
+    let mut command = mounted(tools, root, cache, lane)?;
     command
         .args([
             "-c",
@@ -510,7 +606,8 @@ mod tests {
     fn docker_command_pins_toolchain_and_uses_target_cache() {
         let tools = Tools::select("arm64", Mode::Dev).unwrap();
         let command =
-            mounted(&tools, Path::new("/tmp/work space"), "test-cache").unwrap();
+            mounted(&tools, Path::new("/tmp/work space"), "test-cache", 0)
+                .unwrap();
         let args: Vec<_> = command
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -519,6 +616,33 @@ mod tests {
         assert!(args
             .contains(&"type=volume,source=test-cache,target=/target".into()));
         assert!(args.contains(&ARM_IMAGE.into()));
+    }
+    #[test]
+    fn contracts_share_a_lane_only_with_equal_dependency_features() {
+        let trees = parse_trees(
+            "\na\na v1|\nstd v1|x\nserde v1|\n\nb\nb v1|\nstd v1|x,y\n\nc\nc v1|\nstd v1|x\nhex v1|\n\nd\nd v1|\nstd v1|x\n",
+        );
+        assert_eq!(trees.len(), 4);
+        let build = |package: &str, crate_types: &[&str]| ContractBuild {
+            package: package.into(),
+            manifest: "Cargo.toml".into(),
+            target: package.into(),
+            artifact: format!("{package}.wasm"),
+            crate_types: crate_types.iter().map(|t| t.to_string()).collect(),
+            cargo_args: vec![],
+        };
+        let both = &["cdylib", "rlib"];
+        let builds = [
+            build("a", both),
+            build("b", both),
+            build("c", both),
+            build("d", &["cdylib"]),
+        ];
+        let names: Vec<Vec<_>> = lanes(&builds, &trees)
+            .iter()
+            .map(|lane| lane.iter().map(|b| b.package.as_str()).collect())
+            .collect();
+        assert_eq!(names, [vec!["a", "c"], vec!["b"], vec!["d"]]);
     }
     #[test]
     fn publishes_only_current_artifacts_and_preserves_other_files() {

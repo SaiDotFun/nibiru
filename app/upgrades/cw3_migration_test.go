@@ -43,7 +43,7 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 func testCW3FlexMultisigMigration(t *testing.T, source, target, targetVersion string) {
 	splitStorage := target == cw3V300Artifact
 	t.Helper()
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 	wasm := wasmkeeper.NewDefaultPermissionKeeper(deps.App.WasmKeeper)
 	owner := deps.Sender.NibiruAddr
@@ -325,7 +325,7 @@ func testCW3FlexMultisigMigration(t *testing.T, source, target, targetVersion st
 }
 
 func TestCW3RejectionSurvivesAnOutOfGasRefundClaim(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	wasm := wasmkeeper.NewDefaultPermissionKeeper(deps.App.WasmKeeper)
 	owner := deps.Sender.NibiruAddr
 	voter := evmtest.NewEthPrivAcc().NibiruAddr

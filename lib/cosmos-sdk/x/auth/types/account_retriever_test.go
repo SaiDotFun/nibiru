@@ -14,6 +14,9 @@ func TestAccountRetriever(t *testing.T) {
 	cfg, err := network.DefaultConfigWithAppConfig(testutil.AppConfig)
 	require.NoError(t, err)
 	cfg.NumValidators = 1
+	cfg.TimeoutCommit = 0
+	cfg.SkipREST = true
+	cfg.SkipGRPC = true
 
 	network, err := network.New(t, t.TempDir(), cfg)
 	require.NoError(t, err)

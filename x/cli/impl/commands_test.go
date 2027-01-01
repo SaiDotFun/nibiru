@@ -23,6 +23,7 @@ func TestTxHelpGroups(t *testing.T) {
 	cmd := nibidcmd.TxCmd()
 	for _, c := range cmd.Commands() {
 		require.NotEmpty(t, c.GroupID, c.Name())
+		require.NotEqual(t, "ibc-transfer", c.Name())
 	}
 	help := helpOf(t, cmd)
 	for _, section := range []string{
@@ -30,11 +31,10 @@ func TestTxHelpGroups(t *testing.T) {
 	} {
 		require.Contains(t, help, section)
 	}
-	// No command moved or disappeared.
 	for _, name := range []string{
 		"bank", "wasm", "evm", "sign", "sign-batch", "multi-sign",
 		"multisign-batch", "validate-signatures", "encode", "decode",
-		"broadcast", "tokenfactory", "ibc-transfer",
+		"broadcast", "tokenfactory",
 	} {
 		_, _, err := cmd.Find([]string{name})
 		require.NoError(t, err, name)
@@ -45,6 +45,7 @@ func TestQueryHelpGroups(t *testing.T) {
 	cmd := nibidcmd.QueryCmd()
 	for _, c := range cmd.Commands() {
 		require.NotEmpty(t, c.GroupID, c.Name())
+		require.NotEqual(t, "ibc-transfer", c.Name())
 	}
 	help := helpOf(t, cmd)
 	for _, section := range []string{

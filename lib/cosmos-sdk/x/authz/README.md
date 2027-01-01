@@ -4,6 +4,8 @@ sidebar_position: 1
 
 # `x/authz`
 
+> Nibiru retains the message types and codecs for compatibility. The server rejects grants, revocations, and executions and returns empty grant lists. The module and CLI described below are historical.
+
 ## Abstract
 
 `x/authz` is an implementation of a Cosmos SDK module, per [ADR 30](https://github.com/cosmos/cosmos-sdk/blob/main/docs/architecture/adr-030-authz-module.md), that allows

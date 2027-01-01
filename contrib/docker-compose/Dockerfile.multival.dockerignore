@@ -14,7 +14,6 @@
 !internal/
 !x/
 !lib/cosmos-sdk/
-!lib/ibc-go/
 !lib/wasmvm/
 !lib/wasmer/
 !lib/cosmwasm-vm/
@@ -23,6 +22,10 @@
 !contrib/scripts/build-nibiru.sh
 !contrib/scripts/nibid-elf-test.sh
 !contrib/docker/Dockerfile.wasmvm-source
+!contrib/docker/Dockerfile.release-musl
+!Dockerfile
+# A finished library, if there is one. The build script checks its inputs.
+!temp/wasmvm/source-cranelift/
 !contrib/scripts/build-wasmvm-source.sh
 
 **/target/

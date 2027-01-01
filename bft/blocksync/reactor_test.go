@@ -305,7 +305,9 @@ func TestBadBlockStopsPeer(t *testing.T) {
 
 	// Other chain needs a different validator set
 	otherGenDoc, otherPrivVals := genesisDocWithValsPowers([]int64{30})
-	otherChain := newReactor(t, log.TestingLogger(), otherGenDoc, otherPrivVals, maxBlockHeight)
+	// It is one block longer, so the syncing node must ask the bad peer for that
+	// block, whichever peers serve the rest.
+	otherChain := newReactor(t, log.TestingLogger(), otherGenDoc, otherPrivVals, maxBlockHeight+1)
 
 	defer func() {
 		err := otherChain.reactor.Stop()
@@ -336,18 +338,15 @@ func TestBadBlockStopsPeer(t *testing.T) {
 		}
 	}()
 
-	for {
-		time.Sleep(1 * time.Second)
-		caughtUp := true
+	// A caught-up reactor stops its pool, and no longer reads its store.
+	require.Eventually(t, func() bool {
 		for _, r := range reactorPairs {
-			if !r.reactor.pool.IsCaughtUp() {
-				caughtUp = false
+			if !r.reactor.pool.IsCaughtUp() || r.reactor.pool.IsRunning() {
+				return false
 			}
 		}
-		if caughtUp {
-			break
-		}
-	}
+		return true
+	}, time.Minute, 10*time.Millisecond, "reactors did not catch up")
 
 	// at this time, reactors[0-3] is the newest
 	assert.Equal(t, 3, reactorPairs[1].reactor.Switch.Peers().Size())
@@ -368,12 +367,9 @@ func TestBadBlockStopsPeer(t *testing.T) {
 		p2p.Connect2Switches(switches, i, len(reactorPairs)-1)
 	}
 
-	for !lastReactorPair.reactor.pool.IsCaughtUp() && lastReactorPair.reactor.Switch.Peers().Size() != 0 {
-
-		time.Sleep(1 * time.Second)
-	}
-
-	assert.True(t, lastReactorPair.reactor.Switch.Peers().Size() < len(reactorPairs)-1)
+	require.Eventually(t, func() bool {
+		return lastReactorPair.reactor.Switch.Peers().Size() < len(reactorPairs)-1
+	}, time.Minute, 10*time.Millisecond, "the peer serving bad blocks must be stopped")
 }
 
 func TestCheckSwitchToConsensusLastHeightZero(t *testing.T) {
@@ -479,8 +475,8 @@ func ExtendedCommitNetworkHelper(t *testing.T, maxBlockHeight int64, enableVoteE
 		time.Sleep(20 * time.Millisecond)
 		// The reactor can never catch up, because at one point it disconnects.
 		require.False(t, reactorPairs[0].reactor.pool.IsCaughtUp(), "node caught up when it should not have")
-		// After 5 seconds, the test should have executed.
-		if time.Since(startTime) > 5*time.Second {
+		// Two seconds after the first block request, the test should have executed.
+		if time.Since(startTime) > peerConnWait+2*time.Second {
 			assert.Equal(t, 0, reactorPairs[0].reactor.Switch.Peers().Size(), "node should have disconnected but didn't")
 			assert.Equal(t, 0, reactorPairs[1].reactor.Switch.Peers().Size(), "node should have disconnected but didn't")
 			break

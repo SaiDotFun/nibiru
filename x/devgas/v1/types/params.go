@@ -6,6 +6,12 @@ import (
 	sdkmath "cosmossdk.io/math"
 )
 
+var (
+	DefaultEnableFeeShare  = true
+	DefaultDeveloperShares = sdkmath.LegacyNewDecWithPrec(50, 2)
+	DefaultAllowedDenoms   = []string{}
+)
+
 // NewParams creates a new Params object
 func NewParams(
 	enableFeeShare bool,

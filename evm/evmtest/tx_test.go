@@ -41,7 +41,7 @@ func (s *Suite) TestTransferWei() {
 }
 
 func (s *Suite) TestDeployWNIBI() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	evmParams := deps.EvmKeeper.GetParams(deps.Ctx())
 	acc := deps.EvmKeeper.GetAccount(deps.Ctx(), evmParams.CanonicalWnibi.Address)

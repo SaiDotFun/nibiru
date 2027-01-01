@@ -134,7 +134,6 @@ to print all of them.
 | --broadcast-mode, -b  | string | sync                  | Broadcast mode: sync or async |
 | --chain-id            | string |                       | Network chain ID |
 | --dry-run             | bool   | false                 | Simulate the transaction without broadcasting it |
-| --fee-granter         | string |                       | Account that grants the fees for the transaction |
 | --fee-payer           | string |                       | Account that pays the fees instead of the signer |
 | --fees                | string |                       | Fees to pay along with the transaction, for example `10unibi` |
 | --from                | string |                       | Name or address of the private key that signs |

@@ -8,6 +8,7 @@ import {
   TypedDataField,
 } from "ethers"
 
+const SENDER_SLOT_LIMIT = "EVM mempool sender slot limit reached"
 const NIBIRU_NONCE_MISMATCH =
   /invalid nonce;\s*got\s+(\d+),\s*expected\s+(\d+)\s+or higher/i
 const ETHERS_NONCE_MESSAGES = /nonce (?:has already been used|too low)/i
@@ -65,6 +66,7 @@ type NonceRequest = { nonce?: number | bigint | null }
 
 export type NonceRetryOptions = {
   maxAttempts?: number
+  waitForSenderSlot?: () => Promise<void>
   onRetry?: (details: {
     attempt: number
     maxAttempts: number
@@ -82,6 +84,7 @@ export type NonceRetryOptions = {
 export class NonceRetryManager {
   private readonly getPendingNonce: () => Promise<number>
   private readonly maxAttempts: number
+  private readonly waitForSenderSlot?: NonceRetryOptions["waitForSenderSlot"]
   private readonly onRetry?: NonceRetryOptions["onRetry"]
   private nextNonce: number | null = null
   private tail: Promise<void> = Promise.resolve()
@@ -92,6 +95,7 @@ export class NonceRetryManager {
   ) {
     this.getPendingNonce = getPendingNonce
     this.maxAttempts = options.maxAttempts ?? 3
+    this.waitForSenderSlot = options.waitForSenderSlot
     this.onRetry = options.onRetry
     if (!Number.isInteger(this.maxAttempts) || this.maxAttempts < 1) {
       throw new Error("maxAttempts must be a positive integer")
@@ -114,6 +118,18 @@ export class NonceRetryManager {
           this.nextNonce = Math.max(this.nextNonce ?? 0, nonce + 1)
           return result
         } catch (error) {
+          // Hold the queue through a definite mempool rejection. Letting
+          // another send through here would leave a gap at this nonce.
+          if (
+            this.waitForSenderSlot &&
+            attempt < this.maxAttempts &&
+            error instanceof Error &&
+            error.message.includes(SENDER_SLOT_LIMIT)
+          ) {
+            this.nextNonce = null
+            await this.waitForSenderSlot()
+            continue
+          }
           const mismatch = parseNonceMismatch(error)
           if (mismatch === null || attempt === this.maxAttempts) {
             this.nextNonce = null

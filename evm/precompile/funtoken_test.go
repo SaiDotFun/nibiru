@@ -79,7 +79,7 @@ func TestFailToPackABI(t *testing.T) {
 }
 
 func TestWhoAmI(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	callWhoAmI := func(arg string) (evmResp *evm.MsgEthereumTxResponse, err error) {
 		t.Logf("arg: %s", arg)
@@ -117,7 +117,7 @@ func TestWhoAmI(t *testing.T) {
 }
 
 func (s *FuntokenSuite) TestHappyPath() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	s.T().Log("Create FunToken mapping and ERC20")
 	funtoken := evmtest.CreateFunTokenForBankCoin(deps, "testdenom", &s.Suite)
@@ -367,7 +367,7 @@ func (s *FuntokenSuite) TestHappyPath() {
 // authority. The v2.18 fix must keep this path working while closing the
 // callback impersonation path tested below.
 func (s *FuntokenSuite) TestDelegatedFunTokenMutationsPreserveTransactionSender() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	funtoken := evmtest.CreateFunTokenForBankCoin(deps, "delegate-denom", &s.Suite)
 	erc20 := funtoken.Erc20Addr.Address
 	amount := big.NewInt(420)
@@ -471,7 +471,7 @@ func (s *FuntokenSuite) TestDelegatedFunTokenMutationsPreserveTransactionSender(
 // FunToken. The callback may spend the router's balance, but it must not inherit
 // the pool's authority merely because the pool made the callback.
 func (s *FuntokenSuite) TestTrueCallerStopsCallbackImpersonation() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	funtoken := evmtest.CreateFunTokenForBankCoin(deps, "callback-denom", &s.Suite)
 	erc20 := funtoken.Erc20Addr.Address
 	amount := big.NewInt(420)
@@ -536,7 +536,7 @@ func (s *FuntokenSuite) TestTrueCallerStopsCallbackImpersonation() {
 // implementation delegates into FunToken. Both delegate calls must preserve
 // the EOA as the account authorized to fund sendToBank.
 func (s *FuntokenSuite) TestTrueCallerSurvivesProxy() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	funtoken := evmtest.CreateFunTokenForBankCoin(deps, "proxy-denom", &s.Suite)
 	erc20 := funtoken.Erc20Addr.Address
 	amount := big.NewInt(420)
@@ -592,7 +592,7 @@ func (s *FuntokenSuite) TestTrueCallerSurvivesProxy() {
 }
 
 func (s *FuntokenSuite) TestPrecompileLocalGas() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	funtoken := evmtest.CreateFunTokenForBankCoin(deps, "testdenom", &s.Suite)
 	randomAcc := testutil.NewAccAddress()
 
@@ -693,7 +693,7 @@ func (s *FuntokenSuite) TestPrecompileLocalGas() {
 }
 
 func (s *FuntokenSuite) TestSendToEvm_MadeFromCoin() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	s.T().Log("create evmObj")
 	evmObj, _ := deps.NewEVM()
@@ -840,7 +840,7 @@ func (s *FuntokenSuite) TestSendToEvm_MadeFromERC20() {
 	// 	- burn cosmos token
 	// 	- unescrow erc20 token
 
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	alice := evmtest.NewEthPrivAcc()
 	bob := evmtest.NewEthPrivAcc()
@@ -1048,7 +1048,7 @@ func (out FunTokenBankBalanceReturn) ParseFromResp(
 }
 
 func (s *FuntokenSuite) TestGetErc20Address() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	bankDenom := "testdenom" // Example bank denom
 
 	s.T().Log("Setup: Create FunToken mapping for unibi")

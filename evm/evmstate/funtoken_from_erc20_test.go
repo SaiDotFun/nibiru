@@ -62,7 +62,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromERC20() {
 		{
 			Name: "sad: insufficient funds to create FunToken mapping",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 				_, erc20Addr := deployERC20(&deps)
 
 				_, err := deps.EvmKeeper.CreateFunToken(
@@ -78,7 +78,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromERC20() {
 		{
 			Name: "happy: CreateFunToken for the ERC20",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 				expectedERC20, erc20Addr := deployERC20(&deps)
 
 				// Fund for fee
@@ -146,7 +146,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromERC20() {
 		{
 			Name: "sad: CreateFunToken for the ERC20: already registered",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 				_, erc20Addr := deployERC20(&deps)
 
 				// First creation
@@ -185,7 +185,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromERC20() {
 		{
 			Name: "sad: CreateFunToken for the ERC20: invalid sender",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 				_, erc20Addr := deployERC20(&deps)
 
 				_, err := deps.EvmKeeper.CreateFunToken(
@@ -201,7 +201,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromERC20() {
 		{
 			Name: "sad: CreateFunToken for the ERC20: missing erc20 address",
 			Test: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 				// No deploy; pass nil FromErc20
 				_, err := deps.EvmKeeper.CreateFunToken(
 					sdk.WrapSDKContext(deps.Ctx()),
@@ -237,7 +237,7 @@ func (s *SuiteFunToken) TestCreateFunTokenPermissions_ERC20() {
 	}
 
 	s.Run("happy: non-mainnet remains permissionless", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.SetCtx(deps.Ctx().
 			WithChainID("nibiru-testnet-2").
 			WithGasMeter(sdk.NewInfiniteGasMeter()))
@@ -263,7 +263,7 @@ func (s *SuiteFunToken) TestCreateFunTokenPermissions_ERC20() {
 	})
 
 	s.Run("happy: mainnet governance authority can create after unauthorized sender is rejected", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.SetCtx(deps.Ctx().
 			WithChainID(appconst.SDK_CHAIN_ID_MAINNET).
 			WithGasMeter(sdk.NewInfiniteGasMeter()))
@@ -307,7 +307,7 @@ func (s *SuiteFunToken) TestCreateFunTokenPermissions_ERC20() {
 }
 
 func (s *SuiteFunToken) TestSendFromEvmToBank_MadeFromErc20() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	s.Require().NoError(testapp.FundAccount(
 		deps.App.BankKeeper,
 		deps.Ctx(),
@@ -514,7 +514,7 @@ func (s *SuiteFunToken) TestSendFromEvmToBank_MadeFromErc20() {
 // with a malicious (gas intensive) name() function.
 // Fun token should fail creation with "out of gas"
 func (s *SuiteFunToken) TestCreateFunTokenFromERC20MaliciousName() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	s.T().Log("Deploy ERC20MaliciousName")
 	metadata := evm.ERC20Metadata{
@@ -554,7 +554,7 @@ func (s *SuiteFunToken) TestCreateFunTokenFromERC20MaliciousName() {
 // with a malicious (gas intensive) transfer() function.
 // Fun token should be created but sending from erc20 to bank should fail with out of gas
 func (s *SuiteFunToken) TestFunTokenFromERC20MaliciousTransfer() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	s.Require().NoError(testapp.FundAccount(
 		deps.App.BankKeeper,
 		deps.Ctx(),
@@ -624,7 +624,7 @@ func (s *SuiteFunToken) TestFunTokenFromERC20MaliciousTransfer() {
 }
 
 func (s *SuiteFunToken) TestERC20MaliciousCallGuard() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	s.Require().NoError(testapp.FundAccount(
 		deps.App.BankKeeper,
 		deps.Ctx(),
@@ -710,7 +710,7 @@ func (s *SuiteFunToken) TestERC20MaliciousCallGuard() {
 // TestFunTokenInfiniteRecursionERC20 creates a funtoken from a contract
 // with a malicious recursive balanceOf() and transfer() functions.
 func (s *SuiteFunToken) TestFunTokenInfiniteRecursionERC20() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	s.Require().NoError(testapp.FundAccount(
 		deps.App.BankKeeper,
 		deps.Ctx(),
@@ -825,7 +825,7 @@ func (s *SuiteFunToken) TestFunTokenInfiniteRecursionERC20() {
 // TestSendERC20WithFee creates a funtoken from a malicious contract which charges a 10% fee on any transfer.
 // Test ensures that after sending ERC20 token to coin and back, all bank coins are burned.
 func (s *SuiteFunToken) TestSendERC20WithFee() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	s.Require().NoError(testapp.FundAccount(
 		deps.App.BankKeeper,
 		deps.Ctx(),
@@ -916,7 +916,7 @@ type MkrMetadata struct {
 }
 
 func (s *SuiteFunToken) TestFindMKRMetadata() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	s.T().Log("Deploy MKR")
 

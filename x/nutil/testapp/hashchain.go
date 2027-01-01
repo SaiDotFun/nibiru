@@ -18,6 +18,7 @@ import (
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
+	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -60,11 +61,53 @@ type HashChain struct {
 // NewHashChain runs InitChain on a fresh in-memory app with numAccounts
 // funded accounts and begins block 1.
 func NewHashChain(numAccounts int) (*HashChain, error) {
-	nibiru := app.NewNibiruApp(
-		log.NewNopLogger(), tmdb.NewMemDB(), nil, true, sims.EmptyAppOptions{},
-		baseapp.SetChainID(HashChainID))
+	return NewHashChainWithDB(tmdb.NewMemDB(), sims.EmptyAppOptions{}, numAccounts)
+}
+
+// NewHashChainWithDB is NewHashChain on a caller-owned database and app
+// options, so another binary can reopen the chain with ResumeHashChain.
+func NewHashChainWithDB(
+	db tmdb.DB, appOpts servertypes.AppOptions, numAccounts int,
+) (*HashChain, error) {
+	c := newHashChain(db, appOpts, numAccounts)
+	stateBytes, err := json.Marshal(c.genesis())
+	if err != nil {
+		return nil, err
+	}
+	c.App.InitChain(abci.RequestInitChain{
+		Time:            HashChainGenesisTime,
+		ChainId:         HashChainID,
+		ConsensusParams: sims.DefaultConsensusParams,
+		AppStateBytes:   stateBytes,
+	})
+	c.beginBlock(1)
+	return c, nil
+}
+
+// ResumeHashChain reopens a database that a HashChain with numAccounts
+// accounts committed to, as a node restart does, and begins the next block.
+// The app may come from a newer binary than the one that wrote the chain.
+func ResumeHashChain(
+	db tmdb.DB, appOpts servertypes.AppOptions, numAccounts int,
+) *HashChain {
+	c := newHashChain(db, appOpts, numAccounts)
+	last := c.App.LastBlockHeight()
+	ctx := c.App.NewUncachedContext(false, tmproto.Header{Height: last})
+	for i := range c.Accounts {
+		if acc := c.App.AccountKeeper.GetAccount(ctx, c.Addr(i)); acc != nil {
+			c.seqs[i] = acc.GetSequence()
+		}
+	}
+	c.beginBlock(last + 1)
+	return c
+}
+
+func newHashChain(
+	db tmdb.DB, appOpts servertypes.AppOptions, numAccounts int,
+) *HashChain {
 	c := &HashChain{
-		App:       nibiru,
+		App: app.NewNibiruApp(log.NewNopLogger(), db, nil, true, appOpts,
+			baseapp.SetChainID(HashChainID)),
 		Validator: ed25519.GenPrivKeyFromSecret([]byte("hashchain validator")),
 		seqs:      make([]uint64, numAccounts),
 		rng:       rand.New(rand.NewSource(1)),
@@ -73,19 +116,7 @@ func NewHashChain(numAccounts int) (*HashChain, error) {
 		c.Accounts = append(c.Accounts, secp256k1.GenPrivKeyFromSecret(
 			[]byte(fmt.Sprintf("hashchain account %d", i))))
 	}
-
-	stateBytes, err := json.Marshal(c.genesis())
-	if err != nil {
-		return nil, err
-	}
-	nibiru.InitChain(abci.RequestInitChain{
-		Time:            HashChainGenesisTime,
-		ChainId:         HashChainID,
-		ConsensusParams: sims.DefaultConsensusParams,
-		AppStateBytes:   stateBytes,
-	})
-	c.beginBlock(1)
-	return c, nil
+	return c
 }
 
 // Addr returns the address of Accounts[i].
