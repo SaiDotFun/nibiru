@@ -1,7 +1,5 @@
 package types
 
-import ()
-
 const (
 	// WasmModuleEventType is stored with any contract TX that returns non empty EventAttributes
 	WasmModuleEventType = "wasm"
@@ -20,8 +18,6 @@ const (
 	EventTypeUpdateContractAdmin    = "update_contract_admin"
 	EventTypeUpdateContractLabel    = "update_contract_label"
 	EventTypeUpdateCodeAccessConfig = "update_code_access_config"
-	EventTypePacketRecv             = "ibc_packet_received"
-	// add new types to IsAcceptedEventOnRecvPacketErrorAck
 
 	EventTypeWasmBlockHookSummary = "wasm_block_hook/summary"
 )
