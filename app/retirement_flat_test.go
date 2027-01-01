@@ -132,8 +132,6 @@ func TestRetirementThenFlatSwitch(t *testing.T) {
 	require.NoError(t, err)
 	wire, err := snap.ToABCI()
 	require.NoError(t, err)
-	// Construct the joining app only after export. The IBC Wasm client
-	// currently keeps the key of the last app constructed in this process.
 	joinHome := t.TempDir()
 	join, closeJoin := openRetiredFlat(t, joinHome, true, false)
 	trusted := flat.LastCommitID()
