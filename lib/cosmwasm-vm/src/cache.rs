@@ -19,7 +19,7 @@ use crate::modules::{
 use crate::parsed_wasm::ParsedWasm;
 use crate::size::Size;
 use crate::static_analysis::has_ibc_entry_points;
-use crate::wasm_backend::{compile, make_compiling_engine};
+use crate::wasm_backend::{compile, make_compiling_engine, make_runtime_engine};
 
 const STATE_DIR: &str = "state";
 // Things related to the state of the blockchain.
@@ -324,41 +324,7 @@ where
             return Ok(());
         }
 
-        // We don't load from the memory cache because we had to create new store here and
-        // serialize/deserialize the artifact to get a full clone. Could be done but adds some code
-        // for a not-so-relevant use case.
-
-        // Try to get module from file system cache
-        if let Some(cached_module) = cache
-            .fs_cache
-            .load(checksum, Some(self.instance_memory_limit))?
-        {
-            cache.stats.hits_fs_cache =
-                cache.stats.hits_fs_cache.saturating_add(1);
-            return cache.pinned_memory_cache.store(checksum, cached_module);
-        }
-
-        // Re-compile from original Wasm bytecode
-        let wasm = self.load_wasm_with_path(&cache.wasm_path, checksum)?;
-        cache.stats.misses = cache.stats.misses.saturating_add(1);
-        {
-            // Module will run with a different engine, so we can set memory limit to None
-            let compiling_engine = make_compiling_engine(None);
-            // This module cannot be executed directly as it was not created with the runtime engine
-            let module = compile(&compiling_engine, &wasm)?;
-            cache.fs_cache.store(checksum, &module)?;
-        }
-
-        // This time we'll hit the file-system cache.
-        let Some(cached_module) = cache
-            .fs_cache
-            .load(checksum, Some(self.instance_memory_limit))?
-        else {
-            return Err(VmError::generic_err(
-                "Can't load module from file system cache after storing it to file system cache (pin)",
-            ));
-        };
-
+        let cached_module = self.load_or_compile(&mut cache, checksum)?;
         cache.pinned_memory_cache.store(checksum, cached_module)
     }
 
@@ -427,58 +393,64 @@ where
             return Ok((module, store));
         }
 
-        // Get module from file system cache
-        if let Some(cached_module) = cache
-            .fs_cache
-            .load(checksum, Some(self.instance_memory_limit))?
-        {
-            cache.stats.hits_fs_cache =
-                cache.stats.hits_fs_cache.saturating_add(1);
+        let cached = self.load_or_compile(&mut cache, checksum)?;
+        // A module larger than the whole cache is not kept, but it still runs.
+        let _ = cache.memory_cache.store(checksum, cached.clone());
+        Ok((cached.module, Store::new(cached.engine)))
+    }
 
-            cache.memory_cache.store(checksum, cached_module.clone())?;
-
-            let CachedModule {
-                module,
-                engine,
-                size_estimate: _,
-            } = cached_module;
-            let store = Store::new(engine);
-            return Ok((module, store));
+    fn load_or_compile(
+        &self,
+        cache: &mut CacheInner,
+        checksum: &Checksum,
+    ) -> VmResult<CachedModule> {
+        let limit = Some(self.instance_memory_limit);
+        match cache.fs_cache.load(checksum, limit) {
+            Ok(Some(cached)) => {
+                cache.stats.hits_fs_cache =
+                    cache.stats.hits_fs_cache.saturating_add(1);
+                return Ok(cached);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Could not load Wasm module {checksum} from disk, compiling it: {err}"
+                );
+            }
         }
 
-        // Re-compile module from wasm
-        //
-        // This is needed for chains that upgrade their node software in a way that changes the module
-        // serialization format. If you do not replay all transactions, previous calls of `store_code`
-        // stored the old module format.
+        // Compile from the original bytecode, for example after a node upgrade
+        // changed the format of the compiled module.
         let wasm = self.load_wasm_with_path(&cache.wasm_path, checksum)?;
         cache.stats.misses = cache.stats.misses.saturating_add(1);
-        {
-            // Module will run with a different engine, so we can set memory limit to None
-            let compiling_engine = make_compiling_engine(None);
-            // This module cannot be executed directly as it was not created with the runtime engine
-            let module = compile(&compiling_engine, &wasm)?;
-            cache.fs_cache.store(checksum, &module)?;
+        let compiled = compile_module(&wasm)?;
+        let reload = cache
+            .fs_cache
+            .store(checksum, &compiled)
+            .and_then(|_| cache.fs_cache.load(checksum, limit));
+        match reload {
+            Ok(Some(cached)) => return Ok(cached),
+            Ok(None) => {}
+            Err(err) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Could not cache Wasm module {checksum} on disk, using memory: {err}"
+                );
+            }
         }
 
-        // This time we'll hit the file-system cache.
-        let Some(cached_module) = cache
-            .fs_cache
-            .load(checksum, Some(self.instance_memory_limit))?
-        else {
-            return Err(VmError::generic_err(
-                "Can't load module from file system cache after storing it to file system cache (get_module)",
-            ));
-        };
-        cache.memory_cache.store(checksum, cached_module.clone())?;
-
-        let CachedModule {
+        // Only the runtime engine enforces the instance memory limit.
+        let bytes = compiled.serialize()?;
+        let size_estimate = bytes.len() + crate::modules::engine_size_estimate();
+        let engine = make_runtime_engine(limit);
+        // Safety: these bytes came directly from our compiler in this call.
+        let module = unsafe { Module::deserialize(&engine, bytes)? };
+        Ok(CachedModule {
             module,
             engine,
-            size_estimate: _,
-        } = cached_module;
-        let store = Store::new(engine);
-        Ok((module, store))
+            size_estimate,
+        })
     }
 }
 
@@ -599,7 +571,7 @@ mod tests {
     use crate::testing::{
         mock_backend, mock_env, mock_info, MockApi, MockQuerier, MockStorage,
     };
-    use nibiru_std::cw::{coins, Empty};
+    use nibiru_std::cw::{coins, Empty, Response};
     use std::fs::{create_dir_all, remove_dir_all, OpenOptions};
     use std::io::Write;
     use tempfile::TempDir;
@@ -650,7 +622,8 @@ mod tests {
     /// Takes an instance and executes it
     fn test_hackatom_instance_execution<A, S, Q>(
         instance: &mut Instance<A, S, Q>,
-    ) where
+    ) -> Response
+    where
         A: BackendApi + 'static,
         S: Storage + 'static,
         Q: Querier + 'static,
@@ -676,6 +649,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(response.messages.len(), 1);
+        response
     }
 
     #[test]
@@ -1625,6 +1599,60 @@ mod tests {
         // unpin non existent id has no effect
         let non_id = Checksum::generate(b"non_existent");
         cache.unpin(&non_id).unwrap();
+    }
+
+    #[test]
+    fn unwritable_module_cache_preserves_result_and_gas() {
+        let run = |writable: bool, pin: bool| {
+            let options = make_testing_options();
+            let modules = options.base_dir.join(CACHE_DIR).join(MODULES_DIR);
+            let cache: Cache<MockApi, MockStorage, MockQuerier> =
+                unsafe { Cache::new(options).unwrap() };
+            let checksum = cache.store_code(CONTRACT, true, true).unwrap();
+            if !writable {
+                // A file in place of the folder fails reads and writes, also as root.
+                remove_dir_all(&modules).unwrap();
+                std::fs::write(&modules, b"").unwrap();
+            }
+            if pin {
+                cache.pin(&checksum).unwrap();
+            }
+            let mut instance = cache
+                .get_instance(&checksum, mock_backend(&[]), TESTING_OPTIONS)
+                .unwrap();
+            assert_eq!(cache.stats().hits_pinned_memory_cache, u32::from(pin));
+            if !pin {
+                // The next call uses the module in memory and does not compile again.
+                cache
+                    .get_instance(&checksum, mock_backend(&[]), TESTING_OPTIONS)
+                    .unwrap();
+                assert_eq!(cache.stats().hits_memory_cache, 1);
+            }
+            let result = test_hackatom_instance_execution(&mut instance);
+            let gas_left = instance.get_gas_left();
+            assert!(instance.allocate(TESTING_MEMORY_LIMIT.0 + 1).is_err());
+            (result, gas_left)
+        };
+        let expected = run(true, false);
+        assert_eq!(run(false, false), expected);
+        assert_eq!(run(false, true), expected);
+    }
+
+    #[test]
+    fn module_larger_than_memory_cache_still_runs() {
+        let run = |memory_cache_size: Size| {
+            let mut options = make_testing_options();
+            options.memory_cache_size = memory_cache_size;
+            let cache: Cache<MockApi, MockStorage, MockQuerier> =
+                unsafe { Cache::new(options).unwrap() };
+            let checksum = cache.store_code(CONTRACT, true, true).unwrap();
+            let mut instance = cache
+                .get_instance(&checksum, mock_backend(&[]), TESTING_OPTIONS)
+                .unwrap();
+            let result = test_hackatom_instance_execution(&mut instance);
+            (result, instance.get_gas_left())
+        };
+        assert_eq!(run(Size::kibi(1)), run(TESTING_MEMORY_CACHE_SIZE));
     }
 
     #[test]

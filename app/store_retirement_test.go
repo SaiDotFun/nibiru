@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"slices"
 	"testing"
 
 	tmdb "github.com/cometbft/cometbft-db"
@@ -23,29 +24,45 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
-// Exercise application startup with synthetic legacy trees. This deliberately
-// stops below ABCI. No production upgrade declares this layout change.
+// Exercise the IAVL retirement and snapshot controls without selecting a public chain.
+func useIAVLRetirement(t *testing.T) {
+	t.Helper()
+	saved := app.Upgrades
+	t.Cleanup(func() { app.Upgrades = saved })
+	app.Upgrades = slices.Clone(saved)
+	for i, u := range app.Upgrades {
+		if u.UpgradeName == upgrades.Upgrade3_0_0.UpgradeName {
+			app.Upgrades[i].FlatStore = nil
+		}
+	}
+}
+
+func retirementOptions(home string) sims.AppOptionsMap {
+	return sims.AppOptionsMap{flags.FlagHome: home, flags.FlagChainID: "retirement-test"}
+}
+
 func TestInertStoreRetirement(t *testing.T) {
+	useIAVLRetirement(t)
 	db := tmdb.NewMemDB()
-	opts := sims.AppOptionsMap{flags.FlagHome: t.TempDir()}
+	opts := retirementOptions(t.TempDir())
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
-	plan := upgrades.Upgrade2_27_0
+	plan := upgrades.Upgrade3_0_0
 	names := plan.StoreUpgrades.Deleted
-	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant"}, names)
-	previous := app.Upgrades
-	defer func() { app.Upgrades = previous }()
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "08-wasm", "capability", "ibc", "icacontroller", "icahost", "transfer", "crisis", "oracle"}, names)
 	// Copying this plan's keys into an unrelated upgrade must not authorize detachment.
 	other := upgrades.NewVanillaUpgrade("unrelated")
 	other.StoreUpgrades.Deleted = names
 	alias := plan
 	alias.UpgradeName = "other-version"
-	app.Upgrades = append([]upgrades.Upgrade{other, alias}, previous...)
+	app.Upgrades = append([]upgrades.Upgrade{other, alias}, app.Upgrades...)
 
 	before := open(false)
 	ms := before.CommitMultiStore().(*rootmulti.Store)
+	for _, name := range (upgrades.Handler_v3_0{}).RetiredModuleNames() {
+		require.NotContains(t, before.ModuleManager.Modules, name)
+	}
 	for _, name := range names {
 		require.Nil(t, before.GetKey(name))
-		require.NotContains(t, before.ModuleManager.Modules, name)
 		ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
 	}
 	require.NoError(t, before.LoadLatestVersion())
@@ -88,7 +105,9 @@ func TestInertStoreRetirement(t *testing.T) {
 		require.Nil(t, current.GetStoreByName(name))
 		require.Nil(t, after.GetStoreByName(name))
 	}
-	require.True(t, restarted.BankKeeper.BlockedAddr(authtypes.NewModuleAddress("feeibc")))
+	for _, name := range []string{"feeibc", "transfer", "interchainaccounts", "oracle"} {
+		require.True(t, restarted.BankKeeper.BlockedAddr(authtypes.NewModuleAddress(name)), name)
+	}
 	require.Equal(t, []byte("fixture"), after.GetStoreByName("bank").(storetypes.KVStore).Get(key))
 	require.Equal(t, current.WorkingHash(), after.Commit().Hash)
 }
@@ -114,8 +133,9 @@ func TestDisabledAuthzRoutesWithoutStore(t *testing.T) {
 }
 
 func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
-	retirement := upgrades.Handler_v2_27{}
-	plan := upgrades.Upgrade2_27_0
+	useIAVLRetirement(t)
+	retirement := upgrades.Handler_v3_0{}
+	plan := upgrades.Upgrade3_0_0
 	for _, tc := range []struct {
 		name        string
 		stores      []string
@@ -123,13 +143,13 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 		want        string
 	}{
 		{"all stores absent", nil, false, "incomplete store retirement layout"},
-		{"missing store", []string{"authz", "devgas", "feeibc"}, false, "incomplete store retirement layout"},
+		{"missing ICA host store", slices.DeleteFunc(retirement.RetiredStoreNames(), func(s string) bool { return s == "icahost" }), false, "incomplete store retirement layout"},
 		{"extra store", append(retirement.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
 		{"unexpected fee state", retirement.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := tmdb.NewMemDB()
-			opts := sims.NewAppOptionsWithFlagHome(t.TempDir())
+			opts := retirementOptions(t.TempDir())
 			open := func() *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, false, opts) }
 			before := open()
 			ms := before.CommitMultiStore().(*rootmulti.Store)

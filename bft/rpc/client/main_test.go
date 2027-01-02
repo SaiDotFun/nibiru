@@ -1,7 +1,9 @@
 package client_test
 
 import (
+	"context"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,29 @@ import (
 )
 
 var node *nm.Node
+
+// holdTxs keeps transactions out of the blocks of the shared node.
+var holdTxs atomic.Bool
+
+// holdApp is a kvstore that proposes empty blocks while holdTxs is set.
+type holdApp struct {
+	*kvstore.Application
+}
+
+func (app holdApp) PrepareProposal(ctx context.Context, req *abci.RequestPrepareProposal) (*abci.ResponsePrepareProposal, error) {
+	if holdTxs.Load() {
+		return &abci.ResponsePrepareProposal{}, nil
+	}
+	return app.Application.PrepareProposal(ctx, req)
+}
+
+// holdMempool keeps new transactions in the mempool until the test ends, so
+// that the test can read them there. Call it before the test adds one.
+func holdMempool(t *testing.T) {
+	t.Helper()
+	holdTxs.Store(true)
+	t.Cleanup(func() { holdTxs.Store(false) })
+}
 
 // startNode starts a node that waits longer than the usual test timeout of 40 ms
 // for its own proposal. Before a proposal is complete, the node syncs several
@@ -33,7 +58,7 @@ func TestMain(m *testing.M) {
 	app := kvstore.NewPersistentApplication(dir)
 	// If testing block event generation
 	// app.SetGenBlockEvents() // needs to be called here (see TestBlockSearch in rpc_test.go)
-	node = startNode(app)
+	node = startNode(holdApp{app})
 
 	code := m.Run()
 

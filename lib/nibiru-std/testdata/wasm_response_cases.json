@@ -1,0 +1,44 @@
+{
+  "events": [
+    {"name": "root: plain attributes", "path": "root", "attributes": [["a", "1"], ["b", "2"]], "want_attributes": [["a", "1"], ["b", "2"]]},
+    {"name": "root: whitespace is trimmed", "path": "root", "attributes": [["  my key ", "\tv\n"]], "want_attributes": [["my key", "v"]]},
+    {"name": "root: a repeated key keeps its position and last value", "path": "root", "attributes": [[" x ", "1"], ["y", "2"], ["x", "3"]], "want_attributes": [["x", "3"], ["y", "2"]]},
+    {"name": "root: empty value", "path": "root", "attributes": [["market_indices", ""]], "error": "Empty attribute value. Key: market_indices"},
+    {"name": "root: blank value", "path": "root", "attributes": [["k", " \t"]], "error": "Empty attribute value. Key: k"},
+    {"name": "root: blank value is not hidden by a later one", "path": "root", "attributes": [["k", " "], ["k", "v"]], "error": "Empty attribute value. Key: k"},
+    {"name": "root: empty key", "path": "root", "attributes": [["", "v"]], "error": "Empty attribute key. Value: v"},
+    {"name": "root: blank key", "path": "root", "attributes": [["\n\n", "v"]], "error": "Empty attribute key. Value: v"},
+    {"name": "root: reserved key after trimming", "path": "root", "attributes": [[" _k", "v"]], "error": "Attribute key starts with reserved prefix _: '_k'"},
+    {"name": "custom: plain attributes", "path": "custom", "type": "foo", "attributes": [["a", "1"], ["b", "2"]], "want_attributes": [["a", "1"], ["b", "2"]], "want_type": "foo"},
+    {"name": "custom: whitespace is trimmed", "path": "custom", "type": "foo", "attributes": [["  my key ", "\tv\n"]], "want_attributes": [["my key", "v"]], "want_type": "foo"},
+    {"name": "custom: a repeated key keeps its position and last value", "path": "custom", "type": "foo", "attributes": [[" x ", "1"], ["y", "2"], ["x", "3"]], "want_attributes": [["x", "3"], ["y", "2"]], "want_type": "foo"},
+    {"name": "custom: empty value", "path": "custom", "type": "foo", "attributes": [["market_indices", ""]], "error": "Empty attribute value. Key: market_indices"},
+    {"name": "custom: blank value", "path": "custom", "type": "foo", "attributes": [["k", " \t"]], "error": "Empty attribute value. Key: k"},
+    {"name": "custom: blank value is not hidden by a later one", "path": "custom", "type": "foo", "attributes": [["k", " "], ["k", "v"]], "error": "Empty attribute value. Key: k"},
+    {"name": "custom: empty key", "path": "custom", "type": "foo", "attributes": [["", "v"]], "error": "Empty attribute key. Value: v"},
+    {"name": "custom: blank key", "path": "custom", "type": "foo", "attributes": [["\n\n", "v"]], "error": "Empty attribute key. Value: v"},
+    {"name": "custom: reserved key after trimming", "path": "custom", "type": "foo", "attributes": [[" _k", "v"]], "error": "Attribute key starts with reserved prefix _: '_k'"},
+    {"name": "custom: no attributes", "path": "custom", "type": "foo", "attributes": [], "want_attributes": [], "want_type": "foo"},
+    {"name": "custom: type is trimmed", "path": "custom", "type": "  food\n", "attributes": [["k", "v"]], "want_attributes": [["k", "v"]], "want_type": "food"},
+    {"name": "custom: empty type", "path": "custom", "type": "", "attributes": [], "error": "Event type too short: ''"},
+    {"name": "custom: one letter type", "path": "custom", "type": "a", "attributes": [], "error": "Event type too short: 'a'"},
+    {"name": "custom: two letter type", "path": "custom", "type": "ab", "attributes": [], "error": "Event type too short: 'ab'"},
+    {"name": "custom: short type after trimming", "path": "custom", "type": " ab ", "attributes": [], "error": "Event type too short: 'ab'"}
+  ],
+  "reply_events": [
+    {"name": "bank: no events", "message": "bank", "want": []},
+    {"name": "execute: attributes are sorted by key", "message": "execute", "attributes": [["b", "1"], ["a", "2"], ["B", "3"]], "want": [
+      ["execute", [["_contract_address", "{contract}"]]],
+      ["wasm", [["B", "3"], ["_contract_address", "{contract}"], ["a", "2"], ["b", "1"]]]
+    ]}
+  ],
+  "redacted_errors": [
+    {"failure": "instantiate", "error": "codespace: wasm, code: 4"},
+    {"failure": "execute", "error": "codespace: wasm, code: 5"},
+    {"failure": "query", "error": "codespace: wasm, code: 9"},
+    {"failure": "migrate", "error": "codespace: wasm, code: 11"},
+    {"failure": "event", "error": "codespace: wasm, code: 21"},
+    {"failure": "missing contract", "error": "codespace: wasm, code: 22"},
+    {"failure": "missing code", "error": "codespace: wasm, code: 28"}
+  ]
+}

@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "wasmvm"
-version = "1.5.10-nibiru.1"
+version = "1.6.0"
 dependencies = [
  "cbindgen",
  "cosmwasm-vm",

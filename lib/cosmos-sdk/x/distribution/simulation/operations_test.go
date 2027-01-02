@@ -11,9 +11,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
@@ -225,7 +223,7 @@ type SimTestSuite struct {
 	suite.Suite
 
 	ctx         sdk.Context
-	app         *runtime.App
+	app         *sdkapp.App
 	genesisVals []stakingtypes.Validator
 
 	txConfig      client.TxConfig
@@ -237,29 +235,10 @@ type SimTestSuite struct {
 }
 
 func (suite *SimTestSuite) SetupTest() {
-	var (
-		appBuilder *runtime.AppBuilder
-		err        error
-	)
-	suite.app, err = simtestutil.Setup(configurator.NewAppConfig(
-		configurator.AuthModule(),
-		configurator.ParamsModule(),
-		configurator.BankModule(),
-		configurator.StakingModule(),
-		configurator.TxModule(),
-		configurator.ConsensusModule(),
-		configurator.DistributionModule(),
-	), &suite.accountKeeper,
-		&suite.bankKeeper,
-		&suite.cdc,
-		&appBuilder,
-		&suite.stakingKeeper,
-		&suite.distrKeeper,
-		&suite.txConfig,
-	)
-
-	suite.NoError(err)
-
+	app := sdkapp.New(suite.T())
+	suite.app = app
+	suite.accountKeeper, suite.bankKeeper, suite.cdc = app.AccountKeeper, app.BankKeeper, app.Codec
+	suite.stakingKeeper, suite.distrKeeper, suite.txConfig = app.StakingKeeper, app.DistrKeeper, app.TxConfig
 	suite.ctx = suite.app.NewContext(false, tmproto.Header{})
 
 	genesisVals := suite.stakingKeeper.GetAllValidators(suite.ctx)

@@ -1,8 +1,12 @@
 package pubsub
 
 import (
+	"bytes"
+	"fmt"
 	"log"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
+	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	rpccore "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
@@ -53,7 +58,7 @@ func TestPubsub(t *testing.T) {
 }
 
 func (s *SuitePubsub) TestAddTopic() {
-	q := NewEventBus()
+	q := NewEventBus(cmtlog.NewNopLogger())
 	// dummy vars
 	topicA := "guard"
 	topicB := "cream"
@@ -68,7 +73,7 @@ func (s *SuitePubsub) TestAddTopic() {
 }
 
 func (s *SuitePubsub) TestSubscribe() {
-	q := NewEventBus()
+	q := NewEventBus(cmtlog.NewNopLogger())
 
 	// dummy vars
 	topicA := "0xfoo"
@@ -133,7 +138,7 @@ func (s *SuitePubsub) TestSubscribe() {
 func (s *SuitePubsub) TestConcurrentSubscribeAndPublish() {
 	var (
 		wg        sync.WaitGroup
-		eb        = NewEventBus()
+		eb        = NewEventBus(cmtlog.NewNopLogger())
 		topicName = "topic-name"
 		topicCh   = make(chan rpccore.ResultEvent)
 		runsCount = 5
@@ -155,4 +160,68 @@ func (s *SuitePubsub) TestConcurrentSubscribeAndPublish() {
 	}()
 
 	wg.Wait()
+}
+
+// numbered returns an event that can be told apart from others.
+func numbered(i int) rpccore.ResultEvent {
+	return rpccore.ResultEvent{Query: strconv.Itoa(i)}
+}
+
+func (s *SuitePubsub) TestBurst() {
+	var logged bytes.Buffer
+	bus := NewEventBus(cmtlog.NewTMLogger(&logged)).(*memEventBus)
+	src := make(chan rpccore.ResultEvent)
+	s.Require().NoError(bus.AddTopic("txs", src))
+	events, _, err := bus.Subscribe("txs")
+	s.Require().NoError(err)
+
+	// Nobody reads yet. The publisher takes all events, also those over the limit.
+	const over = 3
+	for i := range subscriberBuffer + over {
+		select {
+		case src <- numbered(i):
+		case <-time.After(10 * time.Second):
+			s.Require().Fail("the publisher is blocked")
+		}
+	}
+	s.Require().Eventually(func() bool {
+		bus.subscribersMux.Lock()
+		defer bus.subscribersMux.Unlock()
+		for _, sub := range bus.subscribers["txs"] {
+			return sub.dropped == over
+		}
+		return false
+	}, 10*time.Second, time.Millisecond)
+	for i := range subscriberBuffer {
+		s.Require().Equal(numbered(i), <-events)
+	}
+	last := numbered(subscriberBuffer + over)
+	src <- last
+	s.Require().Equal(last, <-events)
+
+	close(src)
+	_, open := <-events // closed by the publisher, which has then stopped logging
+	s.Require().False(open)
+	s.Require().Equal(1, strings.Count(logged.String(), "event subscriber is full, dropping events"))
+	s.Require().Contains(logged.String(), fmt.Sprintf("events=%d", over))
+}
+
+// A topic that is added again right after its removal keeps its subscribers.
+func (s *SuitePubsub) TestAddTopicAfterRemove() {
+	bus := NewEventBus(cmtlog.NewNopLogger())
+	for i := range 200 {
+		src := make(chan rpccore.ResultEvent)
+		s.Require().NoError(bus.AddTopic("txs", src))
+		events, _, err := bus.Subscribe("txs")
+		s.Require().NoError(err)
+		src <- numbered(i)
+		event, open := <-events
+		s.Require().True(open, "closed by the removal of the earlier topic")
+		s.Require().Equal(numbered(i), event)
+
+		bus.RemoveTopic("txs")
+		close(src)
+		_, open = <-events
+		s.Require().False(open)
+	}
 }

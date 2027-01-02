@@ -7,6 +7,7 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
@@ -144,9 +145,29 @@ type CacheMultiStore interface {
 	Copy() CacheMultiStore // Returns a deep copy of the CacheMultiStore
 }
 
+// CommitInfoStore records each block's header time with its commit and serves it
+// back. Historical queries take their block time from it, so CommitMultiStore
+// requires it instead of leaving it to an optional type assertion.
+type CommitInfoStore interface {
+	// SetCommitHeader sets the header of the block the next Commit persists.
+	SetCommitHeader(header cmtproto.Header)
+
+	// GetCommitInfo returns the commit info of a retained height, with
+	// Timestamp equal to the time of the header set before that commit.
+	GetCommitInfo(version int64) (*CommitInfo, error)
+}
+
+// HeightPruner is a store that can delete chosen past heights on request.
+type HeightPruner interface {
+	// PruneStores deletes pruningHeights. With clearPruningManager it also
+	// deletes the heights the store itself has queued.
+	PruneStores(clearPruningManager bool, pruningHeights []int64) error
+}
+
 // CommitMultiStore is an interface for a MultiStore without cache capabilities.
 type CommitMultiStore interface {
 	Committer
+	CommitInfoStore
 	MultiStore
 	snapshottypes.Snapshotter
 

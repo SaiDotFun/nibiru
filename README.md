@@ -153,7 +153,7 @@ Usage instructions for the `nibiru` CLI are available at [nibiru.fi/docs/dev/cli
 <details>
 <summary>[Recommended minimum specs to run a full node]</summary>
 
-- 2CPU, 4GB RAM, 100GB SSD
+- [Mainnet hardware requirements](https://nibiru.fi/docs/run-nodes/full-nodes/full-node-mainnet#minimum-hardware-requirements): 4 CPUs, 16 GB of RAM and a 1 TB SSD.
 - Unix system: MacOS or Ubuntu 18+
 
 </details>

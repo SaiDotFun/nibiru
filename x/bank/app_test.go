@@ -9,24 +9,15 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
-	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
-	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 
 	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 	"github.com/NibiruChain/nibiru/v2/x/bank/testutil"
@@ -95,45 +86,17 @@ var (
 type suite struct {
 	BankKeeper    bankkeeper.Keeper
 	AccountKeeper types.AccountKeeper
-	App           *runtime.App
+	App           *sdkapp.App
 }
 
-// createTestSuite registers governance explicitly before loading stores and
-// genesis. Bank authority tests require its module account and proposal message
-// decoder, which are no longer installed by governance depinject providers.
 func createTestSuite(t *testing.T, genesisAccounts []authtypes.GenesisAccount) suite {
-	res := suite{}
-
 	var genAccounts []simtestutil.GenesisAccount
 	for _, acc := range genesisAccounts {
 		genAccounts = append(genAccounts, simtestutil.GenesisAccount{GenesisAccount: acc})
 	}
 
-	startupCfg := simtestutil.DefaultStartUpConfig()
-	startupCfg.GenesisAccounts = genAccounts
-	var cdc codec.Codec
-	var accounts authkeeper.AccountKeeper
-	var staking *stakingkeeper.Keeper
-	startupCfg.InitApp = func(app *runtime.App) error {
-		_, err := configurator.RegisterGovModule(app, cdc, accounts, res.BankKeeper, staking)
-		return err
-	}
-
-	app, err := simtestutil.SetupWithConfiguration(configurator.NewAppConfig(
-		configurator.ParamsModule(),
-		configurator.AuthModule(),
-		configurator.StakingModule(),
-		configurator.TxModule(),
-		configurator.ConsensusModule(),
-		configurator.BankModule(),
-		configurator.GovModule(),
-	),
-		startupCfg, &res.BankKeeper, &res.AccountKeeper, &cdc, &accounts, &staking)
-
-	res.App = app
-
-	require.NoError(t, err)
-	return res
+	app := sdkapp.NewWithConfig(t, sdkapp.Config{GenesisAccounts: genAccounts, NibiruBank: true})
+	return suite{App: app, AccountKeeper: app.AccountKeeper, BankKeeper: app.NibiruBankKeeper}
 }
 
 // CheckBalance checks the balance of an account.

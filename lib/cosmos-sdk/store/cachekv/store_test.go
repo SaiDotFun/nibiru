@@ -685,3 +685,41 @@ func BenchmarkCacheKVStoreGetKeyFound(b *testing.B) {
 		st.Get([]byte{byte((i & 0xFF0000) >> 16), byte((i & 0xFF00) >> 8), byte(i & 0xFF)})
 	}
 }
+
+func TestCacheCopyBeforeAndAfterIteration(t *testing.T) {
+	mem := dbadapter.Store{DB: dbm.NewMemDB()}
+	s := cachekv.NewStore(mem)
+	a, b := []byte("a"), []byte("b")
+	mem.Set(a, []byte("parent"))
+	s.Write()
+	empty := s.Copy()
+	s.Set(b, []byte("changed"))
+	s.Delete(a)
+	before := s.Copy()
+	check := func(store types.CacheKVStore) {
+		t.Helper()
+		it := store.ReverseIterator(nil, nil)
+		defer it.Close()
+		require.True(t, it.Valid())
+		require.Equal(t, b, it.Key())
+		require.Equal(t, "changed", string(it.Value()))
+		it.Next()
+		require.False(t, it.Valid())
+	}
+	require.Equal(t, "parent", string(empty.Get(a)))
+	require.Nil(t, empty.Get(b))
+	check(s)
+	after := s.Copy()
+	s.Set(a, []byte("later"))
+	s.Delete(b)
+	s.Write()
+	check(before)
+	check(after)
+	require.Equal(t, "later", string(mem.Get(a)))
+	require.Nil(t, mem.Get(b))
+	s.Set(b, []byte("again"))
+	it := s.Iterator(b, nil)
+	defer it.Close()
+	require.True(t, it.Valid())
+	require.Equal(t, "again", string(it.Value()))
+}
