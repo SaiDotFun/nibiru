@@ -1,5 +1,10 @@
 # End-to-End Tests
 
+The PR network runs four validators on PebbleDB and validator02 on GoLevelDB.
+The upgrade network keeps GoLevelDB across the v0.37.18 restart. Both
+binaries in the local image include the pebbledb build tag.
+
+
 Spins up and tests CometBFT networks in Docker Compose based on a testnet manifest. To run the CI testnet:
 
 ```sh

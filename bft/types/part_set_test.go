@@ -113,10 +113,10 @@ func TestPartSetHeaderValidateBasic(t *testing.T) {
 		{"Good PartSet", func(psHeader *PartSetHeader) {}, false},
 		{"Invalid Hash", func(psHeader *PartSetHeader) { psHeader.Hash = make([]byte, 1) }, true},
 	}
+	data := cmtrand.Bytes(testPartSize * 100)
 	for _, tc := range testCases {
 
 		t.Run(tc.testName, func(t *testing.T) {
-			data := cmtrand.Bytes(testPartSize * 100)
 			ps := NewPartSetFromData(data, testPartSize)
 			psHeader := ps.Header()
 			tc.malleatePartSetHeader(&psHeader)
@@ -158,10 +158,10 @@ func TestPart_ValidateBasic(t *testing.T) {
 		}, true},
 	}
 
+	data := cmtrand.Bytes(testPartSize * 100)
 	for _, tc := range testCases {
 
 		t.Run(tc.testName, func(t *testing.T) {
-			data := cmtrand.Bytes(testPartSize * 100)
 			ps := NewPartSetFromData(data, testPartSize)
 			part := ps.GetPart(0)
 			tc.malleatePart(part)

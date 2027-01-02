@@ -16,8 +16,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	cryptocodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/codec"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
@@ -27,7 +26,6 @@ import (
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/simulation"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
@@ -40,7 +38,7 @@ type SimTestSuite struct {
 	r        *rand.Rand
 	accounts []simtypes.Account
 
-	app               *runtime.App
+	app               *sdkapp.App
 	legacyAmino       *codec.LegacyAmino
 	codec             codec.Codec
 	interfaceRegistry codectypes.InterfaceRegistry
@@ -69,23 +67,12 @@ func (suite *SimTestSuite) SetupTest() {
 		return cmttypes.NewValidatorSet([]*cmttypes.Validator{validator}), nil
 	}
 
-	startupCfg := simtestutil.DefaultStartUpConfig()
-	startupCfg.ValidatorSet = createValidator
-
-	app, err := simtestutil.SetupWithConfiguration(
-		testutil.AppConfig,
-		startupCfg,
-		&suite.legacyAmino,
-		&suite.codec,
-		&suite.interfaceRegistry,
-		&suite.accountKeeper,
-		&suite.bankKeeper,
-		&suite.stakingKeeper,
-		&suite.slashingKeeper,
-		&suite.distrKeeper,
-	)
-
+	vals, err := createValidator()
 	suite.Require().NoError(err)
+	app := sdkapp.NewWithConfig(suite.T(), sdkapp.Config{ValidatorSet: vals})
+	suite.legacyAmino, suite.codec, suite.interfaceRegistry = app.Amino, app.Codec, app.InterfaceRegistry
+	suite.accountKeeper, suite.bankKeeper = app.AccountKeeper, app.BankKeeper
+	suite.stakingKeeper, suite.slashingKeeper, suite.distrKeeper = app.StakingKeeper, app.SlashingKeeper, app.DistrKeeper
 	suite.app = app
 	suite.ctx = app.NewContext(false, tmproto.Header{})
 

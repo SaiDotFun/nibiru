@@ -15,7 +15,6 @@ import (
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
@@ -133,29 +132,9 @@ func WALWithNBlocks(t *testing.T, numBlocks int, config *cfg.Config) (data []byt
 	return b.Bytes(), nil
 }
 
-func randPort() int {
-	// returns between base and base + spread
-	base, spread := 20000, 20000
-	return base + cmtrand.Intn(spread)
-}
-
-func makeAddrs() (string, string, string) {
-	start := randPort()
-	return fmt.Sprintf("tcp://127.0.0.1:%d", start),
-		fmt.Sprintf("tcp://127.0.0.1:%d", start+1),
-		fmt.Sprintf("tcp://127.0.0.1:%d", start+2)
-}
-
 // getConfig returns a config for test cases
 func getConfig(t *testing.T) *cfg.Config {
-	c := test.ResetTestRoot(t.Name())
-
-	// and we use random ports to run in parallel
-	cmt, rpc, grpc := makeAddrs()
-	c.P2P.ListenAddress = cmt
-	c.RPC.ListenAddress = rpc
-	c.RPC.GRPCListenAddress = grpc
-	return c
+	return test.ResetTestRoot(t.Name())
 }
 
 // byteBufferWAL is a WAL which writes all msgs to a byte buffer. Writing stops

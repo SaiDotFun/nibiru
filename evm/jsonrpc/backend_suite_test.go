@@ -2,9 +2,7 @@ package jsonrpc_test
 
 import (
 	"crypto/ecdsa"
-	"fmt"
 	"math/big"
-	"sync"
 	"testing"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
@@ -15,8 +13,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-
-	bankcli "github.com/NibiruChain/nibiru/v2/x/bank/client/cli"
 
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
 
@@ -36,26 +32,30 @@ import (
 
 func Test(t *testing.T) {
 	suite.Run(t, new(Suite))
-	suite.Run(t, new(BackendSuite))
-	suite.Run(t, new(NodeSuite))
+	// Both suites sign with their own accounts, so they can share blocks.
+	t.Run("BackendSuite", func(t *testing.T) {
+		t.Parallel()
+		suite.Run(t, new(BackendSuite))
+	})
+	t.Run("NodeSuite", func(t *testing.T) {
+		t.Parallel()
+		suite.Run(t, new(NodeSuite))
+	})
 }
 
 type BackendSuite struct {
 	testutil.LogRoutingSuite
 
-	cli localnet.CLI
+	cli       localnet.CLI // signs as the shared validator
+	cosmosCLI localnet.CLI // signs Cosmos txs that need no special authority
 
 	evmSenderPrivateKey *ecdsa.PrivateKey
 	evmSenderEthAddr    gethcommon.Address
-	evmSenderNibiAddr   sdk.AccAddress
 	backend             *jsonrpc.Backend
 	ethChainID          *big.Int
 	SuccessfulTxs       map[string]SuccessfulTx
 	accInfo             accInfoFixture
 }
-
-// testMutex is used to synchronize the tests which are broadcasting transactions concurrently
-var testMutex sync.Mutex
 
 var (
 	recipient    = evmtest.NewEthPrivAcc().EthAddr
@@ -83,71 +83,46 @@ func (s *BackendSuite) SetupSuite() {
 	s.backend = localnetCLI.EthRpcBackend
 	s.ethChainID = appconst.GetEthChainID(localnet.ChainID)
 	s.SuccessfulTxs = make(map[string]SuccessfulTx)
-	s.Require().NoError(s.cli.WaitForNextBlock())
 
-	testAccPrivateKey, _ := crypto.GenerateKey()
-	s.evmSenderPrivateKey = testAccPrivateKey
-	s.evmSenderEthAddr = crypto.PubkeyToAddress(testAccPrivateKey.PublicKey)
-	recipient = evmtest.NewEthPrivAcc().EthAddr
-	s.T().Logf("SetupSuite: Funding `s.evmSenderEthAddr`: %s", s.evmSenderEthAddr.Hex())
-	s.evmSenderNibiAddr = eth.EthAddrToNibiruAddr(s.evmSenderEthAddr)
-	funds := sdk.NewCoins(sdk.NewInt64Coin(eth.EthBaseDenom, 100_000_000))
-
-	txResp, err := s.cli.ExecTxCmd(
-		bankcli.NewTxCmd(),
-		[]string{"send", localnet.KeyName, s.evmSenderNibiAddr.String(), funds.String()},
-	)
+	// One account signs EVM txs and the other Cosmos txs, so neither has to
+	// track the other's nonce. Creating a FunToken costs 10,000 NIBI.
+	accounts, err := s.cli.NewAccounts(2, sdk.NewCoins(sdk.NewInt64Coin(eth.EthBaseDenom, 100_000_000_000)))
 	s.Require().NoError(err)
-	s.Require().NotNil(txResp.TxHash)
-	s.Require().NoError(s.cli.WaitForNextBlock())
-	s.T().Logf(
-		"s.evmSenderEthAddr: %s, funds: %s, localnet validator: %s",
-		s.evmSenderEthAddr, funds, s.cli.FromAddr,
-	)
+	s.cosmosCLI = accounts[1]
+	s.evmSenderEthAddr = accounts[0].Account.EthAddr
+	s.evmSenderPrivateKey, err = accounts[0].Account.PrivKey.ToECDSA()
+	s.Require().NoError(err)
+	recipient = evmtest.NewEthPrivAcc().EthAddr
 
-	recipientBalanceBeforeHeight, err := s.cli.LatestHeight()
+	// The transfer below is not sent yet, so it lands after this height.
+	heightBeforeTransfer, err := s.cli.LatestHeight()
 	s.Require().NoError(err)
 	s.accInfo = accInfoFixture{
 		Recipient:                     recipient,
 		UnusedAddress:                 evmtest.NewEthPrivAcc().EthAddr,
-		RecipientBalanceBeforeBlock:   rpc.NewBlockNumber(big.NewInt(recipientBalanceBeforeHeight)),
+		RecipientBalanceBeforeBlock:   rpc.NewBlockNumber(big.NewInt(heightBeforeTransfer)),
 		ExpectedERC20InitialSupplyWei: erc20InitialSupplyWei(),
 	}
 
-	transferTxHash := s.SendNibiViaEthTransfer(recipient, amountToSend, true /*waitForNextBlock*/)
-	s.T().Logf("SetupSuite: Send Transfer TX and use the results in the tests\ntransfer tx hash: %s", transferTxHash.Hex())
-	{
-		blockNumber, blockHash, txReceipt, err := WaitForReceipt(s, transferTxHash)
-		s.NotNil(blockNumber, "expect block number")
-		s.NotNil(blockHash, "expect block hash")
-		s.Require().NotNil(txReceipt)
+	transfer, deploy, contract := s.transferAndDeploy(recipient)
+	for _, pending := range []struct {
+		name string
+		hash gethcommon.Hash
+	}{{"transfer", transfer}, {"deployContract", deploy}} {
+		blockNumber, blockHash, receipt, err := WaitForReceipt(s, pending.hash)
 		s.Require().NoError(err)
-		s.Require().Equal(transferTxHash, txReceipt.TxHash)
+		s.Require().NotNil(blockNumber)
+		s.Require().NotNil(blockHash)
+		s.Require().NotNil(receipt)
+		s.Require().Equal(pending.hash, receipt.TxHash)
+		s.Require().Equal(gethcore.ReceiptStatusSuccessful, receipt.Status)
 		blockNumberRpc := rpc.NewBlockNumber(blockNumber)
-		s.SuccessfulTxs["transfer"] = SuccessfulTx{
-			BlockNumber:    blockNumber,
-			BlockHash:      blockHash,
-			Receipt:        txReceipt,
-			BlockNumberRpc: &blockNumberRpc,
+		s.SuccessfulTxs[pending.name] = SuccessfulTx{
+			BlockNumber: blockNumber, BlockHash: blockHash,
+			BlockNumberRpc: &blockNumberRpc, Receipt: receipt,
 		}
 	}
-
-	s.T().Log("SetupSuite: Deploy test erc20 contract")
-	deployContractTxHash, _ := s.DeployTestContract(true)
-	{
-		blockNumber, blockHash, txReceipt, err := WaitForReceipt(s, deployContractTxHash)
-		s.NotNil(blockNumber, "expect block number")
-		s.NotNil(blockHash, "expect block hash")
-		s.Require().NotNil(txReceipt)
-		s.Require().NoError(err)
-		blockNumberRpc := rpc.NewBlockNumber(blockNumber)
-		s.SuccessfulTxs["deployContract"] = SuccessfulTx{
-			BlockNumber:    blockNumber,
-			BlockNumberRpc: &blockNumberRpc,
-			BlockHash:      blockHash,
-			Receipt:        txReceipt,
-		}
-	}
+	s.Require().Equal(&contract, s.SuccessfulTxDeployContract().Receipt.ContractAddress)
 
 	for txName, tx := range s.SuccessfulTxs {
 		s.T().Logf(
@@ -187,30 +162,22 @@ type SuccessfulTx struct {
 func (s *BackendSuite) SendNibiViaEthTransfer(
 	to gethcommon.Address,
 	amount *big.Int,
-	waitForNextBlock bool,
 ) gethcommon.Hash {
-	nonce := s.getCurrentNonce(s.evmSenderEthAddr)
-	return SendTransaction(
-		s,
-		&gethcore.LegacyTx{
-			To:       &to,
-			Nonce:    uint64(nonce),
-			Value:    amount,
-			Gas:      params.TxGas,
-			GasPrice: big.NewInt(1),
-		},
-		waitForNextBlock,
-	)
+	return SendTransaction(s, transferTx(to, amount, s.getCurrentNonce(s.evmSenderEthAddr)))
 }
 
-// DeployTestContract deploys test erc20 contract
-func (s *BackendSuite) DeployTestContract(waitForNextBlock bool) (gethcommon.Hash, gethcommon.Address) {
+func transferTx(to gethcommon.Address, amount *big.Int, nonce uint64) *gethcore.LegacyTx {
+	return &gethcore.LegacyTx{To: &to, Nonce: nonce, Value: amount, Gas: params.TxGas, GasPrice: big.NewInt(1)}
+}
+
+// Only this suite signs with the sender, so reserve both nonces from one read.
+func (s *BackendSuite) transferAndDeploy(to gethcommon.Address) (gethcommon.Hash, gethcommon.Hash, gethcommon.Address) {
 	packedArgs, err := embeds.SmartContract_TestERC20.ABI.Pack("")
 	s.Require().NoError(err)
 	bytecodeForCall := append(embeds.SmartContract_TestERC20.Bytecode, packedArgs...)
 	nonce := s.getCurrentNonce(s.evmSenderEthAddr)
-	s.Require().NoError(err)
-
+	transfer := SendTransaction(s, transferTx(to, amountToSend, nonce))
+	nonce++
 	txHash := SendTransaction(
 		s,
 		&gethcore.LegacyTx{
@@ -219,54 +186,43 @@ func (s *BackendSuite) DeployTestContract(waitForNextBlock bool) (gethcommon.Has
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		waitForNextBlock,
 	)
 	contractAddr := crypto.CreateAddress(s.evmSenderEthAddr, nonce)
-	return txHash, contractAddr
+	return transfer, txHash, contractAddr
 }
 
 // SendTransaction signs and sends raw ethereum transaction
-func SendTransaction(s *BackendSuite, tx *gethcore.LegacyTx, waitForNextBlock bool) gethcommon.Hash {
+func SendTransaction(s *BackendSuite, tx *gethcore.LegacyTx) gethcommon.Hash {
+	return s.broadcastRaw(s.signTx(tx))
+}
+
+func (s *BackendSuite) signTx(tx *gethcore.LegacyTx) []byte {
 	signer := gethcore.LatestSignerForChainID(s.ethChainID)
 	signedTx, err := gethcore.SignNewTx(s.evmSenderPrivateKey, signer, tx)
 	s.Require().NoError(err)
 	txBz, err := signedTx.MarshalBinary()
 	s.Require().NoError(err)
+	return txBz
+}
+
+func (s *BackendSuite) broadcastRaw(txBz []byte) gethcommon.Hash {
 	txHash, err := s.cli.EvmRpc.Eth.SendRawTransaction(txBz)
 	s.Require().NoError(err)
-	if waitForNextBlock {
-		s.Require().NoError(s.cli.WaitForNextBlock())
-	}
 	return txHash
 }
 
-// WaitForReceipt checks for a receipt, waiting up to two blocks if needed.
-// Broadcasted localnet txs should be visible within that small block window.
-func WaitForReceipt(
-	s *BackendSuite,
-	txHash gethcommon.Hash,
-) (
-	blockNumber *big.Int,
-	blockHash *gethcommon.Hash,
-	receipt *jsonrpc.TransactionReceipt,
-	err error,
-) {
-	for attempt := 0; attempt < 3; attempt++ {
-		receipt, err = s.cli.EvmRpc.Eth.GetTransactionReceipt(txHash)
-		if err == nil && receipt != nil {
-			blockNumber = receipt.BlockNumber
-			blockHash = &receipt.BlockHash
-			return
-		}
-		if attempt < 2 {
-			s.Require().NoError(s.cli.WaitForNextBlock())
-		}
-	}
+func waitForEthReceipt(api *jsonrpc.EthAPI, hash gethcommon.Hash) (*jsonrpc.TransactionReceipt, error) {
+	return localnet.WaitForTxResult(hash.Hex(), func() (*jsonrpc.TransactionReceipt, error) {
+		return api.GetTransactionReceipt(hash)
+	})
+}
+
+func WaitForReceipt(s *BackendSuite, txHash gethcommon.Hash) (*big.Int, *gethcommon.Hash, *jsonrpc.TransactionReceipt, error) {
+	receipt, err := waitForEthReceipt(s.cli.EvmRpc.Eth, txHash)
 	if err != nil {
-		return
+		return nil, nil, nil, err
 	}
-	err = fmt.Errorf("receipt not found after waiting two blocks for tx: %s", txHash.Hex())
-	return
+	return receipt.BlockNumber, &receipt.BlockHash, receipt, nil
 }
 
 // getUnibiBalance returns the balance of an address in unibi

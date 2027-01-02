@@ -2,8 +2,8 @@ package app
 
 import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-
-	ibcante "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/ante"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
+	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 
@@ -27,6 +27,13 @@ func NewAnteHandler(
 	) (newCtx sdk.Context, err error) {
 		if err := options.ValidateAndClean(); err != nil {
 			return ctx, err
+		}
+
+		// Check the raw envelope before dispatch. Ethereum transactions skip
+		// Cosmos fee deduction, and FeeGranter panics on malformed addresses.
+		if wrapped, ok := tx.(interface{ GetProtoTx() *txtypes.Tx }); ok &&
+			wrapped.GetProtoTx().GetAuthInfo().GetFee().GetGranter() != "" {
+			return ctx, sdkerrors.ErrInvalidRequest.Wrap("fee grants are not enabled")
 		}
 
 		var anteHandler sdk.AnteHandler
@@ -66,13 +73,12 @@ func NewAnteHandlerNonEVM(
 		ante.AnteDecIncidentQuarantine{},
 		authante.NewTxTimeoutHeightDecorator(),
 		authante.NewValidateMemoDecorator(opts.AccountKeeper),
-		ante.AnteDecEnsureSinglePostPriceMessage{},
 		ante.AnteDecoratorStakingCommission{},
 		// ----------- Ante Handlers: Gas
 		authante.NewConsumeGasForTxSizeDecorator(opts.AccountKeeper),
 		// TODO: spike(security): Does minimum gas price of 0 pose a risk?
 		// ticket: https://github.com/NibiruChain/nibiru/issues/1916
-		ante.NewDeductFeeDecorator(opts.AccountKeeper, opts.BankKeeper, opts.FeegrantKeeper, opts.TxFeeChecker),
+		ante.NewDeductFeeDecorator(opts.AccountKeeper, opts.BankKeeper, opts.TxFeeChecker),
 		// ----------- Ante Handlers:  Keys and signatures
 		// NOTE: SetPubKeyDecorator must be called before all signature verification decorators
 		authante.NewSetPubKeyDecorator(opts.AccountKeeper),
@@ -80,7 +86,6 @@ func NewAnteHandlerNonEVM(
 		authante.NewSigGasConsumeDecorator(opts.AccountKeeper, opts.SigGasConsumer),
 		signatures,
 		authante.NewIncrementSequenceDecorator(opts.AccountKeeper),
-		ibcante.NewRedundantRelayDecorator(opts.IBCKeeper),
 		ante.AnteDecBlockGasWanted{},
 	)
 }

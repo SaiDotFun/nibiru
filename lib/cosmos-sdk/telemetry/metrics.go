@@ -70,6 +70,10 @@ type GatherResponse struct {
 	ContentType string
 }
 
+// memSinkInterval is how long the in-memory sink aggregates before it starts a
+// new interval. Tests shorten it.
+var memSinkInterval = 10 * time.Second
+
 // New creates a new instance of Metrics
 func New(cfg Config) (_ *Metrics, rerr error) {
 	execution.Store(nil)
@@ -96,7 +100,7 @@ func New(cfg Config) (_ *Metrics, rerr error) {
 	metricsConf.EnableHostname = cfg.EnableHostname
 	metricsConf.EnableHostnameLabel = cfg.EnableHostnameLabel
 
-	memSink := metrics.NewInmemSink(10*time.Second, time.Minute)
+	memSink := metrics.NewInmemSink(memSinkInterval, time.Minute)
 	inMemSig := metrics.DefaultInmemSignal(memSink)
 	defer func() {
 		if rerr != nil {

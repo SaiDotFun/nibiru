@@ -47,7 +47,7 @@ type SuiteFunToken struct {
 
 // TestIsSimulation verifies the IsSimulation helper function
 func (s *Suite) TestIsSimulation() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	testCases := []struct {
 		name     string
@@ -111,7 +111,7 @@ func (s *Suite) TestIsSimulation() {
 
 // TestIsDeliverTx verifies the isDeliverTx helper function
 func (s *Suite) TestIsDeliverTx() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	testCases := []struct {
 		name     string
@@ -176,7 +176,7 @@ func (s *Suite) TestIsDeliverTx() {
 // Recheck sets both IsCheckTx and IsReCheckTx because the SDK sets checkTx=true
 // whenever recheckTx=true; New CheckTx has only IsCheckTx.
 func (s *Suite) TestIsReCheckTxOnly() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	testCases := []struct {
 		name     string
@@ -217,7 +217,7 @@ func (s *Suite) TestIsReCheckTxOnly() {
 }
 
 func (s *Suite) TestGetHashFn() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	fn := deps.EvmKeeper.GetHashFn(deps.Ctx())
 	s.Equal(gethcommon.Hash{}, fn(math.MaxInt64+1))
 	s.Equal(gethcommon.BytesToHash(deps.Ctx().HeaderHash()), fn(uint64(deps.Ctx().BlockHeight())))
@@ -235,7 +235,7 @@ func (s *Suite) TestGetHashFn() {
 // complex initial conditions are needed because the expected failure happens at
 // the guard boundary before privileged Cosmos-side work should proceed.
 func (s *Suite) TestCallContract_VMSenderGuard() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.SetCtx(deps.Ctx().WithGasMeter(sdk.NewInfiniteGasMeter()))
 
 	evmObj, sdb := deps.NewEVM()
@@ -278,7 +278,7 @@ func (s *Suite) TestCallContract_VMSenderGuard() {
 }
 
 func (s *Suite) TestUpdateParams() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	s.Run("happy path: with permission and valid input", func() {
 		authority := authtypes.NewModuleAddress(govtypes.ModuleName).String()
@@ -311,7 +311,7 @@ func (s *Suite) TestUpdateParams() {
 
 func (s *Suite) TestSetParamsWasmPlugins() {
 	s.Run("writes derived wasm plugin state", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		params := evm.DefaultParams()
 		params.WasmPlugins = []evm.WasmPlugin{
 			{
@@ -329,7 +329,7 @@ func (s *Suite) TestSetParamsWasmPlugins() {
 	})
 
 	s.Run("removes stale derived wasm plugin state", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		stalePluginAddr := evmtest.NewEthPrivAcc().NibiruAddr
 		params := evm.DefaultParams()
 		params.WasmPlugins = []evm.WasmPlugin{
@@ -361,7 +361,7 @@ func (s *Suite) TestSetParamsWasmPlugins() {
 	})
 
 	s.Run("rejects duplicate plugin names", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		otherAddr := evmtest.NewEthPrivAcc().NibiruAddr
 		params := evm.DefaultParams()
 		params.WasmPlugins = []evm.WasmPlugin{
@@ -380,7 +380,7 @@ func (s *Suite) TestSetParamsWasmPlugins() {
 	})
 
 	s.Run("rejects invalid plugin addresses", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		params := evm.DefaultParams()
 		params.WasmPlugins = []evm.WasmPlugin{
 			{

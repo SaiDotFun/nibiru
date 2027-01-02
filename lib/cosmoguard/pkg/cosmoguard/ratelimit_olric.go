@@ -125,6 +125,10 @@ func (l *olricRateLimiter) decide(ctx context.Context, fullKey string, n int) (i
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
+	// The batch timer can fire after the waiting caller has timed out.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return 0, 0, context.DeadlineExceeded
+	}
 	if err := l.dm.Put(ctx, fullKey, blob, olric.EX(l.refillExp)); err != nil {
 		return 0, 0, fmt.Errorf("rate limiter: put: %w", err)
 	}

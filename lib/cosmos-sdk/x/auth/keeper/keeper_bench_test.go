@@ -3,21 +3,16 @@ package keeper_test
 import (
 	"testing"
 
-	"github.com/stretchr/testify/require"
-
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/testutil"
 )
 
 func BenchmarkAccountMapperGetAccountFound(b *testing.B) {
 	b.ReportAllocs()
-	var accountKeeper keeper.AccountKeeper
-	app, err := simtestutil.Setup(testutil.AppConfig, &accountKeeper)
-	require.NoError(b, err)
+	app := sdkapp.New(b)
+	accountKeeper := app.AccountKeeper
 
 	ctx := app.NewContext(false, tmproto.Header{})
 
@@ -38,9 +33,8 @@ func BenchmarkAccountMapperGetAccountFound(b *testing.B) {
 
 func BenchmarkAccountMapperSetAccount(b *testing.B) {
 	b.ReportAllocs()
-	var accountKeeper keeper.AccountKeeper
-	app, err := simtestutil.Setup(testutil.AppConfig, &accountKeeper)
-	require.NoError(b, err)
+	app := sdkapp.New(b)
+	accountKeeper := app.AccountKeeper
 
 	ctx := app.NewContext(false, tmproto.Header{})
 

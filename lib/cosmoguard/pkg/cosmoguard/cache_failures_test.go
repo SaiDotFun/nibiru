@@ -507,6 +507,11 @@ func TestRetryPoolBodyDeadlineStartsCooldown(t *testing.T) {
 }
 
 func TestNodeTimeoutFixtures(t *testing.T) {
+	// blockTrace is the error of a block trace that failed at one transaction.
+	blockTrace := func(code, cause string) string {
+		return fmt.Sprintf(`{"code":-32000,"message":"rpc error: code = %s desc = trace tx error { txhash: 0x%s, blockHeight: 53056013 }: rpc error: code = %s desc = %s"}`,
+			code, strings.Repeat("0a", 32), code, cause)
+	}
 	for _, tc := range []struct {
 		name, method, errorJSON string
 		cooldown                bool
@@ -517,6 +522,13 @@ func TestNodeTimeoutFixtures(t *testing.T) {
 		{"EVM tracing internal status", "debug_traceCall", `{"code":-32000,"message":"rpc error: code = Internal desc = execution timeout"}`, true},
 		{"EVM tracing deadline status", "debug_traceCall", `{"code":-32000,"message":"rpc error: code = DeadlineExceeded desc = execution timeout"}`, true},
 		{"EVM tracing text on another method", "eth_call", `{"code":-32000,"message":"rpc error: code = Internal desc = execution timeout"}`, false},
+		{"block trace by number, internal status", "debug_traceBlockByNumber", blockTrace("Internal", "execution timeout"), true},
+		{"block trace by number, deadline status", "debug_traceBlockByNumber", blockTrace("DeadlineExceeded", "execution timeout"), true},
+		{"block trace by hash, internal status", "debug_traceBlockByHash", blockTrace("Internal", "execution timeout"), true},
+		{"block trace by hash, deadline status", "debug_traceBlockByHash", blockTrace("DeadlineExceeded", "execution timeout"), true},
+		{"block trace with another cause", "debug_traceBlockByNumber", blockTrace("Internal", "out of gas"), false},
+		{"block trace with a longer cause", "debug_traceBlockByNumber", blockTrace("Internal", "execution timeout setting is invalid"), false},
+		{"block trace text on another method", "debug_traceCall", blockTrace("Internal", "execution timeout"), false},
 		{"measured execution deadline", "eth_call", `{"code":-32000,"message":"rpc error: code = DeadlineExceeded desc = context deadline exceeded"}`, true},
 		{"measured query capacity", "eth_call", `{"code":-32000,"message":"query capacity exhausted"}`, false},
 		{"measured missing header", "eth_call", `{"code":-32000,"message":"header not found"}`, false},

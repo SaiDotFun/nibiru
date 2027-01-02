@@ -6,7 +6,6 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/NibiruChain/nibiru/v2/x/nutil/set"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -62,7 +61,7 @@ func (s *Suite) TestExportInitGenesis_Roundtrip() {
 	s.NoError(exported.Validate())
 
 	// Import Phase: Create fresh app and import genesis
-	nibiru2, ctx2 := testapp.NewNibiruTestAppAndContext()
+	nibiru2, _, ctx2 := setup()
 	nibiru2.SudoKeeper.InitGenesis(ctx2, *exported)
 
 	// Verification Phase: Export from new app and compare

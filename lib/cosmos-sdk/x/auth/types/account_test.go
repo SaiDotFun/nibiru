@@ -9,13 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 )
 
@@ -70,16 +70,17 @@ func TestBaseSequence(t *testing.T) {
 }
 
 func TestBaseAccountMarshal(t *testing.T) {
-	var accountKeeper authkeeper.AccountKeeper
-
-	err := depinject.Inject(testutil.AppConfig, &accountKeeper)
-	require.NoError(t, err)
+	cdc := moduletestutil.MakeTestEncodingConfig(auth.AppModuleBasic{}).Codec
+	accountKeeper := authkeeper.NewAccountKeeper(
+		cdc, storetypes.NewKVStoreKey(types.StoreKey), types.ProtoBaseAccount,
+		nil, "cosmos", types.NewModuleAddress("gov").String(),
+	)
 	_, pub, addr := testdata.KeyTestPubAddr()
 	acc := types.NewBaseAccountWithAddress(addr)
 	seq := uint64(7)
 
 	// set everything on the account
-	err = acc.SetPubKey(pub)
+	err := acc.SetPubKey(pub)
 	require.Nil(t, err)
 	err = acc.SetSequence(seq)
 	require.Nil(t, err)

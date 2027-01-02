@@ -8,30 +8,20 @@ import (
 	"golang.org/x/net/netutil"
 
 	srvconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
 
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
 
 	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 )
 
-// AddCommands adds server commands
-func AddCommands(
-	rootCmd *cobra.Command,
-	opts StartOptions,
-	appExport types.AppExporter,
-	addStartFlags types.ModuleInitFlags,
-) {
-	rootCmd.AddCommand(NodeCommands(opts, appExport, addStartFlags)...)
-	rootCmd.AddCommand(version.NewVersionCommand())
-}
-
 // NodeCommands builds a fresh set of the commands for operating a node:
-// start, tendermint (alias bft), export, and rollback. Each call returns new
-// command objects, so the set can be attached to more than one parent.
+// start, tendermint (alias bft), export, rollback, convert-db, and flat-status.
+// Each call returns new command objects, so the set can be attached to more than
+// one parent.
 func NodeCommands(
 	opts StartOptions,
 	appExport types.AppExporter,
@@ -50,18 +40,20 @@ func NodeCommands(
 		sdkserver.VersionCmd(),
 		tmcmd.NewResetAllCmd(),
 		tmcmd.NewResetStateCmd(),
-		sdkserver.BootstrapStateCmd(opts.AppCreator),
+		RefuseFlatStore(sdkserver.BootstrapStateCmd(opts.AppCreator)),
 	)
 
 	startCmd := StartCmd(opts)
 	addStartFlags(startCmd)
 
-	return []*cobra.Command{
+	return append([]*cobra.Command{
 		startCmd,
 		tendermintCmd,
-		sdkserver.ExportCmd(appExport, opts.DefaultNodeHome),
-		sdkserver.NewRollbackCmd(opts.AppCreator, opts.DefaultNodeHome),
-	}
+		RefuseFlatStore(sdkserver.ExportCmd(appExport, opts.DefaultNodeHome)),
+		rollbackCmd(opts),
+		dbconvert.Command(),
+		flatRetirementCmd(),
+	}, stagedCommands()...)
 }
 
 func ConnectTmWS(tmRPCAddr, tmEndpoint string, logger tmlog.Logger) *rpcclient.WSClient {

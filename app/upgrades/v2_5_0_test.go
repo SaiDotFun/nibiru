@@ -27,7 +27,7 @@ import (
 func (s *Suite) TestUpgrade() {
 	s.T().Log("Set up a token with default metadata that mimics stNIBI on mainnet prior to v2.5.0")
 	var (
-		deps = evmtest.NewTestDeps()
+		deps = evmtest.SharedTestDeps()
 
 		// Original creator of the Bank Coin version of the token
 		erisAddr = testutil.NewAccAddress()

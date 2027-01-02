@@ -68,6 +68,9 @@ var (
 
 // Config defines the top level configuration for a CometBFT node
 type Config struct {
+	// Database engines discovered on disk for this process only.
+	dbBackends map[string]string
+
 	// Top level options use an anonymous struct
 	BaseConfig `mapstructure:",squash"`
 

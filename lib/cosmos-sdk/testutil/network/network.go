@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	dbm "github.com/cometbft/cometbft-db"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 
@@ -27,22 +26,14 @@ import (
 
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
-
-	"cosmossdk.io/depinject"
-
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/tmservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/hd"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keyring"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/api"
 	srvconfig "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
@@ -51,15 +42,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
 
@@ -107,6 +92,9 @@ type Config struct {
 	RPCAddress       string                     // RPC listen address (including port)
 	APIAddress       string                     // REST API listen address (including port)
 	GRPCAddress      string                     // GRPC server listen address (including port)
+	SkipREST         bool                       // omit the HTTP API when only RPC or gRPC is under test
+	SkipGRPC         bool                       // also skips gRPC-Web
+	SkipGRPCWeb      bool                       // omit the gRPC-Web proxy
 	PrintMnemonic    bool                       // print the mnemonic of first validator as log output for testing
 }
 
@@ -137,72 +125,6 @@ func DefaultConfig(factory TestFixtureFactory) Config {
 		KeyringOptions:    []keyring.Option{},
 		PrintMnemonic:     false,
 	}
-}
-
-// MinimumAppConfig defines the minimum of modules required for a call to New to succeed
-func MinimumAppConfig() depinject.Config {
-	return configurator.NewAppConfig(
-		configurator.AuthModule(),
-		configurator.ParamsModule(),
-		configurator.BankModule(),
-		configurator.GenutilModule(),
-		configurator.StakingModule(),
-		configurator.ConsensusModule(),
-		configurator.TxModule())
-}
-
-func DefaultConfigWithAppConfig(appConfig depinject.Config) (Config, error) {
-	var (
-		appBuilder        *runtime.AppBuilder
-		txConfig          client.TxConfig
-		legacyAmino       *codec.LegacyAmino
-		cdc               codec.Codec
-		interfaceRegistry codectypes.InterfaceRegistry
-	)
-
-	if err := depinject.Inject(appConfig,
-		&appBuilder,
-		&txConfig,
-		&cdc,
-		&legacyAmino,
-		&interfaceRegistry,
-	); err != nil {
-		return Config{}, err
-	}
-
-	cfg := DefaultConfig(func() TestFixture {
-		return TestFixture{}
-	})
-	cfg.Codec = cdc
-	cfg.TxConfig = txConfig
-	cfg.LegacyAmino = legacyAmino
-	cfg.InterfaceRegistry = interfaceRegistry
-	cfg.GenesisState = appBuilder.DefaultGenesis()
-	cfg.AppConstructor = func(val ValidatorI) servertypes.Application {
-		// we build a unique app instance for every validator here
-		var appBuilder *runtime.AppBuilder
-		if err := depinject.Inject(appConfig, &appBuilder); err != nil {
-			panic(err)
-		}
-		app := appBuilder.Build(
-			val.GetCtx().Logger,
-			dbm.NewMemDB(),
-			nil,
-			baseapp.SetPruning(pruningtypes.NewPruningOptionsFromString(val.GetAppConfig().Pruning)),
-			baseapp.SetMinGasPrices(val.GetAppConfig().MinGasPrices),
-			baseapp.SetChainID(cfg.ChainID),
-		)
-
-		testdata.RegisterQueryServer(app.GRPCQueryRouter(), testdata.QueryImpl{})
-
-		if err := app.Load(true); err != nil {
-			panic(err)
-		}
-
-		return app
-	}
-
-	return cfg, nil
 }
 
 type (
@@ -298,7 +220,7 @@ func NewCLILogger(cmd *cobra.Command) CLILogger {
 }
 
 // New creates a new Network for integration tests or in-process testnets run via the CLI
-func New(l Logger, baseDir string, cfg Config) (*Network, error) {
+func New(l Logger, baseDir string, cfg Config) (_ *Network, err error) {
 	// only one caller/test can create and use a network at a time
 	l.Log("acquiring test network lock")
 	lock.Lock()
@@ -309,6 +231,12 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		Validators: make([]*Validator, cfg.NumValidators),
 		Config:     cfg,
 	}
+	// The caller gets no network to clean up, so stop what started and unlock.
+	defer func() {
+		if err != nil {
+			network.Cleanup()
+		}
+	}()
 
 	l.Logf("preparing test network with chain-id \"%s\"\n", cfg.ChainID)
 
@@ -329,7 +257,7 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		appCfg := srvconfig.DefaultConfig()
 		appCfg.Pruning = cfg.PruningStrategy
 		appCfg.MinGasPrices = cfg.MinGasPrices
-		appCfg.API.Enable = true
+		appCfg.API.Enable = !cfg.SkipREST
 		appCfg.API.Swagger = false
 		appCfg.Telemetry.Enabled = false
 
@@ -344,7 +272,7 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		appCfg.GRPC.Enable = false
 		appCfg.GRPCWeb.Enable = false
 		apiListenAddr := ""
-		if i == 0 {
+		if i == 0 && !cfg.SkipREST {
 			if cfg.APIAddress != "" {
 				apiListenAddr = cfg.APIAddress
 			} else {
@@ -361,7 +289,8 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 				return nil, err
 			}
 			apiAddr = fmt.Sprintf("http://%s:%s", apiURL.Hostname(), apiURL.Port())
-
+		}
+		if i == 0 {
 			if cfg.RPCAddress != "" {
 				tmCfg.RPC.ListenAddress = cfg.RPCAddress
 			} else {
@@ -371,7 +300,8 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 				}
 				tmCfg.RPC.ListenAddress = rpcAddr
 			}
-
+		}
+		if i == 0 && !cfg.SkipGRPC {
 			if cfg.GRPCAddress != "" {
 				appCfg.GRPC.Address = cfg.GRPCAddress
 			} else {
@@ -382,7 +312,8 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 				appCfg.GRPC.Address = fmt.Sprintf("0.0.0.0:%s", grpcPort)
 			}
 			appCfg.GRPC.Enable = true
-
+		}
+		if appCfg.GRPC.Enable && !cfg.SkipGRPCWeb {
 			_, grpcWebPort, err := server.FreeTCPAddr()
 			if err != nil {
 				return nil, err
@@ -574,7 +505,7 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		}
 	}
 
-	err := initGenFiles(cfg, genAccounts, genBalances, genFiles)
+	err = initGenFiles(cfg, genAccounts, genBalances, genFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -605,73 +536,39 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 	return network, nil
 }
 
-// LatestHeight returns the latest height of the network or an error if the
-// query fails or no validators exist.
+// LatestHeight reports the height visible to application queries.
 func (n *Network) LatestHeight() (int64, error) {
-	if len(n.Validators) == 0 {
-		return 0, errors.New("no validators available")
-	}
-
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-
-	timeout := time.NewTimer(time.Second * 5)
-	defer timeout.Stop()
-
-	var latestHeight int64
-	val := n.Validators[0]
-	queryClient := tmservice.NewServiceClient(val.ClientCtx)
-
-	for {
-		select {
-		case <-timeout.C:
-			return latestHeight, errors.New("timeout exceeded waiting for block")
-		case <-ticker.C:
-			res, err := queryClient.GetLatestBlock(context.Background(), &tmservice.GetLatestBlockRequest{})
-			if err == nil && res != nil {
-				return res.SdkBlock.Header.Height, nil
-			}
-		}
-	}
+	return n.WaitForHeightWithTimeout(1, 5*time.Second)
 }
 
-// WaitForHeight performs a blocking check where it waits for a block to be
-// committed after a given block. If that height is not reached within a timeout,
-// an error is returned. Regardless, the latest height queried is returned.
+// WaitForHeight waits until the application has committed at least h.
 func (n *Network) WaitForHeight(h int64) (int64, error) {
 	return n.WaitForHeightWithTimeout(h, 10*time.Second)
 }
 
-// WaitForHeightWithTimeout is the same as WaitForHeight except the caller can
-// provide a custom timeout.
-func (n *Network) WaitForHeightWithTimeout(h int64, t time.Duration) (int64, error) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-
-	timeout := time.NewTimer(t)
-	defer timeout.Stop()
-
+// WaitForHeightWithTimeout returns the last height observed, even on timeout.
+// BFT can store a block before the application commits its state.
+func (n *Network) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, error) {
 	if len(n.Validators) == 0 {
 		return 0, errors.New("no validators available")
 	}
-
-	var latestHeight int64
-	val := n.Validators[0]
-	queryClient := tmservice.NewServiceClient(val.ClientCtx)
-
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var latest int64
 	for {
-		select {
-		case <-timeout.C:
-			return latestHeight, errors.New("timeout exceeded waiting for block")
-		case <-ticker.C:
-
-			res, err := queryClient.GetLatestBlock(context.Background(), &tmservice.GetLatestBlockRequest{})
-			if err == nil && res != nil {
-				latestHeight = res.GetSdkBlock().Header.Height
-				if latestHeight >= h {
-					return latestHeight, nil
-				}
+		info, err := n.Validators[0].RPCClient.ABCIInfo(ctx)
+		if err == nil && info != nil {
+			latest = info.Response.LastBlockHeight
+			if latest >= h {
+				return latest, nil
 			}
+		}
+		select {
+		case <-ctx.Done():
+			return latest, fmt.Errorf("waiting for application height %d, last height %d: %w", h, latest, ctx.Err())
+		case <-ticker.C:
 		}
 	}
 }
@@ -723,6 +620,9 @@ func (n *Network) Cleanup() {
 	n.Logger.Log("cleaning up test network...")
 
 	for _, v := range n.Validators {
+		if v == nil { // New failed before creating it
+			continue
+		}
 		if v.tmNode != nil && v.tmNode.IsRunning() {
 			_ = v.tmNode.Stop()
 		}

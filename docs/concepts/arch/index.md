@@ -53,7 +53,7 @@ the state transitions (transactions) it contains.
 | [Wasm][code-x-wasm] |  ✔️ |  Handles Wasm smart contracts.  This is the interface with the Wasm VM. |
 | [Dev Gas][code-x-devgas] |  ✖️  |  Retired. Shared contract execution fees with smart contract developers. |
 | [Epochs][code-x-epochs] |  ✔️ | Often in the SDK, we would like to run certain code every so often. The purpose of `epochs` module is to allow other modules to set that they would like to be signaled at regular intervals. So another module can specify it wants to execute code once a week, starting at UTC-time = x. `epochs` creates a generalized epoch interface to other modules so that they can easily be signaled upon such events. |
-| [Oracle][code-x-oracle] |  ✔️  |  Handles the decentralized oracle module. |
+| [Oracle][code-x-oracle] |  ✖️  |  Removed. Prices come from the Sai oracle through the `x-oracle` Wasm adapter. |
 | [Common][code-x-common]    |  ✔️ | Holds helper and utility functions to be utilized by other `x/` cosmos-sdk modules. |
 | [Common/testutil][code-x-testutil] |  ✔️ | Helper functions for unit and integration tests. |
 
@@ -71,15 +71,15 @@ Production-grade modules imported from the Cosmos-SDK:
 | Module | Active?   | Description |
 | --- | --- | --- |
 |  [auth][cosmos-x-auth]    |  ✔️ | Authentication of accounts and transactions for Cosmos SDK application. |
-|  [authz][cosmos-x-authz]    |  ✔️ | Authorization for accounts to perform actions on behalf of other accounts. |
+|  [authz][cosmos-x-authz]    |  ✖️ | Disabled. Grant queries return empty lists. |
 |  [bank][cosmos-x-bank]    |  ✔️ | Token transfer functionalities. |
 |  [base][cosmos-x-base]    |  ✔️ |
 |  [capability][cosmos-x-capability]  |  ✔️ | Object capability implementation. |
-|  [crisis][cosmos-x-crisis]  |  ✔️ | Halting the blockchain under certain circumstances (e.g. if an invariant is broken). |
+|  [crisis][cosmos-x-crisis]  |  ✖️ | Retired at v3. Zero-height exports still check invariants. |
 |  [crypto][cosmos-x-crypto]  |  ✔️ |
 |  [distribution][cosmos-x-distribution]  |  ✔️ | Fee distribution, and staking token provision distribution. |
 |  [evidence][cosmos-x-evidence]  |  ✔️ | Evidence handling for double signing, misbehaviour, etc. |
-|  [feegrant][cosmos-x-feegrant]  |  ✔️ |
+|  [feegrant][cosmos-x-feegrant]  |  ✖️ | Fee sponsorship ends at retirement.
 |  [genutil][cosmos-x-genutil]  |  ✔️ |
 |  [gov][cosmos-x-gov]  |  ✔️ | On-chain proposals and voting. |
 |  [mint][cosmos-x-mint]  |  ✔️ | Creation of tokens native to the chain. |
@@ -91,15 +91,15 @@ Production-grade modules imported from the Cosmos-SDK:
 |  [vesting][cosmos-x-vesting]  |  ✔️ |
 
 [cosmos-x-auth]: ./cosmos-sdk/auth
-[cosmos-x-authz]: ./cosmos-sdk/authz
+[cosmos-x-authz]: ./advanced/cosmos-sdk/authz.md
 [cosmos-x-bank]: ./cosmos-sdk/bank
 [cosmos-x-base]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/base
 [cosmos-x-capability]: ./cosmos-sdk/capability
-[cosmos-x-crisis]: ./cosmos-sdk/crisis
+[cosmos-x-crisis]: ./advanced/cosmos-sdk/crisis.md
 [cosmos-x-crypto]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/crypto
 [cosmos-x-distribution]: ./cosmos-sdk/distribution
 [cosmos-x-evidence]: ./cosmos-sdk/evidence
-[cosmos-x-feegrant]: ./cosmos-sdk/feegrant
+[cosmos-x-feegrant]: ./advanced/cosmos-sdk/feegrant.md
 [cosmos-x-genutil]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/genutil
 [cosmos-x-gov]: ./cosmos-sdk/gov
 [cosmos-x-mint]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/mint

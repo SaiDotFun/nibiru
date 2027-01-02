@@ -30,9 +30,6 @@ type BeginBlocker func(ctx Context, req RequestBeginBlock) ResponseBeginBlock
 // e.g. BFT timestamps rather than block height for any periodic EndBlock logic
 type EndBlocker func(ctx Context, req RequestEndBlock) ResponseEndBlock
 
-// PeerFilter responds to p2p filtering queries from Tendermint
-type PeerFilter func(info string) abci.ResponseQuery
-
 // ProcessProposalHandler defines a function type alias for processing a proposer
 type ProcessProposalHandler func(Context, abci.RequestProcessProposal) abci.ResponseProcessProposal
 

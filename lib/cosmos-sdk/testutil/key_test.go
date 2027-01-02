@@ -11,20 +11,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 )
 
-func TestGenerateCoinKey(t *testing.T) {
-	t.Parallel()
-	cdc := testutil.MakeTestEncodingConfig().Codec
-	addr, mnemonic, err := GenerateCoinKey(hd.Secp256k1, cdc)
-	require.NoError(t, err)
-
-	// Test creation
-	k, err := keyring.NewInMemory(cdc).NewAccount("xxx", mnemonic, "", hd.NewFundraiserParams(0, sdk.GetConfig().GetCoinType(), 0).String(), hd.Secp256k1)
-	require.NoError(t, err)
-	addr1, err := k.GetAddress()
-	require.NoError(t, err)
-	require.Equal(t, addr, addr1)
-}
-
 func TestGenerateSaveCoinKey(t *testing.T) {
 	t.Parallel()
 

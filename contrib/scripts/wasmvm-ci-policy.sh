@@ -2,14 +2,22 @@
 # Select Wasm VM tests, platform builds, and release publication.
 set -euo pipefail
 
-if [[ $# -ne 3 || ( "$3" != true && "$3" != false ) ]]; then
-  echo "Usage: $0 EVENT REF HAS_VM_CHANGES(true|false)" >&2
+usage() {
+  echo "Usage: $0 EVENT REF HAS_VM_CHANGES DRAFT HAS_DRAFT_VM_CHANGES (last three: true|false)" >&2
   exit 2
-fi
+}
+[[ $# -eq 5 ]] || usage
+for flag in "$3" "$4" "$5"; do
+  [[ "$flag" == true || "$flag" == false ]] || usage
+done
 
 event="$1"
 ref="$2"
 has_changes="$3"
+# A draft pull request counts only changes in the VM's own folders.
+if [[ "$event" == pull_request && "$4" == true ]]; then
+  has_changes="$5"
+fi
 do_run=false
 do_package=false
 do_release=false

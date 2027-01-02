@@ -941,11 +941,15 @@ func (c *Client) backwards(
 	)
 
 	for verifiedHeader.Height > newHeader.Height {
-		interimBlock, err := c.lightBlockFromPrimary(ctx, verifiedHeader.Height-1)
-		if err != nil {
-			return fmt.Errorf("failed to obtain the header at height #%d: %w", verifiedHeader.Height-1, err)
+		// The caller saves newHeader, so the last step must check it and not a refetched copy.
+		interimHeader = newHeader
+		if verifiedHeader.Height-1 > newHeader.Height {
+			interimBlock, err := c.lightBlockFromPrimary(ctx, verifiedHeader.Height-1)
+			if err != nil {
+				return fmt.Errorf("failed to obtain the header at height #%d: %w", verifiedHeader.Height-1, err)
+			}
+			interimHeader = interimBlock.Header
 		}
-		interimHeader = interimBlock.Header
 		c.logger.Debug("Verify newHeader against verifiedHeader",
 			"trustedHeight", verifiedHeader.Height,
 			"trustedHash", verifiedHeader.Hash(),

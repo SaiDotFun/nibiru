@@ -20,6 +20,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	reflectionv2 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/grpc/reflection/v2alpha1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/network"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	grpctypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/grpc"
@@ -42,9 +43,11 @@ func (s *IntegrationTestSuite) SetupSuite() {
 	var err error
 	s.T().Log("setting up integration test suite")
 
-	s.cfg, err = network.DefaultConfigWithAppConfig(network.MinimumAppConfig())
-	s.NoError(err)
+	s.cfg = sdkapp.NetworkConfig()
 	s.cfg.NumValidators = 1
+	s.cfg.TimeoutCommit = 100 * time.Millisecond
+	s.cfg.SkipREST = true
+	s.cfg.SkipGRPCWeb = true
 
 	s.network, err = network.New(s.T(), s.T().TempDir(), s.cfg)
 	s.Require().NoError(err)

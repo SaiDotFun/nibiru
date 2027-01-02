@@ -55,6 +55,11 @@ func InitGenesis(ctx sdk.Context, keeper *Keeper, data types.GenesisState) ([]ab
 				return nil, sdkioerrors.Wrapf(err, "contract number %d", i)
 			}
 		}
+		if contract.XGrant != nil {
+			if err := keeper.SetXGrant(ctx, contract.XRole, *contract.XGrant); err != nil {
+				return nil, sdkioerrors.Wrapf(err, "contract number %d", i)
+			}
+		}
 	}
 
 	for i, seq := range data.Sequences {
@@ -110,10 +115,12 @@ func ExportGenesis(ctx sdk.Context, keeper *Keeper) *types.GenesisState {
 		})
 
 		contractCodeHistory := keeper.GetContractHistory(ctx, addr)
+		role := keeper.xRole(ctx, addr)
 
 		genState.Contracts = append(genState.Contracts, types.Contract{
 			ContractAddress:     addr.String(),
-			XRole:               keeper.xRole(ctx, addr),
+			XRole:               role,
+			XGrant:              keeper.xGrantExport(ctx, role),
 			ContractInfo:        contract,
 			ContractState:       state,
 			ContractCodeHistory: contractCodeHistory,

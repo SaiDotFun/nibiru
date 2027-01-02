@@ -16,9 +16,16 @@ proto_output="$(mktemp -d "${TMPDIR:-/tmp}/nibiru-rust-proto.XXXXXX")"
 trap 'rm -rf -- "$proto_output"' EXIT
 buf generate proto --template proto/buf.gen.rs.yaml --output "$proto_output" "$@"
 shopt -s nullglob
-proto_files=("$proto_output"/proto-rs/*.rs)
+# The node keeps historical schemas that contracts no longer expose.
+proto_files=()
+for file in "$proto_output"/proto-rs/*.rs; do
+  case "${file##*/}" in
+    cosmos.authz.*|cosmos.feegrant.*|nibiru.devgas.*|ibc.applications.fee.*) continue ;;
+  esac
+  proto_files+=("$file")
+done
 if [ "${#proto_files[@]}" -eq 0 ]; then
-  echo "Buf produced no Rust protobuf files." >&2
+  echo "Buf produced no supported Rust protobuf files." >&2
   exit 1
 fi
 cp -- "${proto_files[@]}" lib/nibiru-std/src/proto/buf/

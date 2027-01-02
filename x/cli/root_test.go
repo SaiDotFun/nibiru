@@ -15,6 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMainnetBuildOptOutRemoved(t *testing.T) {
+	root, _ := nibid.NewRootCmd()
+	start, _, err := root.Find([]string{"start"})
+	require.NoError(t, err)
+	require.Equal(t, "start", start.Name())
+	require.ErrorContains(t, start.ParseFlags([]string{"--unsafe-skip-mainnet-build-check"}), "unknown flag")
+}
+
 func TestRootCmdConfig(t *testing.T) {
 	home := t.TempDir()
 	rootCmd, _ := nibid.NewRootCmd()
@@ -58,4 +66,26 @@ func TestSearchHelpWithRootConfig(t *testing.T) {
 			require.Contains(t, output.String(), "nibiru "+parent+" search --schema")
 		})
 	}
+}
+
+func TestFeeGranterDisabled(t *testing.T) {
+	root, _ := nibid.NewRootCmd()
+	path := []string{"tx", "bank", "send"}
+	send, rest, err := root.Find(path)
+	require.NoError(t, err)
+	require.Empty(t, rest)
+	require.NotContains(t, send.UsageString(), "--fee-granter")
+	root.SetArgs(append(path, "alice", "bob", "1unibi", "--fee-granter=sponsor", "--generate-only"))
+	require.ErrorContains(t, root.Execute(), "unknown flag: --fee-granter")
+}
+
+func TestSDKCommandRejectsFeeGranter(t *testing.T) {
+	root, _ := nibid.NewRootCmd()
+	path := []string{"tx", "gov", "deposit"}
+	deposit, rest, err := root.Find(path)
+	require.NoError(t, err)
+	require.Empty(t, rest)
+	require.NotContains(t, deposit.UsageString(), "--fee-granter")
+	root.SetArgs(append(path, "1", "1unibi", "--fee-granter=sponsor", "--generate-only"))
+	require.ErrorContains(t, root.Execute(), "unknown flag: --fee-granter")
 }

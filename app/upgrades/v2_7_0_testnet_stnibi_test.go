@@ -36,7 +36,7 @@ import (
 //     testnet.
 func (s *Suite2_7_0) TestTestnet() {
 	var (
-		deps = evmtest.NewTestDeps()
+		deps = evmtest.SharedTestDeps()
 
 		// Original creator of the Bank Coin version of the token
 		erisAddr sdk.AccAddress

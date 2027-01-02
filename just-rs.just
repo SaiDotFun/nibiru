@@ -181,24 +181,35 @@ test *pkg:
 test-all:
   cargo test
 
-# Run vendored Wasmer lib unit tests + compilers/WAST integration (CI job `wasmer`).
-test-wasmer:
+# Run vendored Wasmer tests: all, or one part (api, libs, compilers) as CI does.
+test-wasmer part="all":
   #!/usr/bin/env bash
   # TODO: Wire Wasmer validation into `just test`, `just test-all`, and/or `just tidy`
   # once we decide how it should interact with root-workspace `cargo test` and
   # package `cosmwasm-vm` (separate Cargo workspace, longer runtime, cache paths).
   set -euo pipefail
+  part={{quote(part)}}
+  case "$part" in
+    all|api|libs|compilers) ;;
+    *) echo "Unknown Wasmer test part: $part (use all, api, libs or compilers)" >&2; exit 2 ;;
+  esac
   cd lib/wasmer
-  cargo test -p wasmer --lib --no-default-features --features cranelift,singlepass,wat
-  cargo test --lib \
-    -p wasmer-vm \
-    -p wasmer-types \
-    -p wasmer-middlewares \
-    -p wasmer-compiler \
-    -p wasmer-compiler-singlepass \
-    -p wasmer-compiler-cranelift
-  # WAST spectests + hand-written compiler integration (~452 pass, ~119 ignored).
-  cargo test --test compilers --no-default-features --features 'cranelift,singlepass,wat,wast,middlewares'
+  if [[ "$part" == all || "$part" == api ]]; then
+    cargo test -p wasmer --lib --no-default-features --features cranelift,singlepass,wat
+  fi
+  if [[ "$part" == all || "$part" == libs ]]; then
+    cargo test --lib \
+      -p wasmer-vm \
+      -p wasmer-types \
+      -p wasmer-middlewares \
+      -p wasmer-compiler \
+      -p wasmer-compiler-singlepass \
+      -p wasmer-compiler-cranelift
+  fi
+  if [[ "$part" == all || "$part" == compilers ]]; then
+    # WAST spectests + hand-written compiler integration (~452 pass, ~119 ignored).
+    cargo test --test compilers --no-default-features --features 'cranelift,singlepass,wat,wast,middlewares'
+  fi
 
 # Wasmer coverage: same three test passes as test-wasmer, merged lcov at repo root.
 test-wasmer-cov:

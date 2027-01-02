@@ -2,14 +2,13 @@ package ante_test
 
 import (
 	"log"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-
-	ibcante "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/ante"
 
 	"github.com/stretchr/testify/suite"
 
@@ -40,19 +39,26 @@ type Suite struct {
 	anteHandler sdk.AnteHandler
 	ctx         sdk.Context
 	clientCtx   client.Context
-	txBuilder   client.TxBuilder
 }
 
-// SetupTest setups a new test, with new app, context, and anteHandler.
+const chainId = "test-chain-id"
+
+// anteApp is one app at genesis for the package. Tests write only to branches
+// of its state.
+var anteApp = sync.OnceValue(func() *app.NibiruApp {
+	nibiru, _ := testapp.NewNibiruTestApp(app.GenesisState{})
+	baseapp.SetChainID(chainId)(nibiru.BaseApp)
+	return nibiru
+})
+
+// SetupTest setups a new test, with its own state, context, and anteHandler.
 func (s *Suite) SetupTest() {
-	s.app, _ = testapp.NewNibiruTestApp(app.GenesisState{})
-	chainId := "test-chain-id"
-	baseapp.SetChainID(chainId)(s.app.BaseApp)
-	ctx := s.app.NewContext(true, tmproto.Header{
+	s.app = anteApp()
+	ctx := testapp.BranchState(s.app.NewContext(true, tmproto.Header{
 		Height:  1,
 		ChainID: chainId,
 		Time:    time.Now().UTC(),
-	})
+	}))
 	s.ctx = ctx
 
 	// Set up TxConfig
@@ -72,10 +78,9 @@ func (s *Suite) SetupTest() {
 		ante.NewValidateBasicDecorator(),
 		ante.NewTxTimeoutHeightDecorator(),
 		ante.NewValidateMemoDecorator(s.app.AccountKeeper),
-		nibiruante.AnteDecEnsureSinglePostPriceMessage{},
 		nibiruante.AnteDecoratorStakingCommission{},
 		ante.NewConsumeGasForTxSizeDecorator(s.app.AccountKeeper),
-		ante.NewDeductFeeDecorator(s.app.AccountKeeper, s.app.BankKeeper, s.app.FeeGrantKeeper, nil), // Replace fee ante from cosmos auth with a custom one.
+		nibiruante.NewDeductFeeDecorator(s.app.AccountKeeper, s.app.BankKeeper, nil),
 
 		// SetPubKeyDecorator must be called before all signature verification decorators
 		ante.NewSetPubKeyDecorator(s.app.AccountKeeper),
@@ -83,7 +88,6 @@ func (s *Suite) SetupTest() {
 		ante.NewSigGasConsumeDecorator(s.app.AccountKeeper, ante.DefaultSigVerificationGasConsumer),
 		ante.NewSigVerificationDecorator(s.app.AccountKeeper, s.app.GetTxConfig().SignModeHandler()),
 		ante.NewIncrementSequenceDecorator(s.app.AccountKeeper),
-		ibcante.NewRedundantRelayDecorator(s.app.GetIBCKeeper()),
 	}
 
 	s.anteHandler = sdk.ChainAnteDecorators(anteDecorators...)

@@ -24,10 +24,8 @@ import (
 	"cosmossdk.io/log"
 	dbm "github.com/cometbft/cometbft-db"
 
-	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	tmnode "github.com/NibiruChain/nibiru/v2/bft/node"
 
 	tmstore "github.com/NibiruChain/nibiru/v2/bft/store"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
@@ -41,8 +39,6 @@ import (
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/mempool"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
 )
 
 // DONTCOVER
@@ -87,9 +83,6 @@ func bindFlags(basename string, cmd *cobra.Command, v *viper.Viper) (err error) 
 	}()
 
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		if f.Name == tmnode.SkipMainnetBuildCheckFlag {
-			return
-		}
 		// Environment variables can't have dashes in them, so bind them to their equivalent
 		// keys with underscores, e.g. --favorite-color to STING_FAVORITE_COLOR
 		err = v.BindEnv(f.Name, fmt.Sprintf("%s_%s", basename, strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))))
@@ -312,36 +305,6 @@ func interceptConfigs(rootViper *viper.Viper, customAppTemplate string, customCo
 	return conf, nil
 }
 
-// add server commands
-func AddCommands(rootCmd *cobra.Command, defaultNodeHome string, appCreator types.AppCreator, appExport types.AppExporter, addStartFlags types.ModuleInitFlags) {
-	tendermintCmd := &cobra.Command{
-		Use:     "tendermint",
-		Aliases: []string{"comet", "cometbft"},
-		Short:   "Tendermint subcommands",
-	}
-
-	tendermintCmd.AddCommand(
-		ShowNodeIDCmd(),
-		ShowValidatorCmd(),
-		ShowAddressCmd(),
-		VersionCmd(),
-		tmcmd.ResetAllCmd,
-		tmcmd.ResetStateCmd,
-		BootstrapStateCmd(appCreator),
-	)
-
-	startCmd := StartCmd(appCreator, defaultNodeHome)
-	addStartFlags(startCmd)
-
-	rootCmd.AddCommand(
-		startCmd,
-		tendermintCmd,
-		ExportCmd(appExport, defaultNodeHome),
-		version.NewVersionCommand(),
-		NewRollbackCmd(appCreator, defaultNodeHome),
-	)
-}
-
 // https://stackoverflow.com/questions/23558425/how-do-i-get-the-local-ip-address-in-go
 // TODO there must be a better way to get external IP
 func ExternalIP() (string, error) {
@@ -406,8 +369,24 @@ func WaitForQuitSignals() ErrorCode {
 	return ErrorCode{Code: int(sig.(syscall.Signal)) + 128}
 }
 
-// GetAppDBBackend gets the backend type to use for the application DBs.
+// GetAppDBBackend returns the backend for application.db.
 func GetAppDBBackend(opts types.AppOptions) dbm.BackendType {
+	return AppDBBackendFor(opts, "application")
+}
+
+// Only startup can supply this type. Configuration strings must not select
+// a different engine for an individual database.
+type detectedBackend string
+
+func (ctx *Context) SetAppDBBackend(name, engine string) {
+	ctx.Viper.Set("detected-backend-"+name, detectedBackend(engine))
+}
+
+func AppDBBackendFor(opts types.AppOptions, name string) dbm.BackendType {
+	if engine, ok := opts.Get("detected-backend-" + name).(detectedBackend); ok {
+		return dbm.BackendType(engine)
+	}
+
 	rv := cast.ToString(opts.Get("app-db-backend"))
 	if len(rv) == 0 {
 		rv = cast.ToString(opts.Get("db_backend"))
@@ -514,11 +493,6 @@ func DefaultBaseappOptions(appOpts types.AppOptions, loggers ...tmlog.Logger) []
 		baseapp.SetSnapshot(snapshotStore, snapshotOptions),
 		baseapp.SetIAVLCacheSize(cast.ToInt(appOpts.Get(FlagIAVLCacheSize))),
 		baseapp.SetIAVLDisableFastNode(cast.ToBool(appOpts.Get(FlagDisableIAVLFastNode))),
-		baseapp.SetMempool(
-			mempool.NewSenderNonceMempool(
-				mempool.SenderNonceMaxTxOpt(cast.ToInt(appOpts.Get(FlagMempoolMaxTxs))),
-			),
-		),
 		baseapp.SetIAVLLazyLoading(cast.ToBool(appOpts.Get(FlagIAVLLazyLoading))),
 		baseapp.SetChainID(chainID),
 	}
@@ -568,7 +542,7 @@ func GetSnapshotStore(appOpts types.AppOptions, loggers ...tmlog.Logger) (*snaps
 		return nil, fmt.Errorf("failed to create snapshots directory: %w", err)
 	}
 
-	snapshotDB, err := cmtcfg.OpenDBWithLogger("metadata", GetAppDBBackend(appOpts), snapshotDir, logger)
+	snapshotDB, err := cmtcfg.OpenDBWithLogger("metadata", AppDBBackendFor(appOpts, "metadata"), snapshotDir, logger)
 	if err != nil {
 		return nil, err
 	}

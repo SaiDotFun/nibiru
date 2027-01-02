@@ -264,7 +264,7 @@ func (s *Suite) TestAnteHandlerEVM() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			sdb := deps.NewStateDB()
 
 			anteHandlerEVM := evmante.NewAnteHandlerEvm(
@@ -272,7 +272,6 @@ func (s *Suite) TestAnteHandlerEVM() {
 					HandlerOptions: authante.HandlerOptions{
 						AccountKeeper:          deps.App.AccountKeeper,
 						BankKeeper:             deps.App.BankKeeper,
-						FeegrantKeeper:         deps.App.FeeGrantKeeper,
 						SignModeHandler:        deps.App.GetTxConfig().SignModeHandler(),
 						SigGasConsumer:         authante.DefaultSigVerificationGasConsumer,
 						ExtensionOptionChecker: func(*codectypes.Any) bool { return true },
@@ -314,7 +313,7 @@ func (s *Suite) TestAnteHandlerEVM() {
 // collisions are rejected, and live slots persist across EndBlock until
 // inclusion or a failed recheck removes them.
 func (s *Suite) TestAnteHandlerEVMCheckTxNonceSequence() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.NewTestDeps() // commits blocks and fills the mempool
 	sdb := deps.NewStateDB()
 	maxGasMicronibi := new(big.Int).Add(evmtest.GasLimitCreateContract(), big.NewInt(100))
 	AddBalanceSigned(sdb, deps.Sender.EthAddr, evm.NativeToWei(maxGasMicronibi))

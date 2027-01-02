@@ -1,6 +1,8 @@
 package app_test
 
 import (
+	"crypto/sha256"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,6 +84,11 @@ func mintQueries(t *testing.T, chain *app.NibiruApp, ctx sdk.Context) []any {
 	return []any{params, period, skipped, provision, rate, supply}
 }
 
+func registerMintUpgrade(chain *app.NibiruApp) {
+	u := upgrades.UpgradeMintWasm
+	chain.UpgradeKeeper.SetUpgradeHandler(u.UpgradeName, u.Handler.Handler(chain.ModuleManager, chain.Configurator(), &chain.PublicKeepers))
+}
+
 func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	legacy, legacyCtx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	cutover, cutoverCtx := testapp.NewNibiruTestAppAndContextPreXConsensus()
@@ -90,7 +97,11 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	cutoverCtx = cutoverCtx.WithBlockHeight(77).WithBlockTime(blockTime)
 	seedMintBoundary(t, legacy, legacyCtx)
 	seedMintBoundary(t, cutover, cutoverCtx)
+	hash := sha256.Sum256(mint.ContractWasm())
+	predicted := wasmkeeper.BuildContractAddressPredictable(hash[:], mintkeeper.ContractSender(), []byte("x-mint"), nil)
+	require.Nil(t, cutover.AccountKeeper.GetAccount(cutoverCtx, predicted))
 
+	registerMintUpgrade(cutover)
 	plan := upgradetypes.Plan{Name: upgrades.UpgradeMintWasm.UpgradeName, Height: cutoverCtx.BlockHeight()}
 	require.NoError(t, cutover.UpgradeKeeper.ScheduleUpgrade(cutoverCtx, plan))
 	_, active := cutover.InflationKeeper.ContractAddr(cutoverCtx)
@@ -101,6 +112,7 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	cutoverEvents := cutover.BeginBlocker(cutoverCtx, sdk.RequestBeginBlock{Header: cutoverCtx.BlockHeader()})
 
 	addr, active := cutover.InflationKeeper.ContractAddr(cutoverCtx)
+	require.Equal(t, predicted, addr)
 	require.True(t, active)
 	require.True(t, cutover.WasmKeeper.IsPinnedCode(cutoverCtx, cutover.WasmKeeper.GetContractInfo(cutoverCtx, addr).CodeID))
 	// The direct smart query reads bank state. Fixed gRPC queries pass a snapshot.
@@ -149,12 +161,15 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 }
 
 func TestMintStaysNativeOnUnregisteredGenesis(t *testing.T) {
+	for _, upgrade := range upgrades.AllUpgrades {
+		require.NotEqual(t, "x-mint-wasm", upgrade.UpgradeName)
+	}
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	require.False(t, chain.UpgradeKeeper.HasHandler(upgrades.UpgradeMintWasm.UpgradeName))
 	metered := ctx.WithGasMeter(sdk.NewGasMeter(10_000))
 	_, active := chain.InflationKeeper.ContractAddr(metered)
 	require.False(t, active)
-	// A missing x/mint registration still costs one seven-byte store read.
-	require.EqualValues(t, 1_021, metered.GasMeter().GasConsumed())
+	require.Zero(t, metered.GasMeter().GasConsumed())
 	seedMintBoundary(t, chain, ctx)
 	want := mintmod.ExportGenesis(ctx, chain.InflationKeeper)
 
@@ -256,10 +271,8 @@ func TestMintContractSurvivesRestart(t *testing.T) {
 	db := tmdb.NewMemDB()
 	chain, _ := testapp.NewNibiruTestAppWithDB(db, app.GenesisState{})
 	ctx := testapp.NewContext(chain)
+	seedMintBoundary(t, chain, ctx)
 	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
-	root, err := chain.SudoKeeper.GetRootAddr(ctx)
-	require.NoError(t, err)
-	require.NoError(t, chain.InflationKeeper.Sudo().ToggleInflation(ctx, true, root))
 	addr, active := chain.InflationKeeper.ContractAddr(ctx)
 	require.True(t, active)
 	want := mintQueries(t, chain, ctx)
@@ -274,6 +287,16 @@ func TestMintContractSurvivesRestart(t *testing.T) {
 	require.True(t, restarted.WasmKeeper.IsPinnedCode(restartedCtx, restarted.WasmKeeper.GetContractInfo(restartedCtx, got).CodeID))
 	require.Equal(t, addr, got)
 	require.Equal(t, want, mintQueries(t, restarted, restartedCtx))
+
+	before := restarted.BankKeeper.GetSupply(restartedCtx, appconst.DENOM_UNIBI).Amount
+	header := cmtproto.Header{Height: restarted.LastBlockHeight() + 1, Time: ctx.BlockTime().Add(time.Second)}
+	restarted.BeginBlock(sdk.RequestBeginBlock{Header: header})
+	next := restarted.NewContext(false, header)
+	state, err := restarted.InflationKeeper.ContractState(next)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.Period)
+	payout := mint.CalculateEpochMintProvision(state.Params, 0).TruncateInt()
+	require.Equal(t, before.Add(payout), restarted.BankKeeper.GetSupply(next, appconst.DENOM_UNIBI).Amount)
 }
 
 func TestMintHistoricalQueries(t *testing.T) {
@@ -298,6 +321,26 @@ func TestMintHistoricalQueries(t *testing.T) {
 	require.Equal(t, want, mintQueries(t, chain, historical))
 }
 
+func TestMintUpgradeAccount(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	ctx = ctx.WithBlockHeight(77)
+	hash := sha256.Sum256(mint.ContractWasm())
+	addr := wasmkeeper.BuildContractAddressPredictable(hash[:], mintkeeper.ContractSender(), []byte("x-mint"), nil)
+	coins := sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 1_234_567))
+	require.NoError(t, testapp.FundAccount(chain.BankKeeper, ctx, addr, coins))
+	before := chain.AccountKeeper.GetAccount(ctx, addr)
+	require.NotNil(t, before)
+	registerMintUpgrade(chain)
+	plan := upgradetypes.Plan{Name: upgrades.UpgradeMintWasm.UpgradeName, Height: ctx.BlockHeight()}
+	require.NoError(t, chain.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
+	chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
+	got, active := chain.InflationKeeper.ContractAddr(ctx)
+	require.True(t, active)
+	require.Equal(t, addr, got)
+	require.Equal(t, before, chain.AccountKeeper.GetAccount(ctx, addr))
+	require.Equal(t, coins, chain.BankKeeper.GetAllBalances(ctx, addr))
+}
+
 func TestMintActivationChecksInflationAccount(t *testing.T) {
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
@@ -308,4 +351,146 @@ func TestMintActivationChecksInflationAccount(t *testing.T) {
 	key := append(wasmtypes.GetContractStorePrefix(addr), []byte("inflation_account")...)
 	store.Set(key, []byte(`"`+mintkeeper.ContractSender().String()+`"`))
 	require.ErrorContains(t, chain.InflationKeeper.ActivateContract(ctx), "invalid x-mint inflation account")
+}
+
+func TestMintHarvestByElapsedTime(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	start := ctx.BlockTime()
+	seedMintBoundary(t, chain, ctx.WithBlockTime(start.Add(24*time.Hour)))
+	params := chain.InflationKeeper.GetParams(ctx)
+	// 3,090 unibi per period. Each day pays 30, 30 and 43 unibi.
+	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.003090")}
+	params.InflationDistribution = mint.InflationDistribution{
+		StakingRewards:    sdkmath.LegacyMustNewDecFromStr("0.3"),
+		CommunityPool:     sdkmath.LegacyMustNewDecFromStr("0.3"),
+		StrategicReserves: sdkmath.LegacyMustNewDecFromStr("0.4"),
+	}
+	chain.InflationKeeper.Params.Set(ctx, params)
+	initial := chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount
+	root, err := chain.SudoKeeper.GetRootAddr(ctx)
+	require.NoError(t, err)
+	reserve := chain.BankKeeper.GetBalance(ctx, root, appconst.DENOM_UNIBI).Amount
+	const interval = mintmod.HarvestInterval
+	check := func(height int64, elapsed time.Duration, issued int64) {
+		t.Helper()
+		ctx = ctx.WithBlockHeight(height).WithBlockTime(start.Add(elapsed))
+		chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
+		require.Equal(t, initial.AddRaw(issued), chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)
+	}
+	check(interval, time.Hour, 0) // Unregistered chains stay daily.
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
+	check(2*interval-1, 5*time.Hour, 0)
+	check(2*interval, 6*time.Hour, 24)
+	state, err := chain.InflationKeeper.ContractState(ctx)
+	require.NoError(t, err)
+	require.Zero(t, state.Period)
+	require.EqualValues(t, 2, state.SkippedEpochs)
+	chain, ctx = restoreUpgradeTestGenesis(t, chain, ctx)
+	check(3*interval, 18*time.Hour, 76)
+	check(4*interval, 24*time.Hour, 103)
+	// Only the first payment sweeps the pre-existing 7 unibi.
+	require.Equal(t, reserve.AddRaw(50), chain.BankKeeper.GetBalance(ctx, root, appconst.DENOM_UNIBI).Amount)
+	require.True(t, chain.BankKeeper.GetBalance(ctx, chain.AccountKeeper.GetModuleAddress(mint.ModuleName), appconst.DENOM_UNIBI).IsZero())
+	state, err = chain.InflationKeeper.ContractState(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.Period)
+	require.EqualValues(t, 2, state.SkippedEpochs)
+	check(5*interval, 30*time.Hour, 127)
+}
+
+// TestMintSwitchKeepsDailyTotals pays one day natively, switches to the
+// contract mid-day, restarts from exported genesis, and checks that every
+// day still issues its full daily amount.
+func TestMintSwitchKeepsDailyTotals(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	start := ctx.BlockTime()
+	// Day 32 runs from start to start + 24h.
+	seedMintBoundary(t, chain, ctx.WithBlockTime(start.Add(24*time.Hour)))
+	params := chain.InflationKeeper.GetParams(ctx)
+	// 3,090 unibi per period. Each day pays 30, 30 and 43 unibi.
+	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.003090")}
+	params.InflationDistribution = mint.InflationDistribution{
+		StakingRewards:    sdkmath.LegacyMustNewDecFromStr("0.3"),
+		CommunityPool:     sdkmath.LegacyMustNewDecFromStr("0.3"),
+		StrategicReserves: sdkmath.LegacyMustNewDecFromStr("0.4"),
+	}
+	chain.InflationKeeper.Params.Set(ctx, params)
+	initial := chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount
+	const interval = mintmod.HarvestInterval
+	check := func(height int64, elapsed time.Duration, issued int64) {
+		t.Helper()
+		ctx = ctx.WithBlockHeight(height).WithBlockTime(start.Add(elapsed))
+		chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
+		require.Equal(t, initial.AddRaw(issued), chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)
+	}
+	check(interval, 24*time.Hour, 103) // The native scheme closes day 32.
+	ctx = ctx.WithBlockHeight(interval + 1).WithBlockTime(start.Add(30 * time.Hour))
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
+	check(2*interval, 36*time.Hour, 103+51) // Half of day 33 since its start.
+	check(3*interval, 48*time.Hour, 2*103)  // The contract closes day 33.
+	chain, ctx = restoreUpgradeTestGenesis(t, chain, ctx.WithBlockTime(start.Add(54*time.Hour)))
+	check(4*interval, 60*time.Hour, 2*103+51)
+	check(5*interval, 72*time.Hour, 3*103)
+	check(5*interval+1, 96*time.Hour, 4*103) // A close between harvests.
+	state, err := chain.InflationKeeper.ContractState(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.Period)
+	require.EqualValues(t, 2, state.SkippedEpochs)
+}
+
+// TestMintPaysActivationDayAfterAllCallsFail upgrades at midday and makes every
+// contract call fail until the next day. That call must still pay the whole
+// activation day.
+func TestMintPaysActivationDayAfterAllCallsFail(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	start := ctx.BlockTime()
+	// Day 32 runs from start to start + 24h.
+	seedMintBoundary(t, chain, ctx.WithBlockTime(start.Add(24*time.Hour)))
+	params := chain.InflationKeeper.GetParams(ctx)
+	// 3,090 unibi per period, 103 per day.
+	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.003090")}
+	chain.InflationKeeper.Params.Set(ctx, params)
+	initial := chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount
+	const interval = mintmod.HarvestInterval
+	check := func(height int64, elapsed time.Duration, issued int64) {
+		t.Helper()
+		ctx = ctx.WithBlockHeight(height).WithBlockTime(start.Add(elapsed))
+		chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
+		require.Equal(t, initial.AddRaw(issued), chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)
+	}
+	registerMintUpgrade(chain)
+	require.NoError(t, chain.UpgradeKeeper.ScheduleUpgrade(ctx, upgradetypes.Plan{
+		Name: upgrades.UpgradeMintWasm.UpgradeName, Height: interval + 1,
+	}))
+	check(interval+1, 12*time.Hour, 0)
+	addr, active := chain.InflationKeeper.ContractAddr(ctx)
+	require.True(t, active)
+
+	// The contract rejects its caller while the stored adapter is wrong.
+	store := ctx.KVStore(chain.GetKey(wasmtypes.StoreKey))
+	key := append(wasmtypes.GetContractStorePrefix(addr), []byte("adapter")...)
+	adapter := store.Get(key)
+	require.NotEmpty(t, adapter)
+	store.Set(key, []byte(`"nobody"`))
+	check(2*interval, 18*time.Hour, 0)
+	check(2*interval+1, 24*time.Hour, 0) // The close of day 32 fails.
+	store.Set(key, adapter)
+
+	check(3*interval, 36*time.Hour, 103+51) // All of day 32 and half of day 33.
+	check(4*interval, 48*time.Hour, 2*103)
+	state, err := chain.InflationKeeper.ContractState(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.Period)
+	require.EqualValues(t, 2, state.SkippedEpochs)
+}
+
+// TestEpochsBeginBlockBeforeMint pins the order the harvest relies on: it
+// reads the day epoch after epochs has rolled it, or it would harvest the old day.
+func TestEpochsBeginBlockBeforeMint(t *testing.T) {
+	chain, _ := testapp.NewNibiruTestAppAndContext()
+	order := chain.ModuleManager.OrderBeginBlockers
+	epochsAt, mintAt := slices.Index(order, epochs.ModuleName), slices.Index(order, mint.ModuleName)
+	require.NotEqual(t, -1, epochsAt)
+	require.NotEqual(t, -1, mintAt)
+	require.Less(t, epochsAt, mintAt)
 }

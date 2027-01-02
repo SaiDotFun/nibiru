@@ -34,7 +34,7 @@ func (s *Suite) TestMsgEthereumTx_CreateContract() {
 		{
 			name: "happy: deploy contract, sufficient gas limit",
 			scenario: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 				ethAcc := deps.Sender
 
 				// Leftover gas fee is refunded within EthereumTx from the FeeCollector
@@ -84,7 +84,7 @@ func (s *Suite) TestMsgEthereumTx_CreateContract() {
 		{
 			name: "sad: deploy contract, exceed gas limit",
 			scenario: func() {
-				deps := evmtest.NewTestDeps()
+				deps := evmtest.SharedTestDeps()
 				ethAcc := deps.Sender
 
 				s.T().Log("create eth tx msg, default create contract gas")
@@ -118,7 +118,7 @@ func (s *Suite) TestMsgEthereumTx_CreateContract() {
 }
 
 func (s *Suite) TestMsgEthereumTx_ExecuteContract() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ethAcc := deps.Sender
 
 	// Leftover gas fee is refunded within EthereumTx from the FeeCollector
@@ -192,7 +192,7 @@ func (s *Suite) TestMsgEthereumTx_SimpleTransfer() {
 	}
 
 	for _, tc := range testCases {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		ethAcc := deps.Sender
 
 		fundedAmount := evm.NativeToWei(big.NewInt(123)).Int64()
@@ -244,7 +244,7 @@ func (s *Suite) TestMsgEthereumTx_SimpleTransfer() {
 
 func (s *Suite) TestMaybeTruncateEventsForFailedEvmTx() {
 	mkDeps := func() evmtest.TestDeps {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.SetCtx(deps.Ctx().WithEventManager(sdk.NewEventManager()))
 		deps.Ctx().EventManager().EmitEvents(sdk.Events{
 			sdk.NewEvent("e1"),
@@ -297,7 +297,7 @@ func (s *Suite) TestMaybeTruncateEventsForFailedEvmTx() {
 // zero balance can execute a zero-value transfer. We assert no deduction and no refund
 // (fee collector and sender stay at 0).
 func (s *Suite) TestMsgEthereumTx_ZeroGas() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ethAcc := deps.Sender
 
 	nonce := deps.EvmKeeper.GetAccNonce(deps.Ctx(), ethAcc.EthAddr)
@@ -335,7 +335,7 @@ func (s *Suite) TestMsgEthereumTx_ZeroGas() {
 }
 
 func (s *Suite) TestMsgEthereumTx_ZeroGas_ClassifiesAllowlistedType2Tx() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ethAcc := deps.Sender
 	to := gethcommon.HexToAddress("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed")
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
@@ -368,7 +368,7 @@ func (s *Suite) TestMsgEthereumTx_ZeroGas_ClassifiesAllowlistedType2Tx() {
 }
 
 func (s *Suite) TestMsgEthereumTx_ZeroGas_NonZeroValueTransfersWithoutGasPayment() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ethAcc := deps.Sender
 	to := gethcommon.HexToAddress("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed")
 	deps.App.SudoKeeper.ZeroGasActors.Set(deps.Ctx(), sudo.ZeroGasActors{
@@ -413,7 +413,7 @@ func (s *Suite) TestMsgEthereumTx_ZeroGas_NonZeroValueTransfersWithoutGasPayment
 // higher gas limit. With bypass, RefundGas is skipped so no refund occurs. Balances stay at 0.
 // Same setup: msg_server only, zero-gas marker injected in context (ante not run).
 func (s *Suite) TestMsgEthereumTx_ZeroGas_WithRefund() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ethAcc := deps.Sender
 
 	gasLimit := uint64(100_000) // simple transfer uses 21000, remainder would be refunded but we skip
@@ -455,7 +455,7 @@ func (s *Suite) TestMsgEthereumTx_ZeroGas_WithRefund() {
 // No deduction, no refund. Fee collector unchanged from deploy, sender stays at 0.
 // Context is given the zero-gas marker so we test msg_server behavior without running ante.
 func (s *Suite) TestMsgEthereumTx_ZeroGas_Reverted() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ethAcc := deps.Sender
 
 	err := testapp.FundModuleAccount(
@@ -613,7 +613,7 @@ func (s *Suite) TestEthereumTx_ABCI_ZeroGasAutomaticForNonLegacy() {
 }
 
 func (s *Suite) TestMsgEthereumTx_LogBudgetFailureRollsBack() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ctx := deps.Ctx()
 	deps.App.UpgradeKeeper.EnableMessageValidation(ctx)
 	deps.SetCtx(ctx.WithBlockHeight(ctx.BlockHeight() + 1))
