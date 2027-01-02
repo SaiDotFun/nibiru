@@ -174,15 +174,16 @@ func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int
 	if source.Version != h || !source.Timestamp.Equal(info.Timestamp) || (h < last && !bytes.Equal(source.Hash(), info.Hash())) {
 		return errors.New("historical commit metadata mismatch")
 	}
+	seen := make(map[string]bool, len(names))
 	for _, s := range source.StoreInfos {
 		// Older commits may include memory stores with no IAVL tree.
 		if s.CommitId.Version == 0 && len(s.CommitId.Hash) == 0 {
 			continue
 		}
-		if !names[s.Name] || s.CommitId.Version != h {
+		if !names[s.Name] || seen[s.Name] || s.CommitId.Version != h {
 			return errors.New("historical store layout mismatch")
 		}
-		delete(names, s.Name)
+		seen[s.Name] = true
 		// Open a tree at the newest height that still lists it. A store
 		// retired before the switch cannot be mounted at the import height.
 		tree := f.trees[s.Name]
@@ -207,10 +208,10 @@ func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int
 			return fmt.Errorf("%s: %w", s.Name, err)
 		}
 	}
-	if len(names) != 0 {
+	if len(seen) != len(names) {
 		return errors.New("historical store layout mismatch")
 	}
-	return nil
+	return checkUnlisted(reader, stores, names)
 }
 
 // recordStores visits one key per store in each of the adjacent live and
