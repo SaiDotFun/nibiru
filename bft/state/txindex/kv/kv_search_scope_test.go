@@ -13,6 +13,14 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
+// searchAll returns every match as one page.
+func searchAll(idx *TxIndex) func(context.Context, *query.Query) ([]*abci.TxResult, error) {
+	return func(ctx context.Context, q *query.Query) ([]*abci.TxResult, error) {
+		results, _, err := idx.SearchPage(ctx, q, Page{Number: 1, Size: 100})
+		return results, err
+	}
+}
+
 func TestSearchByTransaction(t *testing.T) {
 	idx := NewTxIndex(db.NewMemDB())
 	old := txResultWithEvents([]abci.Event{
@@ -47,7 +55,7 @@ func TestSearchByTransaction(t *testing.T) {
 		crosses bool
 	}{
 		{"default event", idx.Search, false},
-		{"transaction", idx.SearchByTransaction, true},
+		{"transaction", searchAll(idx), true},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			for _, test := range []struct {
@@ -107,7 +115,7 @@ func TestSearchByTransactionLiteralAttributes(t *testing.T) {
 	} {
 		t.Run(test.predicates, func(t *testing.T) {
 			for _, suffix := range []string{"", fmt.Sprintf(" AND tx.height = %d", tx.Height)} {
-				results, err := idx.SearchByTransaction(t.Context(), query.MustParse(test.predicates+suffix))
+				results, err := searchAll(idx)(t.Context(), query.MustParse(test.predicates+suffix))
 				require.NoError(t, err)
 				if test.matches {
 					require.Equal(t, []*abci.TxResult{tx}, results)
@@ -152,7 +160,7 @@ func TestSearchByTransactionTypedComparisons(t *testing.T) {
 		{"block.height >= 8 AND tx.height >= 8", false},
 	} {
 		t.Run(test.predicates, func(t *testing.T) {
-			results, err := idx.SearchByTransaction(t.Context(), query.MustParse(test.predicates))
+			results, err := searchAll(idx)(t.Context(), query.MustParse(test.predicates))
 			require.NoError(t, err)
 			if test.matches {
 				require.Equal(t, []*abci.TxResult{tx}, results)
@@ -164,6 +172,6 @@ func TestSearchByTransactionTypedComparisons(t *testing.T) {
 
 	absentHash := fmt.Sprintf("tx.hash = '%X'", types.Tx("absent").Hash())
 	mixed := "memo.price > 0.1 AND memo.price < DATE 2026-11-25 AND " + absentHash
-	_, err := idx.SearchByTransaction(t.Context(), query.MustParse(mixed))
+	_, err := searchAll(idx)(t.Context(), query.MustParse(mixed))
 	require.ErrorContains(t, err, "cannot combine numeric and temporal comparisons")
 }

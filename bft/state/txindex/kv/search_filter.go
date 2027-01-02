@@ -1,11 +1,11 @@
 package kv
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	dbm "github.com/cometbft/cometbft-db"
 	"strings"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -31,14 +31,15 @@ type EventGroupFilter struct {
 const maxHeightScan = 10_000
 
 // SearchFilter selects candidates from the existing KV index and verifies event
-// groups against the stored transaction. Each group must match one event.
-func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter) ([]*abci.TxResult, error) {
+// groups against the stored transaction. Each group must match one event. It
+// returns one page and the total number of matches.
+func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter, page Page) ([]*abci.TxResult, int, error) {
 	prefix, err := filter.candidatePrefix()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
-	matches := make([]*abci.TxResult, 0)
+	matches := newPageCollector(page)
 	if filter.Hash != "" {
 		hashText := filter.Hash
 		if strings.HasPrefix(hashText, "0x") || strings.HasPrefix(hashText, "0X") {
@@ -46,61 +47,102 @@ func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter) ([]*a
 		}
 		hash, err := hex.DecodeString(hashText)
 		if err != nil || len(hash) != tmhash.Size {
-			return nil, errors.New("transaction hash must be a 32-byte hexadecimal string")
+			return nil, 0, errors.New("transaction hash must be a 32-byte hexadecimal string")
 		}
-		tx, err := txi.Get(hash)
-		if err != nil {
-			return nil, err
+		if err := txi.addIfMatches(filter, hash, matches); err != nil {
+			return nil, 0, err
 		}
-		if filter.matches(tx) {
-			matches = append(matches, tx)
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
 		}
-		return matches, ctx.Err()
+		return txi.loadPage(ctx, matches, true)
 	}
 
 	seen := make(map[string]struct{})
 	if prefix != nil {
-		err := txi.appendSearchMatches(ctx, filter, prefix, seen, &matches)
-		return matches, err
+		if err := txi.addSearchMatches(ctx, filter, prefix, seen, matches); err != nil {
+			return nil, 0, err
+		}
+		return txi.loadPage(ctx, matches, true)
 	}
 
 	for height := filter.MinHeight; ; height++ {
-		if err := txi.appendSearchMatches(ctx, filter, startKey(types.TxHeightKey, height), seen, &matches); err != nil {
-			return nil, err
+		if err := txi.addSearchMatches(ctx, filter, startKey(types.TxHeightKey, height), seen, matches); err != nil {
+			return nil, 0, err
 		}
 		if height == filter.MaxHeight {
-			return matches, nil
+			return txi.loadPage(ctx, matches, true)
 		}
 	}
 }
 
-func (txi *TxIndex) appendSearchMatches(ctx context.Context, filter SearchFilter, prefix []byte, seen map[string]struct{}, matches *[]*abci.TxResult) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	it, err := dbm.IteratePrefix(txi.store, prefix)
-	if err != nil {
-		return err
-	}
-	defer it.Close()
-	for ; it.Valid(); it.Next() {
+func (txi *TxIndex) addSearchMatches(ctx context.Context, filter SearchFilter, prefix []byte, seen map[string]struct{}, matches *pageCollector) error {
+	nextStart, end := prefixRange(prefix)
+	batch := make([][]byte, 0, cursorBatchSize)
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		hash := it.Value()
-		if _, ok := seen[string(hash)]; ok {
-			continue
-		}
-		seen[string(hash)] = struct{}{}
-		tx, err := txi.Get(hash)
+		batch = batch[:0]
+		var lastKey []byte
+		err := func() error {
+			it, err := txi.store.Iterator(nextStart, end)
+			if err != nil {
+				return err
+			}
+			defer it.Close()
+			for ; it.Valid(); it.Next() {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				hash := it.Value()
+				if _, ok := seen[string(hash)]; ok {
+					continue
+				}
+				seen[string(hash)] = struct{}{}
+				batch = append(batch, bytes.Clone(hash))
+				if len(batch) == cursorBatchSize {
+					lastKey = bytes.Clone(it.Key())
+					break
+				}
+			}
+			return it.Error()
+		}()
 		if err != nil {
 			return err
 		}
-		if filter.matches(tx) {
-			*matches = append(*matches, tx)
+		for _, hash := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := txi.addIfMatches(filter, hash, matches); err != nil {
+				return err
+			}
+		}
+		if lastKey == nil {
+			return nil
+		}
+		nextStart = append(lastKey, 0)
+		if end != nil && bytes.Compare(nextStart, end) >= 0 {
+			return nil
 		}
 	}
-	return it.Error()
+}
+
+// addIfMatches decodes the whole receipt only when the filter has event groups.
+func (txi *TxIndex) addIfMatches(filter SearchFilter, hash []byte, matches *pageCollector) error {
+	load := txi.receiptPosition
+	if len(filter.Events) > 0 {
+		load = txi.Get
+	}
+	tx, err := load(hash)
+	if err != nil {
+		return err
+	}
+	if filter.matches(tx) {
+		matches.add(eventMatch{hash: string(hash), height: tx.Height, index: tx.Index})
+	}
+	return nil
 }
 
 func (f SearchFilter) matches(tx *abci.TxResult) bool {

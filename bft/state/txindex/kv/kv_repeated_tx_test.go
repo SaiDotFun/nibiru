@@ -125,11 +125,11 @@ func TestSearchAcceptsWideHeightBounds(t *testing.T) {
 	result := txResultWithEvents(nil)
 	require.NoError(t, idx.Index(result))
 
-	matches, err := idx.SearchByTransaction(t.Context(), query.MustParse("tx.height < 9223372036854775808"))
+	matches, err := searchAll(idx)(t.Context(), query.MustParse("tx.height < 9223372036854775808"))
 	require.NoError(t, err)
 	require.Equal(t, []*abci.TxResult{result}, matches)
 
-	matches, err = idx.SearchByTransaction(t.Context(), query.MustParse("tx.height = 9223372036854775808"))
+	matches, err = searchAll(idx)(t.Context(), query.MustParse("tx.height = 9223372036854775808"))
 	require.NoError(t, err)
 	require.Empty(t, matches)
 }
