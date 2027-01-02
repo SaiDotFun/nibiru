@@ -634,11 +634,7 @@ func (s *SDB) Commit() {
 	// original ctx to be committed by the baseapp.
 	{
 		ctxs := append(s.savedCtxs, s.evmTxCtx)
-		for i := len(ctxs) - 1; i > 0; i-- {
-			ctx := ctxs[i]
-			ctx.MultiStore().(sdk.CacheMultiStore).Write()
-		}
-		s.flat.committed()
+		s.flat.commit(ctxs)
 	}
 }
 
