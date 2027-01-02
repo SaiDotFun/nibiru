@@ -57,18 +57,17 @@ func (app *NibiruApp) initSDKKeepers() {
 }
 
 // sdkModules returns the modules of the keepers [NibiruApp.initSDKKeepers]
-// builds, plus genutil. Their legacy param subspaces are nil, as depinject
-// left them: they only serve migrations from x/params, which have all run.
+// builds, plus genutil.
 func (app *NibiruApp) sdkModules() []module.AppModule {
 	cdc := app.appCodec
 	return []module.AppModule{
 		params.NewAppModule(app.paramsKeeper),
 		staking.NewAppModule(cdc, app.StakingKeeper,
-			app.AccountKeeper, app.BankKeeper, nil),
+			app.AccountKeeper, app.BankKeeper),
 		distr.NewAppModule(cdc, app.DistrKeeper,
-			app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),
+			app.AccountKeeper, app.BankKeeper, app.StakingKeeper),
 		slashing.NewAppModule(cdc, app.slashingKeeper,
-			app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),
+			app.AccountKeeper, app.BankKeeper, app.StakingKeeper),
 		evidence.NewAppModule(app.evidenceKeeper),
 		genutil.NewAppModule(app.AccountKeeper, app.StakingKeeper,
 			app.DeliverTx, app.txConfig),

@@ -15,6 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMainnetBuildOptOutRemoved(t *testing.T) {
+	root, _ := nibid.NewRootCmd()
+	start, _, err := root.Find([]string{"start"})
+	require.NoError(t, err)
+	require.Equal(t, "start", start.Name())
+	require.ErrorContains(t, start.ParseFlags([]string{"--unsafe-skip-mainnet-build-check"}), "unknown flag")
+}
+
 func TestRootCmdConfig(t *testing.T) {
 	home := t.TempDir()
 	rootCmd, _ := nibid.NewRootCmd()

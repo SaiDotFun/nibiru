@@ -159,7 +159,7 @@ func build(cfg Config) *App {
 	cdc := app.Codec
 	ak := authkeeper.NewAccountKeeper(cdc, keys["auth"], authtypes.ProtoBaseAccount, perms, sdk.GetConfig().GetBech32AccountAddrPrefix(), authority)
 	bk := bankkeeper.NewBaseKeeper(cdc, keys["bank"], ak, blocked, authority)
-	var bankModule module.AppModule = bank.NewAppModule(cdc, bk, ak, nil)
+	var bankModule module.AppModule = bank.NewAppModule(cdc, bk, ak)
 	// The two bank modules share a store format. Route bank messages through
 	// the Nibiru implementation when testing its send restrictions.
 	if cfg.NibiruBank {
@@ -181,12 +181,12 @@ func build(cfg Config) *App {
 	ck := consensuskeeper.NewKeeper(cdc, keys["consensus"], authority)
 	app.SetParamStore(&ck)
 	mm := module.NewManager(
-		auth.NewAppModule(cdc, ak, nil, nil),
+		auth.NewAppModule(cdc, ak, nil),
 		bankModule,
-		distribution.NewAppModule(cdc, dk, ak, bk, sk, nil),
-		staking.NewAppModule(cdc, sk, ak, bk, nil),
-		slashing.NewAppModule(cdc, slash, ak, bk, sk, nil),
-		gov.NewAppModule(cdc, gk, ak, bk, nil),
+		distribution.NewAppModule(cdc, dk, ak, bk, sk),
+		staking.NewAppModule(cdc, sk, ak, bk),
+		slashing.NewAppModule(cdc, slash, ak, bk, sk),
+		gov.NewAppModule(cdc, gk, ak, bk),
 		evidence.NewAppModule(app.EvidenceKeeper),
 		capability.NewAppModule(cdc, *app.CapabilityKeeper, false),
 		consensus.NewAppModule(cdc, ck),

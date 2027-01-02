@@ -20,13 +20,12 @@ import (
 // writes proposals routed through Keeper.
 type AppModule struct {
 	sdkgov.AppModule
-	k              Keeper
-	legacySubspace govtypes.ParamSubspace
+	k Keeper
 }
 
-// NewAppModule wraps the native module. legacySubspace serves its migrations.
-func NewAppModule(native sdkgov.AppModule, k Keeper, legacySubspace govtypes.ParamSubspace) AppModule {
-	return AppModule{native, k, legacySubspace}
+// NewAppModule wraps the native module.
+func NewAppModule(native sdkgov.AppModule, k Keeper) AppModule {
+	return AppModule{native, k}
 }
 
 // RegisterServices registers the native services on the routing servers.
@@ -39,13 +38,6 @@ func (am AppModule) RegisterServices(cfg module.Configurator) {
 	queries := NewQueryServer(am.k)
 	v1.RegisterQueryServer(cfg.QueryServer(), queries)
 	v1beta1.RegisterQueryServer(cfg.QueryServer(), govkeeper.NewLegacyQueryServer(queries))
-
-	m := govkeeper.NewMigrator(am.k.native, am.legacySubspace)
-	for i, migrate := range []module.MigrationHandler{m.Migrate1to2, m.Migrate2to3, m.Migrate3to4} {
-		if err := cfg.RegisterMigration(govtypes.ModuleName, uint64(i+1), migrate); err != nil {
-			panic(fmt.Sprintf("register x/gov migration from version %d: %v", i+1, err))
-		}
-	}
 }
 
 // RegisterInvariants registers the deposit invariant. After activation the

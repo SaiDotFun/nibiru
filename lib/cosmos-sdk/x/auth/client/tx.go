@@ -7,18 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
-
-	"github.com/cosmos/gogoproto/jsonpb"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keyring"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/migrations/legacytx"
 )
 
 // GasEstimateResponse defines a response definition for tx gas estimation.
@@ -180,26 +175,6 @@ func populateAccountFromState(
 	}
 
 	return txBldr.WithAccountNumber(num).WithSequence(seq), nil
-}
-
-// GetTxEncoder return tx encoder from global sdk configuration if ones is defined.
-// Otherwise returns encoder with default logic.
-func GetTxEncoder(cdc *codec.LegacyAmino) (encoder sdk.TxEncoder) {
-	encoder = sdk.GetConfig().GetTxEncoder()
-	if encoder == nil {
-		encoder = legacytx.DefaultTxEncoder(cdc)
-	}
-
-	return encoder
-}
-
-func ParseQueryResponse(bz []byte) (sdk.SimulationResponse, error) {
-	var simRes sdk.SimulationResponse
-	if err := jsonpb.Unmarshal(strings.NewReader(string(bz)), &simRes); err != nil {
-		return sdk.SimulationResponse{}, err
-	}
-
-	return simRes, nil
 }
 
 func isTxSigner(user sdk.AccAddress, signers []sdk.AccAddress) bool {
