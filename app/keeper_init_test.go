@@ -12,6 +12,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
@@ -25,7 +26,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
 	paramproposal "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types/proposal"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
-	ibcclienttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
@@ -34,7 +34,8 @@ import (
 // message routing, and proposal persistence. Routing an authorized parameter
 // update through the app also proves the service uses the app's keeper.
 func TestExplicitGovernanceWiring(t *testing.T) {
-	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	deps := evmtest.SharedTestDeps()
+	nibiru, ctx := deps.App, deps.Ctx()
 	keeper := nibiru.GovKeeper
 	authority := authtypes.NewModuleAddress(govtypes.ModuleName).String()
 	require.Equal(t, authority, keeper.GetAuthority())
@@ -43,14 +44,16 @@ func TestExplicitGovernanceWiring(t *testing.T) {
 	require.Equal(t, uint64(gov.ConsensusVersion), nibiru.UpgradeKeeper.GetModuleVersionMap(ctx)[govtypes.ModuleName])
 
 	// Native and legacy message services must be registered against the same
-	// explicit keeper, and the app's four legacy proposal routes must survive.
+	// explicit keeper, and the app's three legacy proposal routes must survive.
+	// The IBC client route went with IBC.
 	require.NotNil(t, nibiru.MsgServiceRouter().Handler(&v1.MsgSubmitProposal{}))
 	require.NotNil(t, nibiru.MsgServiceRouter().Handler(&v1beta1.MsgSubmitProposal{}))
 	for _, route := range []string{
-		govtypes.RouterKey, paramproposal.RouterKey, upgradetypes.RouterKey, ibcclienttypes.RouterKey,
+		govtypes.RouterKey, paramproposal.RouterKey, upgradetypes.RouterKey,
 	} {
 		require.True(t, keeper.LegacyRouter().HasRoute(route), route)
 	}
+	require.False(t, keeper.LegacyRouter().HasRoute("ibc"))
 
 	params := keeper.GetParams(ctx)
 	updated := params

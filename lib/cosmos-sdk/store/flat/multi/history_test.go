@@ -12,6 +12,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
@@ -48,6 +49,24 @@ func TestRollbackLeavesNoTrace(t *testing.T) {
 	long, s := run(6)
 	require.NoError(t, s.RollbackToVersion(2))
 	require.Equal(t, dump(t, short), dump(t, long))
+}
+
+func TestRollbackClearsAuditCursor(t *testing.T) {
+	db := newDB(t)
+	s := load(t, db, "bank")
+	set(s, "bank", "balance", "1")
+	first := commit(t, s)
+	require.NoError(t, prune.HoldComparison(db, first.Version))
+	set(s, "bank", "balance", "2")
+	commit(t, s)
+	require.NoError(t, db.Set(prune.AuditCursorKey(), []byte("partial"), pebble.NoSync))
+
+	require.NoError(t, s.RollbackToVersion(first.Version))
+	require.Equal(t, first, s.LastCommitID())
+	pending, err := prune.PendingComparison(db)
+	require.NoError(t, err)
+	require.Equal(t, first.Version, pending)
+	require.NotContains(t, dump(t, db), string(prune.AuditCursorKey()))
 }
 
 // A rollback right after a commit that starts a pruning pass either finds the

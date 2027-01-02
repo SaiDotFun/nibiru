@@ -51,15 +51,25 @@ export async function execCommand(
 }
 
 export async function waitForTx(txhash: string): Promise<TxResRaw> {
-  // Allow time for the tx to be included in a block.
-  await new Promise((resolve) => setTimeout(resolve, 6000))
-
-  const { stdout } = await execCommand(
-    `nibid q tx ${txhash} --node ${CONFIG.node}`,
-  )
-
-  const jsonResult = JSON.parse(stdout) as TxResRaw
-  return jsonResult
+  if (!/^[a-f0-9]{64}$/i.test(txhash))
+    throw new Error("Invalid transaction hash")
+  const deadline = performance.now() + 8000
+  while (true) {
+    try {
+      const { stdout } = await execCommand(
+        `nibid q tx ${txhash} --node ${CONFIG.node}`,
+      )
+      return JSON.parse(stdout) as TxResRaw
+    } catch (error) {
+      if (
+        !String(error).includes(`tx (${txhash.toUpperCase()}) not found`) ||
+        performance.now() >= deadline
+      ) {
+        throw error
+      }
+      await Bun.sleep(100)
+    }
+  }
 }
 
 export function ensureTxOk(result: TxResRaw): void {
@@ -86,8 +96,8 @@ export async function addZeroGasContract(evmAddr: string): Promise<void> {
   const cmd = `nibid tx sudo edit-zero-gas '${actors}' --from ${CONFIG.sudoFromKey} ${TX_FLAGS}`
 
   const { stdout } = await execCommand(cmd)
-  const txhash = JSON.parse(stdout).txhash as string
-
-  const txRes = await waitForTx(txhash)
+  const broadcast = JSON.parse(stdout) as TxResRaw
+  ensureTxOk(broadcast)
+  const txRes = await waitForTx(broadcast.txhash)
   ensureTxOk(txRes)
 }

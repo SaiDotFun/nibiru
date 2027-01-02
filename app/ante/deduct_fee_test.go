@@ -12,7 +12,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 )
 
@@ -28,7 +27,7 @@ func unibi(x int64) sdk.Coins { return sdk.NewCoins(sdk.NewInt64Coin(appconst.DE
 //     invalid gas error; in simulation mode, the tx should be accepted to allow
 //     client-side estimation flows.
 func (s *Suite) TestDeductFeeDecorator_ZeroGas() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	sender := deps.Sender
 	s.Require().NoError(testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), sender.NibiruAddr, unibi(1)))
 
@@ -81,7 +80,7 @@ func (s *Suite) TestDeductFeeDecorator_ZeroGas() {
 //  4. Set a very low min gas price in CheckTx so the fee is sufficient -> expect success,
 //     and the returned context priority equals the smallest gas price amount (10 here).
 func (s *Suite) TestEnsureMempoolFees() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	sender := deps.Sender
 	s.Require().NoError(testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), sender.NibiruAddr, unibi(1_000_000)))
 
@@ -148,7 +147,7 @@ func (s *Suite) TestEnsureMempoolFees() {
 //     the account and run again.
 //   - Expectation: the first run errors; the second run succeeds after funding.
 func (s *Suite) TestDeductFees() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	sender := deps.Sender
 
 	txCfg := deps.App.GetTxConfig()
@@ -206,7 +205,7 @@ func (s *Suite) TestDeductFees() {
 //   - Expectation: the bank balance is unchanged before/after ante execution,
 //     proving that no fees were deducted for zero-gas actors.
 func (s *Suite) TestZeroGasActorSkipsFeeDeduction() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	zeroGasSender := evmtest.NewEthPrivAcc()
 	// Set zero gas actors to include zeroGasSender and a dummy contract
 	wasmContracts := test.SetupWasmContracts(&deps, &s.Suite)
@@ -257,39 +256,40 @@ func (s *Suite) TestZeroGasActorSkipsFeeDeduction() {
 
 	balAfter := deps.App.BankKeeper.GetBalance(deps.Ctx(), zeroGasSender.NibiruAddr, appconst.DENOM_UNIBI)
 	s.Require().Equal(balBefore, balAfter, "expect zero fees deducted for zero gas actor")
+
+	txBuilder.SetFeeGranter(zeroGasSender.NibiruAddr)
+	_, err = antehandler(deps.Ctx(), txBuilder.GetTx(), false)
+	s.Require().ErrorContains(err, "fee grants are not enabled")
 }
 
-// TestDeductFeeDecorator_RejectsFeeGranter checks that a tx naming a fee
-// granter fails before any fee moves, since Nibiru no longer runs feegrant.
-func (s *Suite) TestDeductFeeDecorator_RejectsFeeGranter() {
-	deps := evmtest.NewTestDeps()
-	sender := deps.Sender
-	s.Require().NoError(testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), sender.NibiruAddr, unibi(1_000)))
-
-	txCfg := deps.App.GetTxConfig()
-	txBuilder := txCfg.NewTxBuilder()
-	s.Require().NoError(txBuilder.SetMsgs(&wasm.MsgExecuteContract{
-		Sender:   sender.NibiruAddr.String(),
-		Contract: sender.NibiruAddr.String(),
-		Msg:      wasm.RawContractMessage([]byte("{}")),
-	}))
-	txBuilder.SetFeeAmount(unibi(100))
-	txBuilder.SetGasLimit(100)
-
-	acc := deps.App.AccountKeeper.GetAccount(deps.Ctx(), sender.NibiruAddr)
-	antehandler := sdk.ChainAnteDecorators(
-		ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, nil))
-	for _, granter := range []sdk.AccAddress{testutil.NewAccAddress(), sender.NibiruAddr} {
-		txBuilder.SetFeeGranter(granter)
-		blockTx, err := s.CreateTestTx(
-			txBuilder, []cryptotypes.PrivKey{sender.PrivKey},
-			[]uint64{acc.GetAccountNumber()}, []uint64{acc.GetSequence()},
-			deps.Ctx().ChainID(), txCfg,
-		)
-		s.Require().NoError(err)
-		_, err = antehandler(deps.Ctx(), blockTx, false)
-		s.Require().ErrorContains(err, "fee grants are not enabled")
+func (s *Suite) TestDeductFeeDecoratorRejectsFeeGranter() {
+	deps := evmtest.SharedTestDeps()
+	sender := deps.Sender.NibiruAddr
+	sponsor := evmtest.NewEthPrivAcc().NibiruAddr
+	ctx := deps.Ctx()
+	bank := deps.App.BankKeeper
+	for _, addr := range []sdk.AccAddress{sender, sponsor} {
+		s.Require().NoError(testapp.FundAccount(bank, ctx, addr, unibi(1000)))
 	}
-	s.Require().Equal(unibi(1_000),
-		deps.App.BankKeeper.GetAllBalances(deps.Ctx(), sender.NibiruAddr))
+	builder := deps.App.GetTxConfig().NewTxBuilder()
+	s.Require().NoError(builder.SetMsgs(&wasm.MsgExecuteContract{
+		Sender: sender.String(), Contract: sender.String(), Msg: wasm.RawContractMessage("{}"),
+	}))
+	builder.SetGasLimit(100)
+	handler := sdk.ChainAnteDecorators(ante.NewDeductFeeDecorator(deps.App.AccountKeeper, bank, nil))
+	for _, fee := range []sdk.Coins{nil, unibi(100)} {
+		builder.SetFeeAmount(fee)
+		for _, granter := range []sdk.AccAddress{sponsor, sender} {
+			builder.SetFeeGranter(granter)
+			_, err := handler(ctx, builder.GetTx(), false)
+			s.Require().ErrorContains(err, "fee grants are not enabled")
+		}
+		s.Require().Equal(unibi(1000), bank.GetAllBalances(ctx, sender))
+		s.Require().Equal(unibi(1000), bank.GetAllBalances(ctx, sponsor))
+		builder.SetFeeGranter(nil)
+		_, err := handler(ctx, builder.GetTx(), false)
+		s.Require().NoError(err)
+	}
+	s.Require().Equal(unibi(900), bank.GetAllBalances(ctx, sender))
+	s.Require().Equal(unibi(1000), bank.GetAllBalances(ctx, sponsor))
 }

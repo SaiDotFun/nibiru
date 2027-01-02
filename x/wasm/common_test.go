@@ -1,7 +1,6 @@
 package wasm_test
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,18 +11,6 @@ import (
 )
 
 const firstCodeID = 1
-
-type ibcReflectInitMsg struct {
-	ReflectCodeID uint64 `json:"reflect_code_id"`
-}
-
-func (m ibcReflectInitMsg) getBytes(tb testing.TB) []byte {
-	tb.Helper()
-
-	initMsgBz, err := json.Marshal(m)
-	require.NoError(tb, err)
-	return initMsgBz
-}
 
 // ensure store code returns the expected response
 func assertStoreCodeResponse(t *testing.T, data []byte, expected uint64) {

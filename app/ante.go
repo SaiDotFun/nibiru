@@ -2,8 +2,8 @@ package app
 
 import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-
-	ibcante "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/ante"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
+	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 
@@ -29,6 +29,13 @@ func NewAnteHandler(
 			return ctx, err
 		}
 
+		// Check the raw envelope before dispatch. Ethereum transactions skip
+		// Cosmos fee deduction, and FeeGranter panics on malformed addresses.
+		if wrapped, ok := tx.(interface{ GetProtoTx() *txtypes.Tx }); ok &&
+			wrapped.GetProtoTx().GetAuthInfo().GetFee().GetGranter() != "" {
+			return ctx, sdkerrors.ErrInvalidRequest.Wrap("fee grants are not enabled")
+		}
+
 		var anteHandler sdk.AnteHandler
 		if !evm.IsEthTx(tx) {
 			anteHandler = NewAnteHandlerNonEVM(keepers.PublicKeepers, options)
@@ -52,10 +59,14 @@ func NewAnteHandlerNonEVM(
 	}
 	return sdk.ChainAnteDecorators(
 		ante.AnteDecPreventEthereumTxMsgs{}, // reject MsgEthereumTxs
+		ante.AnteDecAuthzGuard{},            // disable certain messages in authz grant "generic"
 		authante.NewSetUpContextDecorator(),
 		ante.AnteDecZeroGasActors{PublicKeepers: pk},
 		wasmkeeper.NewLimitSimulationGasDecorator(opts.WasmConfig.SimulationGasLimit),
 		wasmkeeper.NewCountTXDecorator(opts.TxCounterStoreKey),
+		// TODO: bug(security): Authz is unsafe. Let's include a guard to make
+		// things safer.
+		// ticket: https://github.com/NibiruChain/nibiru/issues/1915
 		authante.NewExtensionOptionsDecorator(opts.ExtensionOptionChecker),
 		authante.NewValidateBasicDecorator(),
 		contractJSON,
@@ -75,7 +86,6 @@ func NewAnteHandlerNonEVM(
 		authante.NewSigGasConsumeDecorator(opts.AccountKeeper, opts.SigGasConsumer),
 		signatures,
 		authante.NewIncrementSequenceDecorator(opts.AccountKeeper),
-		ibcante.NewRedundantRelayDecorator(opts.IBCKeeper),
 		ante.AnteDecBlockGasWanted{},
 	)
 }

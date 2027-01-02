@@ -38,6 +38,10 @@ func TestOutOfOrder(t *testing.T) {
 			{priority: 8, nonce: 3, address: sa},
 			{priority: 6, nonce: 2, address: sa},
 		},
+		{ // each sender's nonces are in order, the priorities are not
+			{priority: 10, nonce: 1, address: sa},
+			{priority: 20, nonce: 1, address: sb},
+		},
 	}
 
 	for _, outOfOrder := range outOfOrders {
@@ -375,10 +379,8 @@ func (s *MempoolTestSuite) TestRandomTxOrderManyTimes() {
 // validateOrder checks that the txs are ordered by priority and nonce
 // in O(n^2) time by checking each tx against all the other txs
 func validateOrder(mtxs []sdk.Tx) error {
-	iterations := 0
 	var itxs []txSpec
 	for i, mtx := range mtxs {
-		iterations++
 		tx := mtx.(testTx)
 		itxs = append(itxs, txSpec{p: int(tx.priority), n: int(tx.nonce), a: tx.address, i: i})
 	}
@@ -389,9 +391,20 @@ func validateOrder(mtxs []sdk.Tx) error {
 	// If t1 and t2 have different senders then there must be some t3 with
 	// t3.sender == t2.sender and t3.n < t2.n and t3.p <= t1.p
 
+	// blockerPriority[i] is the lowest priority among the txs that the sender of
+	// itxs[i] must send before it. Some t3 exists when it is at most t1.p.
+	blockerPriority := make([]int, len(itxs))
+	for i, b := range itxs {
+		blockerPriority[i] = math.MaxInt
+		for _, c := range itxs {
+			if c.n < b.n && c.p < blockerPriority[i] && c.a.Equals(b.a) {
+				blockerPriority[i] = c.p
+			}
+		}
+	}
+
 	for _, a := range itxs {
 		for _, b := range itxs {
-			iterations++
 			// when b is before a
 
 			// when a is before b
@@ -406,23 +419,13 @@ func validateOrder(mtxs []sdk.Tx) error {
 						return fmt.Errorf("same sender tx have wrong nonce order\n%v\n%v", a, b)
 					}
 				} else if a.p < b.p { // different sender
-					// find a tx with same sender as b and lower nonce
-					found := false
-					for _, c := range itxs {
-						iterations++
-						if c.a.Equals(b.a) && c.n < b.n && c.p <= a.p {
-							found = true
-							break
-						}
-					}
-					if !found {
+					if blockerPriority[b.i] > a.p {
 						return fmt.Errorf("different sender tx have wrong order\n%v\n%v", b, a)
 					}
 				}
 			}
 		}
 	}
-	// fmt.Printf("validation in iterations: %d\n", iterations)
 	return nil
 }
 

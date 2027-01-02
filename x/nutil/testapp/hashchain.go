@@ -54,7 +54,6 @@ type HashChain struct {
 	Hashes []string
 
 	header tmproto.Header
-	seqs   []uint64
 	rng    *rand.Rand
 }
 
@@ -91,14 +90,7 @@ func ResumeHashChain(
 	db tmdb.DB, appOpts servertypes.AppOptions, numAccounts int,
 ) *HashChain {
 	c := newHashChain(db, appOpts, numAccounts)
-	last := c.App.LastBlockHeight()
-	ctx := c.App.NewUncachedContext(false, tmproto.Header{Height: last})
-	for i := range c.Accounts {
-		if acc := c.App.AccountKeeper.GetAccount(ctx, c.Addr(i)); acc != nil {
-			c.seqs[i] = acc.GetSequence()
-		}
-	}
-	c.beginBlock(last + 1)
+	c.beginBlock(c.App.LastBlockHeight() + 1)
 	return c
 }
 
@@ -109,7 +101,6 @@ func newHashChain(
 		App: app.NewNibiruApp(log.NewNopLogger(), db, nil, true, appOpts,
 			baseapp.SetChainID(HashChainID)),
 		Validator: ed25519.GenPrivKeyFromSecret([]byte("hashchain validator")),
-		seqs:      make([]uint64, numAccounts),
 		rng:       rand.New(rand.NewSource(1)),
 	}
 	for i := 0; i < numAccounts; i++ {
@@ -139,7 +130,7 @@ func (c *HashChain) Deliver(signer int, msgs ...sdk.Msg) (abci.ExecTxResult, err
 	txConfig := c.App.GetTxConfig()
 	tx, err := sims.GenSignedMockTx(c.rng, txConfig, msgs,
 		sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 5_000)), 1_000_000,
-		HashChainID, []uint64{acc.GetAccountNumber()}, []uint64{c.seqs[signer]},
+		HashChainID, []uint64{acc.GetAccountNumber()}, []uint64{acc.GetSequence()},
 		c.Accounts[signer])
 	if err != nil {
 		return abci.ExecTxResult{}, err
@@ -149,7 +140,6 @@ func (c *HashChain) Deliver(signer int, msgs ...sdk.Msg) (abci.ExecTxResult, err
 		return abci.ExecTxResult{}, err
 	}
 	res := c.App.DeliverTx(sdk.RequestDeliverTx{Tx: txBz})
-	c.seqs[signer]++
 	if res.Code != 0 {
 		return res, fmt.Errorf("tx failed with code %d: %s", res.Code, res.Log)
 	}

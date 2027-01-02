@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 # This script runs from the repository root (contrib/scripts/proto.sh cds
-# there first). It regenerates the Go code for all four proto trees. gocosmos
+# there first). It regenerates the Go code for all three proto trees. gocosmos
 # writes each file under its go_package path, so every tree except bft/proto
 # produces a github.com/NibiruChain/nibiru/v2/... directory that gets copied
 # into place and then deleted.
@@ -32,7 +32,7 @@ cp bft/proto/tendermint/rpc/grpc/types.pb.go bft/rpc/grpc/
 # ---------------------------------------------------------------------------
 # 3. Cosmos SDK protos: lib/cosmos-sdk/proto
 # ---------------------------------------------------------------------------
-# Adapted from the Cosmos SDK scripts/protocgen.sh. Upstream runs buf once per
+# Adapted from lib/cosmos-sdk/scripts/protocgen.sh. Upstream runs buf once per
 # file under cosmos/ and amino/. Upstream also skipped the depinject module
 # config protos and the cosmossdk.io/api ones; neither exists here.
 # Keep one buf call per file, as upstream does. One call for the whole tree
@@ -51,20 +51,3 @@ done < <(find lib/cosmos-sdk/proto/cosmos lib/cosmos-sdk/proto/amino \
 # move proto files to the right places
 cp -r lib/cosmos-sdk/github.com/NibiruChain/nibiru/v2/* ./
 rm -rf lib/cosmos-sdk/github.com
-
-# ---------------------------------------------------------------------------
-# 4. IBC-Go protos: lib/ibc-go/proto
-# ---------------------------------------------------------------------------
-# Adapted from lib/ibc-go/scripts/protocgen.sh, which generates every file in
-# the module. The template writes to `..` relative to -o, which is
-# lib/ibc-go. Upstream copied github.com/cosmos/ibc-go/v*/modules/* into
-# modules/. With the rewritten go_package the output path already starts at
-# the repository root, so it copies to ./ like the other trees.
-echo "Generating gogo proto code for lib/ibc-go/proto"
-buf generate lib/ibc-go/proto \
-  --template lib/ibc-go/proto/buf.gen.gogo.yaml \
-  -o lib/ibc-go/proto
-
-# move proto files to the right places
-cp -r lib/ibc-go/github.com/NibiruChain/nibiru/v2/* ./
-rm -rf lib/ibc-go/github.com

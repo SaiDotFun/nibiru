@@ -16,7 +16,10 @@ import (
 )
 
 const (
-	defaultMemoryCacheSize    uint32 = 100 // in MiB
+	// MinMemoryCacheSize is the smallest Wasm memory cache in MiB, other than 0,
+	// which turns the cache off.
+	MinMemoryCacheSize        uint32 = 100
+	defaultMemoryCacheSize           = MinMemoryCacheSize
 	defaultSmartQueryGasLimit uint64 = 3_000_000
 	defaultContractDebugMode         = false
 
@@ -328,6 +331,17 @@ type WasmConfig struct {
 	ContractDebugMode bool
 }
 
+// RaiseMemoryCacheSize replaces a memory cache size from 1 to
+// MinMemoryCacheSize-1 with the minimum. It returns the ignored value, or 0 if
+// the setting stands.
+func (c *WasmConfig) RaiseMemoryCacheSize() (ignored uint32) {
+	if c.MemoryCacheSize == 0 || c.MemoryCacheSize >= MinMemoryCacheSize {
+		return 0
+	}
+	ignored, c.MemoryCacheSize = c.MemoryCacheSize, MinMemoryCacheSize
+	return ignored
+}
+
 // DefaultWasmConfig returns the default settings for WasmConfig
 func DefaultWasmConfig() WasmConfig {
 	return WasmConfig{
@@ -355,7 +369,7 @@ func ConfigTemplate(c WasmConfig) string {
 query_gas_limit = %d
 
 # in-memory cache for Wasm contracts. Set to 0 to disable.
-# The value is in MiB not bytes
+# The value is in MiB not bytes. The node uses 100 for values from 1 to 99.
 memory_cache_size = %d
 
 # Simulation gas limit is the max gas to be used in a tx simulation call.

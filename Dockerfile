@@ -20,6 +20,9 @@ ARG src=base
 
 # ----- Stage "build-base" ----------
 FROM rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2 AS rust
+# Empty by default, so the build compiles the WasmVM library. CI can replace this
+# stage with a folder that holds a finished one: --build-context wasmvm-library=DIR
+FROM scratch AS wasmvm-library
 FROM golang:1.27-alpine AS build-base
 
 ARG TARGETARCH
@@ -35,11 +38,11 @@ RUN apk add --no-cache bash build-base git jq linux-headers perl \
 WORKDIR /nibiru
 
 COPY ["go.mod", "go.sum", "./"]
-# go.mod replaces some modules with these local copies.
-COPY lib/third_party ./lib/third_party
 RUN go mod download
 
 COPY . .
+# The build script checks the inputs and the checksum of what this copies.
+COPY --from=wasmvm-library / /nibiru/temp/
 
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \

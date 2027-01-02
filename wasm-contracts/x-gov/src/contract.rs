@@ -1,5 +1,3 @@
-use std::str::FromStr;
-
 use nibiru_std::cw::{
     to_json_binary, Addr, Binary, Coin, Coins, Decimal256, Deps, DepsMut, Empty,
     Env, MessageInfo, Order, Reply, Response, StdError, StdResult, Storage,
@@ -135,9 +133,12 @@ pub fn execute(
             PARAMS.save(deps.storage, &params)?;
             Ok(Response::new())
         }
-        ExecuteMsg::EndBlock {} => {
+        ExecuteMsg::EndBlock {} | ExecuteMsg::FailClosing {} => {
             if sender != ADAPTER.load(deps.storage)? {
                 return Err(ContractError::NotAdapter);
+            }
+            if matches!(msg, ExecuteMsg::FailClosing {}) {
+                return fail_closing(deps.storage, now.nanos());
             }
             end_block(deps, env, tally::step)
         }
@@ -278,15 +279,7 @@ fn vote(
     Ok(Response::new().add_message(voted))
 }
 
-/// Moves the earliest expired proposal one phase forward: tally, then
-/// deposits, then execution. Proposals below the minimum deposit go first.
-pub(crate) fn end_block(
-    deps: DepsMut,
-    env: Env,
-    tally: impl Fn(DepsMut, &Env, u64) -> Result<Option<TallyOutcome>, ContractError>,
-) -> ContractResult {
-    let now = env.block.time.nanos();
-    let storage = deps.storage;
+fn next_closing(storage: &dyn Storage, now: u64) -> StdResult<Option<Closing>> {
     let closing = if let Some(closing) = CLOSING.may_load(storage)? {
         closing
     } else if let Some(proposal_id) = first_due(storage, &INACTIVE_QUEUE, now)? {
@@ -304,6 +297,46 @@ pub(crate) fn end_block(
             phase: Phase::Tally,
         }
     } else {
+        return Ok(None);
+    };
+    Ok(Some(closing))
+}
+
+// The failed call rolled back, including its first write of CLOSING.
+// Select the same proposal without repeating the step that failed.
+fn fail_closing(storage: &mut dyn Storage, now: u64) -> ContractResult {
+    let closing = next_closing(storage, now)?
+        .ok_or_else(|| StdError::not_found("due proposal"))?;
+    let id = closing.proposal_id;
+    let mut proposal = PROPOSALS.load(storage, id)?;
+    let event = match proposal.status {
+        ProposalStatus::VotingPeriod => {
+            tally::clear(storage, id);
+            finish_vote(storage, id, ProposalStatus::Failed)?
+        }
+        ProposalStatus::DepositPeriod => {
+            INACTIVE_QUEUE
+                .remove(storage, (proposal.deposit_end_time.nanos(), id));
+            proposal.status = ProposalStatus::Failed;
+            PROPOSALS.save(storage, id, &proposal)?;
+            CLOSING.remove(storage);
+            closed_event("inactive_proposal", id, "proposal_failed")
+        }
+        _ => return Err(ContractError::InactiveProposal(id)),
+    };
+    Ok(Response::new().add_message(event))
+}
+
+/// Moves the earliest expired proposal one phase forward: tally, then
+/// deposits, then execution. Proposals below the minimum deposit go first.
+pub(crate) fn end_block(
+    deps: DepsMut,
+    env: Env,
+    tally: impl Fn(DepsMut, &Env, u64) -> Result<Option<TallyOutcome>, ContractError>,
+) -> ContractResult {
+    let now = env.block.time.nanos();
+    let storage = deps.storage;
+    let Some(closing) = next_closing(storage, now)? else {
         return Ok(Response::new());
     };
     CLOSING.save(storage, &closing)?;
@@ -620,7 +653,7 @@ fn check_vote_options(
     let invalid = |what: &str| ContractError::InvalidVote(what.to_owned());
     let mut total = Decimal256::zero();
     for (index, vote) in options.iter().enumerate() {
-        let weight = Decimal256::from_str(&vote.weight)
+        let weight = tally::parse_dec(&vote.weight)
             .map_err(|_| invalid("invalid weight"))?;
         if weight.is_zero() || weight > Decimal256::one() {
             return Err(invalid("invalid weight"));

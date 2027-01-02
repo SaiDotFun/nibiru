@@ -24,6 +24,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/node"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/tmservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -46,9 +47,6 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
-	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
-	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 	distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
@@ -70,21 +68,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 	upgradeclient "github.com/NibiruChain/nibiru/v2/x/upgrade/client"
 
-	ica "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts"
-	icacontrollertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/controller/types"
-	icahosttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/host/types"
-	icatypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/types"
-	ibctransfer "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer"
-	ibctransferkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/keeper"
-	ibctransfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
-	ibc "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core"
-	ibcclientclient "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/client"
-	ibcexported "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/exported"
-	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
-	ibctm "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/07-tendermint"
-	ibcwasm "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm"
-	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
-	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
@@ -120,9 +103,8 @@ import (
 )
 
 const (
-	appName                  = "Nibiru"
-	DisplayDenom             = "NIBI"
-	deprecatedIBCFeeStoreKey = "feeibc"
+	appName      = "Nibiru"
+	DisplayDenom = "NIBI"
 )
 
 var (
@@ -136,26 +118,17 @@ var (
 		AuthModule{},
 		genutil.NewAppModuleBasic(genutiltypes.DefaultMessageValidator),
 		BankModule{},
-		capability.AppModuleBasic{},
 		StakingModule{},
 		distr.AppModuleBasic{},
 		NewGovModuleBasic(
 			paramsclient.ProposalHandler,
 			upgradeclient.LegacyProposalHandler,
 			upgradeclient.LegacyCancelProposalHandler,
-			ibcclientclient.UpdateClientProposalHandler,
-			ibcclientclient.UpgradeProposalHandler,
 		),
 		params.AppModuleBasic{},
 		slashing.AppModuleBasic{},
 		upgrade.AppModuleBasic{},
 		evidence.AppModuleBasic{},
-		// ibc 'AppModuleBasic's
-		ibc.AppModuleBasic{},
-		ibctransfer.AppModuleBasic{},
-		ibctm.AppModuleBasic{},
-		ica.AppModuleBasic{},
-		ibcwasm.AppModuleBasic{},
 		// native x/
 		evmmodule.AppModuleBasic{},
 		epochsmod.AppModuleBasic{},
@@ -175,8 +148,8 @@ var (
 		stakingtypes.NotBondedPoolName: {authtypes.Burner, authtypes.Staking},
 		govtypes.ModuleName:            {authtypes.Burner},
 		oracletypes.ModuleName:         {},
-		ibctransfertypes.ModuleName:    {authtypes.Minter, authtypes.Burner},
-		icatypes.ModuleName:            {},
+		retiredIBCTransferModule:       {authtypes.Minter, authtypes.Burner},
+		retiredICAModule:               {},
 
 		evm.ModuleName:                  {authtypes.Minter, authtypes.Burner},
 		epochs.ModuleName:               {},
@@ -207,11 +180,12 @@ type NibiruApp struct {
 	EvmMempool        *evm.Mempool
 	wasmVM            *wasmvm.VM
 	newWasmVM         func(string) (*wasmvm.VM, error)
+	// ignoredWasmCacheSize is a configured memory cache size below the minimum, or 0.
+	ignoredWasmCacheSize uint32
 
 	// keys to access the substores
-	keys    map[string]*storetypes.KVStoreKey
-	tkeys   map[string]*storetypes.TransientStoreKey
-	memKeys map[string]*storetypes.MemoryStoreKey
+	keys  map[string]*storetypes.KVStoreKey
+	tkeys map[string]*storetypes.TransientStoreKey
 
 	AppKeepers // embed all module keepers
 
@@ -277,18 +251,10 @@ func NewNibiruApp(
 			stakingtypes.StoreKey,
 			distrtypes.StoreKey,
 			slashingtypes.StoreKey,
-			capabilitytypes.StoreKey,
 			paramstypes.StoreKey,
 			evidencetypes.StoreKey,
 			govtypes.StoreKey,
 			upgradetypes.StoreKey,
-
-			// ibc keys
-			ibctransfertypes.StoreKey,
-			ibcexported.StoreKey,
-			icahosttypes.StoreKey,
-			icacontrollertypes.StoreKey,
-			ibcwasmtypes.StoreKey,
 
 			// nibiru x/ keys
 			//
@@ -310,7 +276,6 @@ func NewNibiruApp(
 			paramsTransientKey,
 			evm.TransientKey,
 		),
-		memKeys: sdk.NewMemoryStoreKeys(capabilityMemKey),
 	}
 	interfaceRegistry := codectypes.NewInterfaceRegistry()
 	app.interfaceRegistry = interfaceRegistry
@@ -330,13 +295,12 @@ func NewNibiruApp(
 	app.configurator = module.NewConfigurator(app.appCodec, app.MsgServiceRouter(), app.GRPCQueryRouter())
 	app.MountKVStores(app.keys)
 	app.MountTransientStores(app.tkeys)
-	app.MountMemoryStores(app.memKeys)
 
 	app.SudoKeeper = sudokeeper.NewKeeper(app.appCodec, app.keys[sudo.StoreKey])
 	app.initAuthBankKeepers()
-	app.initSDKKeepers(appOpts)
+	app.initSDKKeepers()
 
-	// Construct these keepers before IBC and Wasm, which depend on them.
+	// Construct these keepers before Wasm, which depends on them.
 	app.initGovKeeper()
 	app.initUpgradeKeeper(appOpts)
 	wasmConfig := app.initNonDepinjectKeepers(appOpts)
@@ -346,28 +310,22 @@ func NewNibiruApp(
 	// The x/consensus Keeper is baseapp's param store: InitChain stores the
 	// genesis consensus params through it, and BeginBlock, every tx and
 	// EndBlock read them. depinject used to set this through the Cosmos SDK
-	// module's BaseAppOption. It must be set before app.Load seals the app.
+	// module's BaseAppOption. It must be set before LoadLatestVersion seals the app.
 	app.SetParamStore(app.ConsensusKeeper)
 	app.SetCommitWaitSource(app.ConsensusKeeper.CommitWait, app.warmXConsensusCommitWait)
 
-	modules := append(app.sdkModules(appOpts),
-		auth.NewAppModule(app.appCodec, app.AccountKeeper, authsims.RandomGenesisAccounts, nil),
+	modules := append(app.sdkModules(),
+		auth.NewAppModule(app.appCodec, app.AccountKeeper, authsims.RandomGenesisAccounts),
 		bank.NewAppModule(app.appCodec, app.BankKeeper, app.AccountKeeper, nil),
-		gov.NewAppModule(app.appCodec, app.GovKeeper, app.AccountKeeper, app.BankKeeper, app.getSubspace(govtypes.ModuleName)),
+		gov.NewAppModule(app.appCodec, app.GovKeeper, app.AccountKeeper, app.BankKeeper),
 		upgrade.NewAppModule(app.UpgradeKeeper),
 
 		// Nibiru modules
 		epochsmod.NewAppModule(app.appCodec, app.EpochsKeeper),
-		mintmod.NewAppModule(app.InflationKeeper, app.AccountKeeper),
+		mintmod.NewAppModule(app.InflationKeeper, app.AccountKeeper, app.EpochsKeeper),
 		sudomodule.NewAppModule(app.appCodec, app.SudoKeeper),
 		evmmodule.NewAppModule(app.EvmKeeper, app.AccountKeeper),
 		genmsg.NewAppModule(app.MsgServiceRouter()),
-
-		// ibc
-		ibc.NewAppModule(app.IbcKeeper),
-		ibctransfer.NewAppModule(app.ibcTransferKeeper),
-		ica.NewAppModule(&app.icaControllerKeeper, &app.icaHostKeeper),
-		ibcwasm.NewAppModule(app.WasmClientKeeper),
 
 		// wasm
 		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), app.getSubspace(wasmtypes.ModuleName)),
@@ -385,15 +343,10 @@ func NewNibiruApp(
 	}
 	app.ModuleManager.RegisterServices(app.configurator)
 
-	// Keep messages of removed modules decodable. Authz routes stay disabled
-	// without a store.
-	RegisterRetiredTypes(app.legacyAmino, app.interfaceRegistry)
+	// Decode legacy records without mounting the retired stores.
+	RegisterRetiredTypes(app.interfaceRegistry, app.legacyAmino)
 	authz.RegisterMsgServer(app.MsgServiceRouter(), authz.DisabledServer{})
 	authz.RegisterQueryServer(app.GRPCQueryRouter(), authz.DisabledServer{})
-
-	// make sure to get the ibc tendermint client interface types
-	ibctm.AppModuleBasic{}.RegisterInterfaces(app.interfaceRegistry)
-	ibctm.AppModuleBasic{}.RegisterLegacyAminoCodec(app.legacyAmino)
 
 	// make sure to register the eth crypto codec types
 	cryptocodec.RegisterInterfaces(app.interfaceRegistry)
@@ -411,7 +364,7 @@ func NewNibiruApp(
 
 	/****  Module Options ****/
 
-	app.setupUpgrades()
+	app.setupUpgrades(cast.ToString(appOpts.Get(flags.FlagChainID)))
 
 	// add test gRPC service for testing gRPC queries in isolation
 	testdata.RegisterQueryServer(app.GRPCQueryRouter(), testdata.QueryImpl{})
@@ -421,7 +374,7 @@ func NewNibiruApp(
 	// NOTE: this is not required apps that don't use the simulator for fuzz testing
 	// transactions
 	overrideModules := map[string]module.AppModuleSimulation{
-		authtypes.ModuleName: auth.NewAppModule(app.appCodec, app.AccountKeeper, authsims.RandomGenesisAccounts, app.getSubspace(authtypes.ModuleName)),
+		authtypes.ModuleName: auth.NewAppModule(app.appCodec, app.AccountKeeper, authsims.RandomGenesisAccounts),
 	}
 	app.sm = module.NewSimulationManagerFromAppModules(app.ModuleManager.Modules, overrideModules)
 
@@ -429,6 +382,8 @@ func NewNibiruApp(
 
 	// InitChainer seeds the complete version map before InitGenesis.
 	app.SetInitChainer(app.InitChainer)
+	app.SetBeginBlocker(app.BeginBlocker)
+	app.SetEndBlocker(app.EndBlocker)
 
 	// initialize custom antehandler
 	app.SetAnteHandler(NewAnteHandler(app.AppKeepers, ante.AnteHandlerOptions{
@@ -439,7 +394,6 @@ func NewNibiruApp(
 			SigGasConsumer:         authante.DefaultSigVerificationGasConsumer,
 			ExtensionOptionChecker: func(*codectypes.Any) bool { return true },
 		},
-		IBCKeeper:         app.IbcKeeper,
 		TxCounterStoreKey: app.keys[wasmtypes.StoreKey],
 		WasmConfig:        &wasmConfig,
 		// TODO: feat(evm): enable app/server/config flag for Evm MaxTxGasWanted.
@@ -461,24 +415,15 @@ func NewNibiruApp(
 				app.CommitMultiStore(),
 				&app.WasmKeeper,
 			),
-			ibcwasmkeeper.NewWasmSnapshotter(
-				app.CommitMultiStore(),
-				&app.WasmClientKeeper,
-			),
 		); err != nil {
 			panic("failed to add wasm snapshot extension.")
 		}
 	}
 
-	app.SetBeginBlocker(app.BeginBlocker)
-	app.SetEndBlocker(app.EndBlocker)
 	if loadLatest {
 		if err := app.LoadLatestVersion(); err != nil {
 			panic(err)
 		}
-	}
-
-	if loadLatest {
 		app.warmXConsensusCommitWait()
 		app.RefreshCommittedCommitWait()
 		if app.LastBlockHeight() > 0 {
@@ -494,7 +439,22 @@ func (app *NibiruApp) Name() string { return app.BaseApp.Name() }
 
 // BeginBlocker application updates every begin block
 func (app *NibiruApp) BeginBlocker(ctx sdk.Context, req sdk.RequestBeginBlock) sdk.ResponseBeginBlock {
+	if ctx.BlockHeight()%wasmCacheWarningBlocks == 0 {
+		app.warnWasmCacheSize()
+	}
 	return app.ModuleManager.BeginBlock(ctx, req)
+}
+
+// wasmCacheWarningBlocks is about one hour of blocks.
+const wasmCacheWarningBlocks = 5000
+
+// warnWasmCacheSize tells the operator that the node ignores a memory cache size
+// below the minimum.
+func (app *NibiruApp) warnWasmCacheSize() {
+	if app.ignoredWasmCacheSize != 0 {
+		app.Logger().Error("wasm.memory_cache_size is below the minimum and is ignored. Update app.toml",
+			"configured_mib", app.ignoredWasmCacheSize, "used_mib", wasmtypes.MinMemoryCacheSize)
+	}
 }
 
 // EndBlocker application updates every end block
@@ -521,10 +481,6 @@ func (app *NibiruApp) InitChainer(ctx sdk.Context, req abci.RequestInitChain) ab
 	// Restore registered mint contracts. Only the x-mint-wasm upgrade creates one.
 	if err := app.InflationKeeper.InitContract(ctx, false); err != nil {
 		panic(fmt.Errorf("initialize x-mint contract: %w", err))
-	}
-	// Same for x-epochs, which only an upgrade creates.
-	if err := app.EpochsKeeper.InitContract(ctx, false); err != nil {
-		panic(fmt.Errorf("initialize x-epochs contract: %w", err))
 	}
 
 	// Create x-consensus after module genesis: it is seeded from the params
@@ -612,9 +568,6 @@ func (app *NibiruApp) GetStoreKeys() []storetypes.StoreKey {
 	for _, k := range app.tkeys {
 		keys = append(keys, k)
 	}
-	for _, k := range app.memKeys {
-		keys = append(keys, k)
-	}
 	return keys
 }
 
@@ -690,12 +643,8 @@ func (app *NibiruApp) RegisterTendermintService(clientCtx client.Context) {
 }
 
 // ------------------------------------------------------------------------
-// Functions for ibc-go TestingApp
+// Keeper getters for tests
 // ------------------------------------------------------------------------
-
-/* GetBaseApp, GetStakingKeeper, GetIBCKeeper, and GetScopedIBCKeeper are part
-   of the implementation of the TestingApp interface
-*/
 
 func (app *NibiruApp) GetBaseApp() *baseapp.BaseApp {
 	return app.BaseApp
@@ -705,11 +654,6 @@ func (app *NibiruApp) GetStakingKeeper() *stakingkeeper.Keeper {
 	return app.StakingKeeper
 }
 
-func (app *NibiruApp) GetIBCKeeper() *ibckeeper.Keeper {
-	return app.IbcKeeper
-}
-
-// These keeper getters satisfy the first-party Wasm IBC test harness interface.
 // Production code should prefer direct field access on NibiruApp.
 func (app *NibiruApp) GetWasmKeeper() wasmkeeper.Keeper {
 	return app.WasmKeeper
@@ -721,14 +665,6 @@ func (app *NibiruApp) GetBankKeeper() bankkeeper.Keeper {
 
 func (app *NibiruApp) GetAccountKeeper() authkeeper.AccountKeeper {
 	return app.AccountKeeper
-}
-
-func (app *NibiruApp) GetTransferKeeper() ibctransferkeeper.Keeper {
-	return app.ibcTransferKeeper
-}
-
-func (app *NibiruApp) GetScopedIBCKeeper() capabilitykeeper.ScopedKeeper {
-	return app.ScopedIBCKeeper
 }
 
 /* EncodingConfig specifies the concrete encoding types to use for a given app.

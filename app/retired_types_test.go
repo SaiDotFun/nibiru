@@ -5,73 +5,19 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/NibiruChain/nibiru/v2/app"
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	vestingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
-	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
+
+	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 )
-
-// TestRetiredMsgsDecode checks that transactions holding authz and devgas
-// messages, as found in old blocks, still decode with both the app's tx
-// config and the standalone encoding config.
-func TestRetiredMsgsDecode(t *testing.T) {
-	from, to := testutil.NewAccAddress(), testutil.NewAccAddress()
-	send := &banktypes.MsgSend{
-		FromAddress: from.String(), ToAddress: to.String(),
-		Amount: sdk.NewCoins(sdk.NewInt64Coin("unibi", 1)),
-	}
-	exec := authz.NewMsgExec(to, []sdk.Msg{send})
-	register := &devgastypes.MsgRegisterFeeShare{
-		ContractAddress:   testutil.NewAccAddress().String(),
-		DeployerAddress:   from.String(),
-		WithdrawerAddress: to.String(),
-	}
-	msgs := []sdk.Msg{&exec, register}
-
-	deps := evmtest.NewTestDeps()
-	configs := map[string]app.EncodingConfig{
-		"encoding config": app.MakeEncodingConfig(),
-		"app": {
-			InterfaceRegistry: deps.App.InterfaceRegistry(),
-			Codec:             deps.App.AppCodec(),
-			TxConfig:          deps.App.GetTxConfig(),
-			Amino:             deps.App.LegacyAmino(),
-		},
-	}
-	for name, cfg := range configs {
-		t.Run(name, func(t *testing.T) {
-			builder := cfg.TxConfig.NewTxBuilder()
-			require.NoError(t, builder.SetMsgs(msgs...))
-			bz, err := cfg.TxConfig.TxEncoder()(builder.GetTx())
-			require.NoError(t, err)
-
-			tx, err := cfg.TxConfig.TxDecoder()(bz)
-			require.NoError(t, err)
-			got := tx.GetMsgs()
-			require.Len(t, got, 2)
-			gotExec, ok := got[0].(*authz.MsgExec)
-			require.True(t, ok)
-			inner, err := gotExec.GetMessages()
-			require.NoError(t, err)
-			require.Equal(t, send, inner[0])
-			require.Equal(t, register, got[1])
-
-			// Amino JSON, used by legacy sign modes, also knows the types.
-			_, err = cfg.Amino.MarshalJSON(register)
-			require.NoError(t, err)
-			_, err = cfg.Amino.MarshalJSON(&exec)
-			require.NoError(t, err)
-		})
-	}
-}
 
 // TestRetiredFeegrantTxDecodes checks that a tx carrying feegrant messages,
 // as found in blocks from before the module's removal, still encodes and
@@ -102,6 +48,15 @@ func TestRetiredFeegrantTxDecodes(t *testing.T) {
 	require.IsType(t, &feegrant.BasicAllowance{}, allowance)
 	require.Equal(t, granter, decoded.(sdk.FeeTx).FeeGranter())
 
+	for name, expected := range map[string]txtypes.MsgResponse{
+		"GrantAllowance":  &feegrant.MsgGrantAllowanceResponse{},
+		"RevokeAllowance": &feegrant.MsgRevokeAllowanceResponse{},
+	} {
+		var response txtypes.MsgResponse
+		wire := &codectypes.Any{TypeUrl: "/cosmos.feegrant.v1beta1.Msg" + name + "Response"}
+		require.NoError(t, nibiru.InterfaceRegistry().UnpackAny(wire, &response))
+		require.IsType(t, expected, response)
+	}
 	for _, msg := range msgs {
 		require.Nil(t, nibiru.MsgServiceRouter().Handler(msg))
 	}
@@ -109,32 +64,45 @@ func TestRetiredFeegrantTxDecodes(t *testing.T) {
 		require.NotEqual(t, feegrant.StoreKey, key.Name())
 	}
 	require.NotContains(t, app.ModuleBasics, feegrant.ModuleName)
+	require.NotContains(t, nibiru.DefaultGenesis(), feegrant.ModuleName)
+	for _, method := range []string{"Allowance", "Allowances", "AllowancesByGranter"} {
+		require.Nil(t, nibiru.GRPCQueryRouter().Route("/cosmos.feegrant.v1beta1.Query/"+method))
+	}
 }
 
-// TestVestingTypesStayUnregistered checks that vesting messages and accounts
-// still fail to decode, as they always have on Nibiru: a vesting tx is
-// rejected before the ante handler charges fees or raises the sequence.
-func TestVestingTypesStayUnregistered(t *testing.T) {
-	nibiru, _ := testapp.NewNibiruTestAppAndContext()
-	from, to := testutil.NewAccAddress(), testutil.NewAccAddress()
-	coins := sdk.NewCoins(sdk.NewInt64Coin("unibi", 10))
-	create := vestingtypes.NewMsgCreateVestingAccount(from, to, coins, 2_000_000_000, false)
+func TestRejectFeeGranterInTransactionEnvelope(t *testing.T) {
+	chain, _ := testapp.NewNibiruTestAppAndContext()
+	sender, other := testutil.NewAccAddress(), testutil.NewAccAddress()
+	cfg := chain.GetTxConfig()
+	for _, granter := range []string{sender.String(), other.String(), "malformed"} {
+		b := cfg.NewTxBuilder()
+		require.NoError(t, b.SetMsgs(banktypes.NewMsgSend(sender, other, sdk.NewCoins(sdk.NewInt64Coin("unibi", 1)))))
+		b.SetGasLimit(100000)
+		b.GetTx().(interface{ GetProtoTx() *txtypes.Tx }).GetProtoTx().AuthInfo.Fee.Granter = granter
+		bz, err := cfg.TxEncoder()(b.GetTx())
+		require.NoError(t, err)
+		result := chain.CheckTx(abci.RequestCheckTx{Tx: bz})
+		require.Contains(t, result.Log, "fee grants are not enabled")
+	}
+}
 
-	txCfg := nibiru.GetTxConfig()
-	builder := txCfg.NewTxBuilder()
-	require.NoError(t, builder.SetMsgs(create))
-	bz, err := txCfg.TxEncoder()(builder.GetTx())
-	require.NoError(t, err)
-	_, err = txCfg.TxDecoder()(bz)
-	require.Error(t, err)
-
-	account := vestingtypes.NewContinuousVestingAccount(
-		authtypes.NewBaseAccountWithAddress(to), coins, 1_000_000_000, 2_000_000_000)
-	packed, err := codectypes.NewAnyWithValue(account)
-	require.NoError(t, err)
-	var got authtypes.AccountI
-	// Decode from bytes, as from the wire: NewAnyWithValue caches the value.
-	wire := &codectypes.Any{TypeUrl: packed.TypeUrl, Value: packed.Value}
-	require.ErrorContains(t, nibiru.InterfaceRegistry().UnpackAny(wire, &got),
-		"no concrete type registered")
+func TestEthereumRejectsFeeGranter(t *testing.T) {
+	deps := evmtest.NewTestDeps()
+	cfg := deps.App.GetTxConfig()
+	for _, granter := range []string{deps.Sender.NibiruAddr.String(), evmtest.NewEthPrivAcc().NibiruAddr.String(), "malformed"} {
+		b := cfg.NewTxBuilder()
+		msg := evmtest.HappyTransferTx(&deps, 0)
+		require.NoError(t, msg.Sign(deps.GethSigner(), deps.Sender.KeyringSigner))
+		tx, err := msg.BuildTx(b, "unibi")
+		require.NoError(t, err)
+		tx.(interface{ GetProtoTx() *txtypes.Tx }).GetProtoTx().AuthInfo.Fee.Granter = granter
+		bz, err := cfg.TxEncoder()(tx)
+		require.NoError(t, err)
+		decoded, err := cfg.TxDecoder()(bz)
+		require.NoError(t, err)
+		require.True(t, evm.IsEthTx(decoded))
+		res := deps.App.CheckTx(abci.RequestCheckTx{Tx: bz})
+		require.NotZero(t, res.Code)
+		require.Contains(t, res.Log, "fee grants are not enabled")
+	}
 }

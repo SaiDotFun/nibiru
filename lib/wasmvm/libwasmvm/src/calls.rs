@@ -1,6 +1,7 @@
 //! A module containing calls into smart contracts via Cache and Instance.
 
 use std::convert::TryInto;
+use std::io::Write as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::SystemTime;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -10,8 +11,8 @@ use cosmwasm_vm::{
     call_ibc_channel_open_raw, call_ibc_packet_ack_raw,
     call_ibc_packet_receive_raw, call_ibc_packet_timeout_raw,
     call_instantiate_raw, call_migrate_raw, call_query_raw, call_reply_raw,
-    call_sudo_raw, Backend, Cache, Checksum, Instance, InstanceOptions,
-    VmResult,
+    call_sudo_raw, Backend, Cache, Checksum, DebugInfo, Instance,
+    InstanceOptions, VmResult,
 };
 
 use crate::api::GoApi;
@@ -481,11 +482,7 @@ fn do_call_2_args(
 
     // If print_debug = false, use default debug handler from cosmwasm-vm, which discards messages
     if print_debug {
-        instance.set_debug_handler(|msg, info| {
-            let t = now_rfc3339();
-            let gas = info.gas_remaining;
-            eprintln!("[{t}]: {msg} (gas remaining: {gas})");
-        });
+        instance.set_debug_handler(print_debug_message);
     }
 
     // We only check this result after reporting gas usage and returning the instance into the cache.
@@ -579,17 +576,21 @@ fn do_call_3_args(
 
     // If print_debug = false, use default debug handler from cosmwasm-vm, which discards messages
     if print_debug {
-        instance.set_debug_handler(|msg, info| {
-            let t = now_rfc3339();
-            let gas = info.gas_remaining;
-            eprintln!("[{t}]: {msg} (gas remaining: {gas})");
-        });
+        instance.set_debug_handler(print_debug_message);
     }
 
     // We only check this result after reporting gas usage and returning the instance into the cache.
     let res = vm_fn(&mut instance, arg1, arg2, arg3);
     *gas_report = instance.create_gas_report().into();
     Ok(res?)
+}
+
+/// Prints a contract's debug message. A failed write is ignored, because it must
+/// not change the result of the call. `eprintln!` would panic.
+fn print_debug_message(msg: &str, info: DebugInfo<'_>) {
+    let t = now_rfc3339();
+    let gas = info.gas_remaining;
+    let _ = writeln!(std::io::stderr(), "[{t}]: {msg} (gas remaining: {gas})");
 }
 
 fn now_rfc3339() -> String {

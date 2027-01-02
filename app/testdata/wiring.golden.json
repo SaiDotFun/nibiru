@@ -1,9 +1,7 @@
 {
   "modules": [
-    "08-wasm",
     "auth",
     "bank",
-    "capability",
     "consensus",
     "distribution",
     "epochs",
@@ -12,21 +10,17 @@
     "genmsg",
     "genutil",
     "gov",
-    "ibc",
     "inflation",
-    "interchainaccounts",
     "params",
     "slashing",
     "staking",
     "sudo",
     "tokenfactory",
-    "transfer",
     "upgrade",
     "wasm"
   ],
   "order_begin_blockers": [
     "upgrade",
-    "capability",
     "auth",
     "bank",
     "distribution",
@@ -39,10 +33,6 @@
     "epochs",
     "inflation",
     "sudo",
-    "transfer",
-    "ibc",
-    "interchainaccounts",
-    "08-wasm",
     "evm",
     "wasm",
     "tokenfactory",
@@ -51,7 +41,6 @@
   ],
   "order_end_blockers": [
     "upgrade",
-    "capability",
     "auth",
     "bank",
     "distribution",
@@ -64,10 +53,6 @@
     "epochs",
     "inflation",
     "sudo",
-    "transfer",
-    "ibc",
-    "interchainaccounts",
-    "08-wasm",
     "evm",
     "wasm",
     "tokenfactory",
@@ -76,7 +61,6 @@
   ],
   "order_init_genesis": [
     "upgrade",
-    "capability",
     "auth",
     "bank",
     "distribution",
@@ -89,10 +73,6 @@
     "epochs",
     "inflation",
     "sudo",
-    "transfer",
-    "ibc",
-    "interchainaccounts",
-    "08-wasm",
     "evm",
     "wasm",
     "tokenfactory",
@@ -101,7 +81,6 @@
   ],
   "order_export_genesis": [
     "upgrade",
-    "capability",
     "auth",
     "bank",
     "distribution",
@@ -114,10 +93,6 @@
     "epochs",
     "inflation",
     "sudo",
-    "transfer",
-    "ibc",
-    "interchainaccounts",
-    "08-wasm",
     "evm",
     "wasm",
     "tokenfactory",
@@ -125,9 +100,7 @@
     "consensus"
   ],
   "order_migrations": [
-    "08-wasm",
     "bank",
-    "capability",
     "consensus",
     "distribution",
     "epochs",
@@ -136,43 +109,33 @@
     "genmsg",
     "genutil",
     "gov",
-    "ibc",
     "inflation",
-    "interchainaccounts",
     "params",
     "slashing",
     "staking",
     "sudo",
     "tokenfactory",
-    "transfer",
     "upgrade",
     "wasm",
     "auth"
   ],
   "store_keys": [
-    "*types.KVStoreKey 08-wasm",
     "*types.KVStoreKey acc",
     "*types.KVStoreKey bank",
-    "*types.KVStoreKey capability",
     "*types.KVStoreKey consensus",
     "*types.KVStoreKey distribution",
     "*types.KVStoreKey epochs",
     "*types.KVStoreKey evidence",
     "*types.KVStoreKey evm",
     "*types.KVStoreKey gov",
-    "*types.KVStoreKey ibc",
-    "*types.KVStoreKey icacontroller",
-    "*types.KVStoreKey icahost",
     "*types.KVStoreKey inflation",
     "*types.KVStoreKey params",
     "*types.KVStoreKey slashing",
     "*types.KVStoreKey staking",
     "*types.KVStoreKey sudo",
     "*types.KVStoreKey tokenfactory",
-    "*types.KVStoreKey transfer",
     "*types.KVStoreKey upgrade",
     "*types.KVStoreKey wasm",
-    "*types.MemoryStoreKey memory:capability",
     "*types.TransientStoreKey transient:bank",
     "*types.TransientStoreKey transient:params",
     "*types.TransientStoreKey transient_evm"
@@ -552,65 +515,33 @@
       "/eth.evm.v1.DynamicFeeTx",
       "/eth.evm.v1.LegacyTx"
     ],
-    "ibc.core.channel.v1.ChannelI": [
-      "/ibc.core.channel.v1.Channel"
-    ],
-    "ibc.core.channel.v1.CounterpartyChannelI": [
-      "/ibc.core.channel.v1.Counterparty"
-    ],
-    "ibc.core.channel.v1.PacketI": [
-      "/ibc.core.channel.v1.Packet"
-    ],
-    "ibc.core.client.v1.ClientState": [
+    "ibc.legacy.Packed": [
+      "/ibc.applications.interchain_accounts.v1.CosmosTx",
+      "/ibc.applications.interchain_accounts.v1.InterchainAccountPacketData",
+      "/ibc.core.commitment.v1.MerklePath",
+      "/ibc.core.commitment.v1.MerklePrefix",
+      "/ibc.core.commitment.v1.MerkleProof",
+      "/ibc.core.commitment.v1.MerkleRoot",
       "/ibc.lightclients.localhost.v2.ClientState",
+      "/ibc.lightclients.solomachine.v3.ClientState",
+      "/ibc.lightclients.solomachine.v3.ConsensusState",
+      "/ibc.lightclients.solomachine.v3.Header",
+      "/ibc.lightclients.solomachine.v3.Misbehaviour",
       "/ibc.lightclients.tendermint.v1.ClientState",
-      "/ibc.lightclients.wasm.v1.ClientState"
-    ],
-    "ibc.core.client.v1.ConsensusState": [
       "/ibc.lightclients.tendermint.v1.ConsensusState",
+      "/ibc.lightclients.tendermint.v1.Header",
+      "/ibc.lightclients.tendermint.v1.Misbehaviour",
+      "/ibc.lightclients.wasm.v1.ClientMessage",
+      "/ibc.lightclients.wasm.v1.ClientState",
       "/ibc.lightclients.wasm.v1.ConsensusState"
-    ],
-    "ibc.core.client.v1.Header": [
-      "/ibc.lightclients.tendermint.v1.Header",
-      "/ibc.lightclients.tendermint.v1.Misbehaviour",
-      "/ibc.lightclients.wasm.v1.ClientMessage"
-    ],
-    "ibc.core.client.v1.Height": [
-      "/ibc.core.client.v1.Height"
-    ],
-    "ibc.core.client.v1.Misbehaviour": [
-      "/ibc.lightclients.tendermint.v1.Header",
-      "/ibc.lightclients.tendermint.v1.Misbehaviour",
-      "/ibc.lightclients.wasm.v1.ClientMessage"
-    ],
-    "ibc.core.commitment.v1.Path": [
-      "/ibc.core.commitment.v1.MerklePath"
-    ],
-    "ibc.core.commitment.v1.Prefix": [
-      "/ibc.core.commitment.v1.MerklePrefix"
-    ],
-    "ibc.core.commitment.v1.Proof": [
-      "/ibc.core.commitment.v1.MerkleProof"
-    ],
-    "ibc.core.commitment.v1.Root": [
-      "/ibc.core.commitment.v1.MerkleRoot"
-    ],
-    "ibc.core.connection.v1.ConnectionI": [
-      "/ibc.core.connection.v1.ConnectionEnd"
-    ],
-    "ibc.core.connection.v1.CounterpartyConnectionI": [
-      "/ibc.core.connection.v1.Counterparty"
-    ],
-    "ibc.core.connection.v1.Version": [
-      "/ibc.core.connection.v1.Version"
     ]
   },
   "app_hashes": [
-    "42c793bcf62f5d6e76b87724c615f79018af07e11785e430865cb75cf55dd8b2",
-    "ba022d0fc10262a47074b28fc8427a83c0566b8c19af9de9c4caed8575ff722b",
-    "2b2b8c313415256b50eb0ed4de9987af74eb809c6db0eb739fa20f04aee2c9e3",
-    "f7d36e18bd89d6d898552fd7cc044e2f9d967aa2d479caca73773813eb011fef",
-    "36d37b9524931fd628b3ffc98ad1721ac995830f5b8db303938c46f60898fe87"
+    "4142851cf500d4b68f92f2d5b90ad4ccb219544e978c5a250b648f51fb149bf4",
+    "780d0d2d5393e6ea11b3a0e68b38b0fbc9e501bc2ffc3bf8a9f62dff1d11a5b1",
+    "2e5a9be7f7ea75448dad29812dc43bd8b05d201e04b5298ac6854f413ba6a29e",
+    "cf1d44ea34ac5ce8e1fd7c5ec7399ad3341e853d41780f814ee368c4070f2128",
+    "7b2403314af3840304b9a64ed25bb2d44749442c02203b51f0de44fc8aa341d1"
   ],
-  "export_sha256": "09422165aa227dd22ea1921b3c27b98bab19192dff872b0c91a48175f1d50007"
+  "export_sha256": "d712454fc5c12c6e296e791a0a9d94227757be8400083b084b39756af4c7742a"
 }

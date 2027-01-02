@@ -56,6 +56,7 @@ pub mod key {
     pub const UNBONDING_QUEUE: u8 = 0x41;
     pub const REDELEGATION_QUEUE: u8 = 0x42;
     pub const VALIDATOR_QUEUE: u8 = 0x43;
+    pub const QUEUE_OFFSET: u8 = 0x44;
     pub const PARAMS: u8 = 0x51;
 
     /// A record kind followed by length-prefixed addresses.

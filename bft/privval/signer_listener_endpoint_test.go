@@ -147,6 +147,9 @@ func TestRetryConnToRemoteSigner(t *testing.T) {
 }
 
 func TestDuplicateListenReject(t *testing.T) {
+	// The listener's accept timeout is what raises acceptFailCount.
+	const acceptTimeout = time.Second
+
 	for _, tc := range getDialerTestCases(t) {
 		var (
 			logger           = log.TestingLogger()
@@ -156,7 +159,15 @@ func TestDuplicateListenReject(t *testing.T) {
 			thisConnTimeout  = testTimeoutReadWrite
 			listenerEndpoint = newSignerListenerEndpoint(logger, tc.addr, thisConnTimeout)
 		)
-		listenerEndpoint.timeoutAccept = defaultTimeoutAcceptSeconds / 2 * time.Second
+		listenerEndpoint.timeoutAccept = acceptTimeout / 2
+		switch ln := listenerEndpoint.listener.(type) {
+		case *TCPListener:
+			TCPListenerTimeoutAccept(acceptTimeout)(ln)
+		case *UnixListener:
+			UnixListenerTimeoutAccept(acceptTimeout)(ln)
+		default:
+			t.Fatalf("unexpected listener type %T", ln)
+		}
 
 		dialerEndpoint := NewSignerDialerEndpoint(
 			logger,
@@ -208,7 +219,7 @@ func TestDuplicateListenReject(t *testing.T) {
 		// simulate validator node running long enough for privval listen timeout multiple times
 		// up to 1 timeout error is possible due to timing differences
 		// Run 3 times longer than timeout to generate at least 2 accept errors
-		time.Sleep(3 * defaultTimeoutAcceptSeconds * time.Second)
+		time.Sleep(3 * acceptTimeout)
 		t.Cleanup(func() {
 			if err := signerServer2.Stop(); err != nil {
 				t.Error(err)

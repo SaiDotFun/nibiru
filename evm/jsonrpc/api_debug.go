@@ -14,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	getheth "github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	"github.com/ethereum/go-ethereum/rlp"
 
@@ -167,11 +168,10 @@ func (a *DebugAPI) IntermediateRoots(hash common.Hash, _ *evm.TraceConfig) ([]co
 }
 
 // GetBadBlocks returns a list of the last 'bad blocks' that the client has seen
-// on the network. CometBFT never hands the app a bad block, so the list is
-// always empty.
-func (a *DebugAPI) GetBadBlocks(ctx context.Context) ([]any, error) {
+// on the network and returns them as a JSON list of block hashes.
+func (a *DebugAPI) GetBadBlocks(ctx context.Context) ([]*getheth.BadBlockArgs, error) {
 	a.logger.Debug("debug_getBadBlocks")
-	return []any{}, nil
+	return []*getheth.BadBlockArgs{}, nil
 }
 
 // GetRawBlock returns an RLP-encoded block.

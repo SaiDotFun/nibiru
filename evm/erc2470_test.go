@@ -20,7 +20,7 @@ import (
 )
 
 func TestERC2470Create2(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	require.NoError(t, testapp.FundAccount(
 		deps.App.BankKeeper,
 		deps.Ctx(),

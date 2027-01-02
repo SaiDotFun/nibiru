@@ -68,3 +68,18 @@ func TestVersionFinder(t *testing.T) {
 		assert.Equal(t, tc.expectedLatest, actualLatest)
 	}
 }
+
+func TestLegacyGenerator(t *testing.T) {
+	saved := nodeVersions
+	t.Cleanup(func() { nodeVersions = saved })
+	manifests, err := Generate(&generateConfig{randSource: rand.New(rand.NewSource(randomSeed)), multiVersion: "v0.37.18:1"})
+	require.NoError(t, err)
+	require.NotEmpty(t, manifests)
+	for _, m := range manifests {
+		require.Zero(t, m.VoteExtensionsEnableHeight)
+		require.Zero(t, m.VoteExtensionsUpdateHeight)
+		for _, n := range m.Nodes {
+			require.Equal(t, "goleveldb", n.Database)
+		}
+	}
+}

@@ -1,12 +1,8 @@
 package app
 
 import (
-	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
-	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
-	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 	distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
@@ -27,20 +23,18 @@ import (
 )
 
 // initSDKKeepers builds the Cosmos SDK keepers that depinject used to
-// provide, the way its providers built them: params, capability, staking,
+// provide, the way its providers built them: params, staking,
 // distribution, slashing and evidence. Their stores
 // are mounted in [NewNibiruApp] under the names depinject gave them.
 //
 // It needs the codecs, the account and bank keepers and the BaseApp, and it
 // must run before [NibiruApp.initGovKeeper], which takes the staking keeper.
-func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
+func (app *NibiruApp) initSDKKeepers() {
 	cdc := app.appCodec
 	govAddr := authtypes.NewModuleAddress(govtypes.ModuleName).String()
 
 	app.paramsKeeper = paramskeeper.NewKeeper(cdc, app.legacyAmino,
 		app.keys[paramstypes.StoreKey], app.tkeys[paramsTransientKey])
-	app.capabilityKeeper = capabilitykeeper.NewKeeper(cdc,
-		app.keys[capabilitytypes.StoreKey], app.memKeys[capabilityMemKey])
 
 	app.StakingKeeper = stakingkeeper.NewKeeper(cdc,
 		app.keys[stakingtypes.StoreKey], app.AccountKeeper, app.BankKeeper,
@@ -51,9 +45,8 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 	app.slashingKeeper = slashingkeeper.NewKeeper(cdc, app.legacyAmino,
 		app.keys[slashingtypes.StoreKey], app.StakingKeeper, govAddr)
 
-	// Distribution runs before slashing, so a slash finds the rewards of the
-	// validator's current period already settled. depinject used this order
-	// because, with no hooks order configured, it sorts by module name.
+	// Preserve the provider order. With no explicit hook order, depinject
+	// sorted the modules by name.
 	app.StakingKeeper.SetHooks(stakingtypes.NewMultiStakingHooks(
 		app.DistrKeeper.Hooks(),
 		app.slashingKeeper.Hooks(),
@@ -64,19 +57,17 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 }
 
 // sdkModules returns the modules of the keepers [NibiruApp.initSDKKeepers]
-// builds, plus genutil. Their legacy param subspaces are nil, as depinject
-// left them: they only serve migrations from x/params, which have all run.
-func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppModule {
+// builds, plus genutil.
+func (app *NibiruApp) sdkModules() []module.AppModule {
 	cdc := app.appCodec
 	return []module.AppModule{
 		params.NewAppModule(app.paramsKeeper),
-		capability.NewAppModule(cdc, *app.capabilityKeeper, true),
 		staking.NewAppModule(cdc, app.StakingKeeper,
-			app.AccountKeeper, app.BankKeeper, nil),
+			app.AccountKeeper, app.BankKeeper),
 		distr.NewAppModule(cdc, app.DistrKeeper,
-			app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),
+			app.AccountKeeper, app.BankKeeper, app.StakingKeeper),
 		slashing.NewAppModule(cdc, app.slashingKeeper,
-			app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),
+			app.AccountKeeper, app.BankKeeper, app.StakingKeeper),
 		evidence.NewAppModule(app.evidenceKeeper),
 		genutil.NewAppModule(app.AccountKeeper, app.StakingKeeper,
 			app.DeliverTx, app.txConfig),

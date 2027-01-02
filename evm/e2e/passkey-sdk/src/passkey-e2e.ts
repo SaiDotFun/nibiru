@@ -9,6 +9,7 @@ import {
 } from "ethers"
 
 import { sendUserOp, waitForUserOpReceipt } from "./bundler"
+import { localnetOptions } from "./localnet-options"
 import { NonceRetryingSigner } from "./nonce-retry"
 import { generateNodePasskey, signUserOpHash } from "./p256-node"
 import {
@@ -58,7 +59,11 @@ function getSeedFromEnv(): Uint8Array | undefined {
 }
 
 async function main() {
-  const provider = new JsonRpcProvider(RPC_URL)
+  const provider = new JsonRpcProvider(
+    RPC_URL,
+    undefined,
+    localnetOptions(RPC_URL),
+  )
   await ensureP256Stub(provider)
   const wallet = new NonceRetryingSigner(
     Wallet.fromPhrase(MNEMONIC, provider),
@@ -139,6 +144,7 @@ async function main() {
   const userOpReceipt = await waitForUserOpReceipt({
     bundlerUrl: BUNDLER_URL,
     userOpHash: bundlerUserOpHash,
+    pollIntervalMs: localnetOptions(RPC_URL) ? 100 : undefined,
   })
   const txHash = userOpReceipt?.receipt?.transactionHash
   if (txHash) {

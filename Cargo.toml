@@ -1,6 +1,5 @@
 [workspace]
 members = [
-  "contrib/cutover-reader",
   "contrib/scripts",
   "lib/cosmwasm-vm",
   "lib/cosmwasm-optimizer",

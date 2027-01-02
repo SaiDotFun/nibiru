@@ -57,6 +57,14 @@ fn save_slice(storage: &mut dyn Storage, key: &[u8], slice: &impl Message) {
     }
 }
 
+// Imported lists can exceed the VM's per-value write limit. Keep the
+// original bytes until the remaining entries fit in a single write.
+const MAX_VALUE_BYTES: usize = 128 * 1024;
+
+fn offset_key(key: &[u8]) -> Vec<u8> {
+    [&[key::QUEUE_OFFSET][..], key].concat()
+}
+
 /// Takes the first entries out of a queue, up to and including the list at
 /// `last`.
 fn take_mature<M: Message + Default, T>(
@@ -73,16 +81,35 @@ fn take_mature<M: Message + Default, T>(
     {
         let mut slice = M::decode(bytes.as_slice())
             .map_err(|e| StdError::generic_err(e.to_string()))?;
+        let offset = if bytes.len() > MAX_VALUE_BYTES {
+            state::load_proto::<u32>(storage, &offset_key(&key))? as usize
+        } else {
+            0
+        };
         let list = entries(&mut slice);
+        if offset > list.len() {
+            return Err(StdError::generic_err("queue offset exceeds list"));
+        }
+        list.drain(..offset);
         let count = list.len().min(MAX_MATURE_PER_BLOCK - taken.len());
         taken.extend(list.drain(..count));
-        touched.push((key, slice));
+        touched.push((key, slice, offset, count));
         if taken.len() == MAX_MATURE_PER_BLOCK {
             break;
         }
     }
-    for (key, slice) in touched {
-        save_slice(storage, &key, &slice);
+    for (key, slice, offset, count) in touched {
+        if slice.encoded_len() > MAX_VALUE_BYTES {
+            storage.set(
+                &offset_key(&key),
+                &((offset + count) as u32).encode_to_vec(),
+            );
+        } else {
+            save_slice(storage, &key, &slice);
+            if offset != 0 {
+                storage.remove(&offset_key(&key));
+            }
+        }
     }
     Ok(taken)
 }
@@ -218,4 +245,36 @@ fn coins_text(ctx: &Ctx, amount: Uint128) -> String {
     } else {
         ctx.coin(amount).to_string()
     }
+}
+
+#[test]
+fn imported_list_drains_in_order_across_blocks() {
+    use nibiru_std::cw::testing::MockStorage;
+    let mut storage = MockStorage::new();
+    let key = vec![key::UNBONDING_QUEUE, 1];
+    let slice = pb::DvPairs {
+        pairs: (0..1600)
+            .map(|n| pb::DvPair {
+                delegator_address: format!("{n:048}"),
+                validator_address: "v".repeat(48),
+            })
+            .collect(),
+    };
+    storage.set(&key, &slice.encode_to_vec());
+    for expected in slice.pairs.chunks(MAX_MATURE_PER_BLOCK) {
+        let page = take_mature(
+            &mut storage,
+            key::UNBONDING_QUEUE,
+            key.clone(),
+            |s: &mut pb::DvPairs| &mut s.pairs,
+        )
+        .unwrap();
+        assert_eq!(page, expected);
+        if let Some(bytes) = storage.get(&key) {
+            if bytes.len() > MAX_VALUE_BYTES {
+                assert_eq!(bytes, slice.encode_to_vec());
+            }
+        }
+    }
+    assert!(storage.range(None, None, Order::Ascending).next().is_none());
 }

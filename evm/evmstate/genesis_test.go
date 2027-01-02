@@ -27,7 +27,7 @@ import (
 // - verifies that fungible token is in place and the balance is correct
 func (s *Suite) TestExportInitGenesis() {
 	var (
-		deps = evmtest.NewTestDeps()
+		deps = evmtest.SharedTestDeps()
 		// Keep the sender as a variable since "deps" will be reset after we export the genesis
 		depsSender    = deps.Sender
 		erc20Contract = embeds.SmartContract_TestERC20
@@ -214,7 +214,7 @@ amountToSendC: %s`,
 
 	s.T().Log("Init genesis from the exported state for modules [auth, bank, evm]")
 	{
-		deps = evmtest.NewTestDeps()
+		deps = evmtest.NewTestDeps() // import into another chain
 		deps.App.AccountKeeper.InitGenesis(deps.Ctx(), *authGenesisState)
 		deps.App.BankKeeper.InitGenesis(deps.Ctx(), bankGensisState)
 		deps.EvmKeeper.InitGenesis(deps.Ctx(), *evmGenesisState)

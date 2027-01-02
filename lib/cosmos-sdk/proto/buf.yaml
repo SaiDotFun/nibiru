@@ -16,6 +16,38 @@ breaking:
   # Rule docs: https://buf.build/docs/breaking/rules/#file_same_go_package
   except:
     - FILE_SAME_GO_PACKAGE
+  # Preserve historical tx types and the disabled authz RPCs.
+  ignore_only:
+    SERVICE_NO_DELETE:
+      - cosmos/feegrant/v1beta1/tx.proto
+    FILE_NO_DELETE:
+      - cosmos/authz/module/v1/module.proto
+      - cosmos/authz/v1beta1/genesis.proto
+      - cosmos/feegrant/module/v1/module.proto
+      - cosmos/feegrant/v1beta1/genesis.proto
+      - cosmos/feegrant/v1beta1/query.proto
+      # Retired SDK app configuration, AutoCLI and reflection v1.
+      - cosmos/app/runtime/v1alpha1/module.proto
+      - cosmos/app/v1alpha1/config.proto
+      - cosmos/app/v1alpha1/module.proto
+      - cosmos/app/v1alpha1/query.proto
+      - cosmos/auth/module/v1/module.proto
+      - cosmos/autocli/v1/options.proto
+      - cosmos/autocli/v1/query.proto
+      - cosmos/bank/module/v1/module.proto
+      - cosmos/capability/module/v1/module.proto
+      - cosmos/consensus/module/v1/module.proto
+      - cosmos/crisis/module/v1/module.proto
+      - cosmos/distribution/module/v1/module.proto
+      - cosmos/evidence/module/v1/module.proto
+      - cosmos/genutil/module/v1/module.proto
+      - cosmos/gov/module/v1/module.proto
+      - cosmos/params/module/v1/module.proto
+      - cosmos/reflection/v1/reflection.proto
+      - cosmos/slashing/module/v1/module.proto
+      - cosmos/staking/module/v1/module.proto
+      - cosmos/tx/config/v1/config.proto
+      - cosmos/upgrade/module/v1/module.proto
 lint:
   use:
     - DEFAULT

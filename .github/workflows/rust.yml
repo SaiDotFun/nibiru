@@ -67,10 +67,8 @@ jobs:
               - ".github/workflows/rust.yml"
             contracts:
               - "wasm-contracts/**"
-              - "x/consensus/x_consensus.wasm.gz"
-              - "x/consensus/wasm.go"
-              - "x/upgrade/x_upgrade.wasm.gz"
-              - "x/upgrade/wasm.go"
+              - "x/*/x_*.wasm.gz"
+              - "x/*/wasm.go"
               - "Cargo.toml"
               - "Cargo.lock"
               - "just-rs.just"
@@ -92,8 +90,7 @@ jobs:
               - "go.sum"
               - "rust-toolchain.toml"
               - ".github/workflows/rust.yml"
-            # Drafts: only the Rust folders and this file count, not the lockfiles,
-            # justfiles or scripts.
+            # Drafts check Rust sources, embedded contracts and this workflow.
             workspace-draft:
               - "lib/cosmwasm-vm/**"
               - "lib/cosmwasm-optimizer/**"
@@ -106,6 +103,8 @@ jobs:
               - "lib/wasmer/**"
               - ".github/workflows/rust.yml"
             contracts-draft:
+              - "x/*/x_*.wasm.gz"
+              - "x/*/wasm.go"
               - "lib/cosmwasm-optimizer/**"
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
@@ -213,7 +212,7 @@ jobs:
   wasm-contracts:
     needs: changes-rust
     if: ${{ needs.changes-rust.outputs['run-contracts'] == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-16vcpu-ubuntu-2604 # Compiling the contracts takes most of the time.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -242,7 +241,7 @@ jobs:
   rust-test:
     needs: changes-rust
     if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
       - name: skip-rust-test
@@ -312,42 +311,48 @@ jobs:
         if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
         run: just rs build
 
-  # wasmer (job): Runs the vendored Wasmer compiler and WAST integration suite.
-  wasmer:
+  # wasmer-tests (job): Runs the vendored Wasmer compiler and WAST integration
+  # suite. Each part builds the crates with different features, so the parts
+  # share few compiled crates and run in parallel.
+  wasmer-tests:
     needs: changes-rust
     if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [api, libs, compilers]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: skip-wasmer
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] != 'true' }}
-        run: >-
-          echo "job: wasmer was skipped. ${{ needs.changes-rust.outputs['wasmer-reason'] }}"
-
       - uses: actions/checkout@v7
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
-
       # Pin the compiler used by all runtime and FFI builds.
-      - name: Install Rust 1.95.0
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
-        uses: dtolnay/rust-toolchain@1.95.0
-
-      - name: Install just
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
-        uses: taiki-e/install-action@just
-
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: taiki-e/install-action@just
       - name: Cache Rust dependency builds
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: lib/wasmer -> target
-          shared-key: nibiru-wasmer
+          shared-key: nibiru-wasmer-${{ matrix.part }}
           cache-bin: "false"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Run Wasmer tests
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
-        run: just rs test-wasmer
+        run: just rs test-wasmer ${{ matrix.part }}
+
+  # wasmer (job): The required check for every wasmer-tests part.
+  wasmer:
+    needs: [changes-rust, wasmer-tests]
+    # Not always(): a superseded run would wait for a runner and block the next one.
+    if: ${{ !cancelled() && needs.changes-rust.result != 'skipped' && (needs.changes-rust.result != 'success' || needs.changes-rust.outputs['run-wasmer'] == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-rust.result != 'success' || needs.wasmer-tests.result != 'success'
+        run: |
+          echo "changes-rust: ${{ needs.changes-rust.result }}, wasmer-tests: ${{ needs.wasmer-tests.result }}"
+          exit 1
 
   # node (job): Tests the Rust node workspace in node/.
   node:
@@ -379,7 +384,9 @@ jobs:
         run: |
           cargo test ${{ github.event_name != 'pull_request' && '--locked' || '' }} --workspace --no-run --message-format=json-render-diagnostics |
             jq -r 'select(.executable and (.package_id | contains("/bft-blocksync#"))) | .executable' >"$RUNNER_TEMP/blocksync-tests"
-          test -s "$RUNNER_TEMP/blocksync-tests"
+          if [[ -f crates/bft-blocksync/Cargo.toml ]]; then
+            test -s "$RUNNER_TEMP/blocksync-tests"
+          fi
       # The tests of nibiru-bft-blocksync take almost half of the time, so they
       # run beside the others. `cargo test -p` would compile its dependencies
       # again with other features, so this starts the test programs directly.
@@ -387,6 +394,9 @@ jobs:
         working-directory: node
         shell: bash
         run: |
+          if [[ ! -f crates/bft-blocksync/Cargo.toml ]]; then
+            exec cargo test --workspace --no-fail-fast
+          fi
           (
             cd crates/bft-blocksync
             status=0

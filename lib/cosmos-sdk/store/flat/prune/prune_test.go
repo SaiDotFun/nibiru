@@ -174,7 +174,7 @@ func requireOnlyAbove(t testing.TB, r pebble.Reader, cutoff int64) {
 	require.Len(t, history, len(changed))
 	for entry := range changed {
 		require.Greater(t, int64(binary.BigEndian.Uint64([]byte(entry)[1:9])), cutoff)
-		key, err := historyKeyOf([]byte(entry))
+		key, err := HistoryKeyOf([]byte(entry))
 		require.NoError(t, err)
 		require.Contains(t, history, string(key))
 	}
@@ -590,11 +590,18 @@ func TestReportsFallingBehind(t *testing.T) {
 	var out bytes.Buffer // the pass writes to it; read it after Close
 	p.SetLogger(log.NewTMLogger(log.NewSyncWriter(&out)))
 	tip := c.tip()
-	next := make(chan struct{})
-	p.beforeBatchCommit = func() { <-next }
+	ready, next := make(chan struct{}), make(chan struct{})
+	p.beforeBatchCommit = func() {
+		select {
+		case ready <- struct{}{}:
+			<-next
+		case <-next: // The test has released the remaining batches.
+		}
+	}
 	require.NoError(t, p.Committed(tip))
 	// Each batch deletes at most a few heights while 30 commit.
 	for range 5 {
+		<-ready // Let the pruner sample the previous tip before advancing it.
 		for range 30 {
 			tip++
 			require.NoError(t, p.Committed(tip))
@@ -667,4 +674,89 @@ func TestRestCountsHeightsOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, calls, 1)
 	require.LessOrEqual(t, total, int64(40))
+}
+
+func TestComparisonPinSurvivesRestart(t *testing.T) {
+	fs := vfs.NewMem()
+	db := openDB(t, fs)
+	c := newChain(db, 1)
+	for range 8 {
+		c.commit(t)
+	}
+	require.NoError(t, HoldComparison(db, 3))
+	require.NoError(t, db.Close())
+	db = openDB(t, fs)
+	defer db.Close()
+	p := newPruner(t, db, custom(2, 10), 0)
+	pass := func() int64 {
+		t.Helper()
+		_, err := p.Prune(t.Context(), c.tip())
+		require.NoError(t, err)
+		cutoff, err := Cutoff(db)
+		require.NoError(t, err)
+		return cutoff
+	}
+	require.EqualValues(t, 3, pass())
+	c.requireReadable(t, db, 3, c.tip())
+	hash := []byte("root")
+	ok, err := ComparisonPassed(db, 3, hash)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.NoError(t, FinishComparison(db, 3, hash, map[string]int64{"bank": 2, "empty": 0}))
+	ok, err = ComparisonPassed(db, 3, hash)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = ComparisonPassed(db, 3, []byte("other"))
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Greater(t, pass(), int64(3))
+	require.NoError(t, db.Set(comparisonKey, []byte{1}, pebble.Sync))
+	_, err = p.Prune(t.Context(), c.tip())
+	require.ErrorIs(t, err, flat.ErrCorrupt)
+}
+
+func TestComparisonIncompleteIsNotAPass(t *testing.T) {
+	fs := vfs.NewMem()
+	db := openDB(t, fs)
+	require.NoError(t, HoldComparison(db, 3))
+	require.NoError(t, RecordIncomplete(db, 3, flat.ErrCorrupt))
+	require.NoError(t, db.Close())
+	db = openDB(t, fs)
+	defer db.Close()
+	pending, err := PendingComparison(db)
+	require.NoError(t, err)
+	require.Zero(t, pending)
+	passed, err := ComparisonPassed(db, 3, []byte("root"))
+	require.NoError(t, err)
+	require.False(t, passed)
+	raw, closer, err := db.Get(incompleteKey)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "height 3")
+	require.NoError(t, closer.Close())
+}
+
+func TestComparisonClearsProgress(t *testing.T) {
+	db, err := pebble.Open(t.TempDir(), nil)
+	require.NoError(t, err)
+	defer db.Close()
+	key := flat.MetaKey("switch/audit-cursor")
+	for _, action := range []string{"replace", "pass", "incomplete"} {
+		t.Run(action, func(t *testing.T) {
+			require.NoError(t, HoldComparison(db, 3))
+			require.NoError(t, db.Set(key, []byte("saved"), pebble.NoSync))
+			switch action {
+			case "replace":
+				require.NoError(t, HoldComparison(db, 3))
+			case "pass":
+				require.NoError(t, FinishComparison(db, 3, []byte("hash"), map[string]int64{"bank": 1}))
+			case "incomplete":
+				require.NoError(t, RecordIncomplete(db, 3, errors.New("missing")))
+			}
+			_, closer, err := db.Get(key)
+			if closer != nil {
+				require.NoError(t, closer.Close())
+			}
+			require.ErrorIs(t, err, pebble.ErrNotFound)
+		})
+	}
 }

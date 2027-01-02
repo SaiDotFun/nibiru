@@ -79,19 +79,23 @@ stored commit of each height. On a mismatch it stops with an error.
 
 ## Time
 
-Both runs were on a 12-core machine with a load average near 30, so a quiet
-machine should be faster. The source files fit in memory in both.
+All runs were on a 12-core machine with a load average between 20 and 30, so a
+quiet machine should be faster.
 
 | Source | Records written | Reads per record | Time | Per million records |
 | --- | --- | --- | --- | --- |
 | Test node, 28 stores, 718 heights, 31,391 live records, 4 workers | 168,282 | 2.5 | 8.6 s | 51 s |
 | One Wasm store with 2.98 million live records from mainnet, 1,000 generated blocks, 1 worker | 48,436 | 26 | 30 s | 620 s |
+| The same store, 563 MB of it read from disk, 1 worker, stopped after 20 s | 23,324 | 27 | 20 s | 858 s |
 
 The number of reads per record makes the difference. It grows with the size of
 the store. A record is one key that one block changed.
 
-In the second case 4 workers took 35 s, no faster than one. The backfill of a
-full mainnet archive has not been measured, nor has a source larger than memory.
+In the first two runs the source files were in memory. In the second case 4
+workers took 35 s, no faster than one. A later run of that case took over 3
+minutes, and we did not find out why. Three more runs on the same files were
+not that slow. The backfill of a full mainnet archive has not been measured, nor
+has a source larger than memory.
 
 ## Disk
 
@@ -107,10 +111,12 @@ Measured on the test node from the first row above:
 | `flat.db` after it was opened and closed once more | 4.5 MB |
 
 Do not scale these numbers up to a large archive. At this size, temporary files
-are most of `flat.db`. No larger database has been measured. On a large one,
-backfill part of the history first: stop the command after a while, note the
-oldest height it printed, and compare the growth of `flat.db` with the heights
-still to go.
+are most of `flat.db`. After compaction, history took 18 bytes per record on the
+test node and 88 bytes on the Wasm store from the second row under Time.
 
-Each backfilled height also stores its commit record, about 1.5 KB before
+On a large archive, backfill part of the history first. Stop the command after a
+while, note the oldest height it printed, and compare the growth of `flat.db`
+with the heights still to go.
+
+Each backfilled height also stores its commit record, about 630 bytes after
 compression with 28 stores, even if the block changed nothing.

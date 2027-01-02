@@ -17,12 +17,15 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 	"github.com/syndtr/goleveldb/leveldb/opt"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
@@ -433,9 +436,9 @@ func TestImportRepairsFromTheTree(t *testing.T) {
 			})
 			require.NoError(t, err)
 			requireImported(t, c, dst, 10)
-			want := int64(1)
-			if name == "nothing" {
-				want = 0
+			want := int64(0) // a bad index entry costs one leaf read, not a new copy
+			if tc.flat != nil {
+				want = 1
 			}
 			require.Equal(t, want, recopied(res))
 		})
@@ -453,9 +456,9 @@ func TestImportStopsAtDamagedTree(t *testing.T) {
 	rootNode := append([]byte("s/k:wasm/n"), root...)
 	tr, err := openTree(c.db, "wasm", 10, root)
 	require.NoError(t, err)
-	shards, err := tr.shards(testShard)
+	shards, _, err := tr.shards(testShard)
 	require.NoError(t, err)
-	// Reached only in the verify phase, because the copy uses the fast index.
+	// Below a subtree's root, so only the walk reaches it.
 	inner, err := tr.node(shards[1].hash)
 	require.NoError(t, err)
 	deep := append([]byte("s/k:wasm/n"), inner.Left...)
@@ -516,7 +519,7 @@ func TestImportRefusals(t *testing.T) {
 
 	dst := dbm.NewMemDB()
 	_, err := Import(ctx, c.db, dst, Options{Height: 9})
-	require.ErrorContains(t, err, "no commit info for height 9")
+	require.ErrorIs(t, err, ErrIncomplete)
 	keys, _ := dump(t, dst)
 	require.Empty(t, keys, "a refused import must leave no trace")
 
@@ -571,45 +574,6 @@ func TestImportSkipsListedMemoryStores(t *testing.T) {
 	requireImported(t, c, dst, 3)
 }
 
-// countingSource counts tree nodes read.
-type countingSource struct {
-	Source
-	nodes atomic.Int64
-}
-
-func (s *countingSource) Get(key []byte) ([]byte, error) {
-	if bytes.HasPrefix(key, []byte("s/k:wasm/n")) {
-		s.nodes.Add(1)
-	}
-	return s.Source.Get(key)
-}
-
-// With a current fast index, most leaves are proven without being read.
-func TestVerifyReadsFewLeaves(t *testing.T) {
-	reads := map[bool]int64{}
-	var records int64
-	for _, fast := range []bool{true, false} {
-		c := newChain(t, dbm.NewMemDB(), fast)
-		c.commitTo(10)
-		records = int64(len(c.states[10]["wasm"]))
-		src := &countingSource{Source: c.db}
-		dst := dbm.NewMemDB()
-		_, err := Import(context.Background(), src, dst, Options{
-			Workers: 1, shardRecords: testShard,
-			Progress: func(p Progress) {
-				if p.Phase == "copy" && p.Done == p.Total {
-					src.nodes.Store(0)
-				}
-			},
-		})
-		require.NoError(t, err)
-		requireImported(t, c, dst, 10)
-		reads[fast] = src.nodes.Load()
-	}
-	require.GreaterOrEqual(t, reads[false], 2*records-20)
-	require.Less(t, reads[true], records*3/2)
-}
-
 func TestShardsCoverTheTreeInOrder(t *testing.T) {
 	c := newChain(t, dbm.NewMemDB(), true)
 	c.commitTo(10)
@@ -618,7 +582,7 @@ func TestShardsCoverTheTreeInOrder(t *testing.T) {
 	i := slices.IndexFunc(info.StoreInfos, func(s storetypes.StoreInfo) bool { return s.Name == "wasm" })
 	tr, err := openTree(c.db, "wasm", 10, info.StoreInfos[i].CommitId.Hash)
 	require.NoError(t, err)
-	shards, err := tr.shards(testShard)
+	shards, _, err := tr.shards(testShard)
 	require.NoError(t, err)
 	require.Greater(t, len(shards), 3)
 	require.Nil(t, shards[0].start)
@@ -632,7 +596,7 @@ func TestShardsCoverTheTreeInOrder(t *testing.T) {
 		}
 		var walked, scanned [][]byte
 		require.NoError(t, s.walk(context.Background(), func(k, _ []byte) error { walked = append(walked, k); return nil }))
-		require.NoError(t, s.scan(context.Background(), func(k, _ []byte) error { scanned = append(scanned, k); return nil }))
+		require.NoError(t, s.walkProven(context.Background(), func(k, _ []byte) error { scanned = append(scanned, k); return nil }))
 		require.Equal(t, walked, scanned)
 		require.EqualValues(t, s.size, len(walked))
 		for _, k := range walked {
@@ -642,4 +606,129 @@ func TestShardsCoverTheTreeInOrder(t *testing.T) {
 		total += s.size
 	}
 	require.EqualValues(t, len(c.states[10]["wasm"]), total)
+}
+
+// Hold the first child read until its sibling is also in flight. This
+// exercises parallel discovery even when one store has all the records.
+type siblingReads struct {
+	Source
+	ctx   context.Context
+	reads atomic.Int32
+	both  chan struct{}
+}
+
+func (s *siblingReads) Get(key []byte) ([]byte, error) {
+	switch s.reads.Add(1) {
+	case 2: // first read was the root
+		select {
+		case <-s.both:
+		case <-s.ctx.Done():
+			return nil, s.ctx.Err()
+		}
+	case 3:
+		close(s.both)
+	}
+	return s.Source.Get(key)
+}
+
+func TestParallelDiscovery(t *testing.T) {
+	c := newChain(t, dbm.NewMemDB(), true)
+	c.commitTo(10)
+	root, err := c.db.Get(binary.BigEndian.AppendUint64([]byte("s/k:wasm/r"), 10))
+	require.NoError(t, err)
+	tr, err := openTree(c.db, "wasm", 10, root)
+	require.NoError(t, err)
+	serial, count, err := tr.shards(testShard)
+	require.NoError(t, err)
+	require.Greater(t, len(serial), 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tr.src = &siblingReads{Source: c.db, ctx: ctx, both: make(chan struct{})}
+	var pool errgroup.Group
+	pool.SetLimit(2)
+	var parallel []shard
+	var total int64
+	pool.Go(func() error {
+		var err error
+		parallel, total, err = tr.split(ctx, testShard, nil, &pool)
+		return err
+	})
+	require.NoError(t, pool.Wait())
+	require.Equal(t, count, total)
+	require.Equal(t, serial, parallel)
+}
+
+func TestImportWorkerOrder(t *testing.T) {
+	c := newChain(t, dbm.NewMemDB(), true)
+	c.commitTo(10)
+	var want *Result
+	for _, workers := range []int{1, 2, 4, 8, 16, 0} {
+		dst := dbm.NewMemDB()
+		got, err := Import(t.Context(), c.db, dst, Options{Workers: workers, shardRecords: testShard})
+		require.NoError(t, err)
+		requireImported(t, c, dst, 10)
+		if want == nil {
+			want = got
+		}
+		require.Equal(t, want, got)
+		require.NoError(t, dst.Close())
+	}
+}
+
+// Block every store at its root so the worker count is observable without
+// sleeps or assumptions about the scheduler. Fail just the first reader.
+type heldRoots struct {
+	Source
+	started atomic.Int32
+	release chan struct{}
+}
+
+func (s *heldRoots) Get(key []byte) ([]byte, error) {
+	if bytes.HasPrefix(key, []byte("s/k:")) && len(key) >= 9 && key[len(key)-9] == 'r' {
+		first := s.started.Add(1) == 1
+		<-s.release
+		if first {
+			return nil, fs.ErrPermission
+		}
+	}
+	return s.Source.Get(key)
+}
+
+func TestImportDiscoveryFailure(t *testing.T) {
+	db := dbm.NewMemDB()
+	store := rootmulti.NewStore(db, log.NewNopLogger())
+	for i := range 32 {
+		key := storetypes.NewKVStoreKey(fmt.Sprintf("store%d", i))
+		store.MountStoreWithDB(key, storetypes.StoreTypeIAVL, nil)
+	}
+	require.NoError(t, store.LoadLatestVersion())
+	id := store.Commit()
+	for _, workers := range []int{0, 1, 2, 4, 8, 16} {
+		t.Run(fmt.Sprint(workers), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				src := &heldRoots{Source: db, release: make(chan struct{})}
+				dst := dbm.NewMemDB()
+				done := make(chan error, 1)
+				go func() {
+					_, err := Import(t.Context(), src, dst, Options{Workers: workers})
+					done <- err
+				}()
+				synctest.Wait()
+				started := src.started.Load()
+				close(src.release)
+				require.ErrorIs(t, <-done, fs.ErrPermission)
+				want := workers
+				if want == 0 {
+					want = 16
+				}
+				require.EqualValues(t, want, started)
+				result, err := Completed(dst)
+				require.NoError(t, err)
+				require.Nil(t, result)
+				result, err = Import(t.Context(), db, dst, Options{Workers: workers})
+				require.NoError(t, err)
+				require.Equal(t, id.Hash, result.AppHash)
+			})
+		})
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/stretchr/testify/suite"
@@ -79,6 +80,12 @@ func SetupWasmContracts(deps *evmtest.TestDeps, s *suite.Suite) (
 	return contracts
 }
 
+// repoRoot returns the path to the root of the project.
+var repoRoot = sync.OnceValues(func() (string, error) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()
+	return strings.TrimSpace(string(out)), err
+})
+
 // deployWasmBytecode is a setup function that stores all Wasm bytecode used in
 // the test suite.
 func deployWasmBytecode(
@@ -91,12 +98,8 @@ func deployWasmBytecode(
 	binPath string
 },
 ) {
-	// rootPath, _ := exec.Command("go list -m -f {{.Dir}}").Output()
-	// Run: go list -m -f {{.Dir}}
-	// This returns the path to the root of the project.
-	rootPathBz, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()
+	rootPath, err := repoRoot()
 	s.Require().NoError(err)
-	rootPath := strings.Trim(string(rootPathBz), "\n")
 	for _, wasmFile := range []string{
 		// nibi_stargate.wasm is a compiled version of:
 		// https://github.com/NibiruChain/nibiru-wasm/blob/main/contracts/nibi-stargate/src/contract.rs

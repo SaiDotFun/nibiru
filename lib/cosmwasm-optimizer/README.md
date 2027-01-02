@@ -144,6 +144,11 @@ and toolchain. Compiler output lives at `/target`, matching optimizer 0.17.0.
 The source workspace mounts read-only. The CLI copies artifact bytes back to
 files owned by the calling user, so builds do not require `sudo chown`.
 
+Contracts whose dependencies have the same features share a target volume and
+build one after another. Contracts that need other features use a second volume,
+at the same time. Each contract still has its own `cargo build`, so this does
+not change its bytes.
+
 Every selected artifact must pass maintained-VM validation before the CLI
 publishes the result. Output includes SHA-256 checksums and build metadata.
 Compatibility checks cover imports, exports, capabilities, and Wasm features.

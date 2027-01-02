@@ -30,6 +30,7 @@ import (
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
+	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 
@@ -278,14 +279,21 @@ func newWiringChain(t *testing.T, vals []*wiringActor, users []*wiringActor) *wi
 }
 
 // TestSDKWiringAppHashes runs blocks that delegate, redelegate, undelegate,
-// withdraw rewards and commission, jail a validator for downtime and
-// unjail it, and slash one for double signing. It
+// withdraw rewards and commission, jail a
+// validator for downtime and unjail it, and slash one for double signing. It
 // compares every block's app hash with hashes recorded from the depinject
 // wiring, so explicit keeper construction must reproduce its state exactly.
 func TestSDKWiringAppHashes(t *testing.T) {
 	valA, valB, valC := newWiringActor("val-a", 0), newWiringActor("val-b", 0), newWiringActor("val-c", 0)
 	alice, bob := newWiringActor("alice", 0), newWiringActor("bob", 0)
 	c := newWiringChain(t, []*wiringActor{valA, valB, valC}, []*wiringActor{alice, bob})
+
+	// The app hash alone cannot distinguish hooks that write disjoint state.
+	hooks, ok := c.app.StakingKeeper.Hooks().(stakingtypes.MultiStakingHooks)
+	require.True(t, ok)
+	require.Len(t, hooks, 2)
+	require.IsType(t, c.app.DistrKeeper.Hooks(), hooks[0])
+	require.IsType(t, slashingkeeper.Hooks{}, hooks[1])
 
 	for h := int64(1); h <= 40; h++ {
 		// valB stops signing at height 3 and comes back after its unjail.

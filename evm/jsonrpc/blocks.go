@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/trie"
+	"github.com/status-im/keycard-go/hexutils"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
@@ -239,7 +240,7 @@ func (b *Backend) tendermintBlockResultByNumber(ctx context.Context, height *int
 		return nil, ctxErr
 	}
 	if err != nil {
-		err = fmt.Errorf("block result not found: block number %d: %w", height, err)
+		err = fmt.Errorf("block result not found: block number %d: %w", *height, err)
 	}
 	return blockRes, err
 }
@@ -319,10 +320,20 @@ func (b *Backend) EthMsgsFromTendermintBlock(
 	resBlock *tmrpctypes.ResultBlock,
 	blockRes *tmrpctypes.ResultBlockResults,
 ) []*evm.MsgEthereumTx {
+	return b.ethMsgsBeforeTx(resBlock, blockRes, len(resBlock.Block.Txs))
+}
+
+// ethMsgsBeforeTx is EthMsgsFromTendermintBlock for the first numTxs
+// transactions of the block.
+func (b *Backend) ethMsgsBeforeTx(
+	resBlock *tmrpctypes.ResultBlock,
+	blockRes *tmrpctypes.ResultBlockResults,
+	numTxs int,
+) []*evm.MsgEthereumTx {
 	var result []*evm.MsgEthereumTx
 	block := resBlock.Block
 
-	for i, tx := range block.Txs {
+	for i, tx := range block.Txs[:numTxs] {
 		// Check if tx exists on EVM by cross checking with blockResults:
 		//  - Include unsuccessful tx that exceeds block gas limit
 		//  - Include unsuccessful tx that failed when committing changes to stateDB
@@ -395,10 +406,7 @@ func (b *Backend) BlockBloom(blockRes *tmrpctypes.ResultBlockResults) (bloom get
 		if err != nil {
 			continue
 		}
-		if bloom, err = eth.BloomFromHex(blockBloomEvent.Bloom); err != nil {
-			continue
-		}
-		return bloom
+		return gethcore.BytesToBloom(hexutils.HexToBytes(blockBloomEvent.Bloom))
 	}
 
 	// Suppressing error as it is expected to be missing for pruned node or for blocks before evm

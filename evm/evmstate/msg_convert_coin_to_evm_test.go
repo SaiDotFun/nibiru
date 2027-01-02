@@ -23,7 +23,7 @@ import (
 )
 
 func (s *SuiteFunToken) TestConvertCoinToEvmAndBack() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	evmObj, _ := deps.NewEVM()
 	alice := evmtest.NewEthPrivAcc()
 
@@ -157,7 +157,7 @@ func (s *SuiteFunToken) TestConvertCoinToEvmAndBack() {
 }
 
 func (s *SuiteFunToken) TestMsgConvertCoinToEvm_MaliciousERC20_VMSenderGuard() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.SetCtx(deps.Ctx().WithGasMeter(sdk.NewInfiniteGasMeter()))
 
 	// Fund sender for CreateFunToken fee.
@@ -244,7 +244,7 @@ func (s *SuiteFunToken) TestMsgConvertCoinToEvm_MaliciousERC20_VMSenderGuard() {
 //   - Alice: 20 BC
 //   - Module account: 0 BC escrowed
 func (s *SuiteFunToken) TestNativeSendThenPrecompileSend() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.DeployWNIBI(&s.Suite)
 	evmObj, _ := deps.NewEVM()
 
@@ -523,7 +523,7 @@ Sender calls "nativeSendThenPrecompileSend".
 //   - Bob: 0 BC
 //   - Module account: 10 BC escrowed (which Test contract holds as 10 ERC20)
 func (s *SuiteFunToken) TestPrecompileSendToBankThenErc20Transfer() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	// Initial setup
 	funToken := s.fundAndCreateFunToken(deps, 10e6)
@@ -628,7 +628,7 @@ func (s *SuiteFunToken) TestPrecompileSendToBankThenErc20Transfer() {
 //   - Charles: 0 BC
 //   - Module account: 10 BC escrowed (which Test contract holds as 10 E20)
 func (s *SuiteFunToken) TestPrecompileSelfCallRevert() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.DeployWNIBI(&s.Suite)
 
 	// Initial setup
@@ -757,7 +757,7 @@ func (s *SuiteFunToken) TestConvertCoinToEvmForWNIBI() {
 		// On mainnet, WNIBI.sol exists already at address
 		// "0x0CaCF669f8446BeCA826913a3c6B96aCD4b02a97"
 
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 		deps.DeployWNIBI(&s.Suite)
 		erc20Addr := deps.EvmKeeper.GetParams(deps.Ctx()).CanonicalWnibi
 
@@ -854,7 +854,7 @@ func (s *SuiteFunToken) TestConvertCoinToEvmForWNIBI() {
 	})
 
 	s.Run("WNIBI not deployed (other networks)", func() {
-		deps := evmtest.NewTestDeps()
+		deps := evmtest.SharedTestDeps()
 
 		s.T().Log("Set WNIBI as the zero address in the evm params")
 		evmParams := deps.EvmKeeper.GetParams(deps.Ctx())

@@ -1,8 +1,10 @@
 package lthash
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"runtime"
 
 	"github.com/cockroachdb/pebble"
 
@@ -15,44 +17,54 @@ import (
 // summaries. It does not need a committed height, so it can check an import
 // before the import is adopted. Pass a snapshot if db can change meanwhile.
 func VerifyLive(db pebble.Reader) error {
+	_, err := CheckLive(context.Background(), db, runtime.GOMAXPROCS(0))
+	return err
+}
+
+// CheckLive is VerifyLive for use beside other work: it stops when ctx ends,
+// hashes on at most workers goroutines, and returns the verified summaries.
+func CheckLive(ctx context.Context, db pebble.Reader, workers int) (map[string]Summary, error) {
 	want, err := storedSummaries(db)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(want) == 0 {
-		return fmt.Errorf("%w: the database has no store summaries", flat.ErrCorrupt)
+		return nil, fmt.Errorf("%w: the database has no store summaries", flat.ErrCorrupt)
 	}
 	all, err := db.NewIter(&pebble.IterOptions{
 		LowerBound: []byte{flat.NSLive}, UpperBound: []byte{flat.NSLive + 1},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Visit the stores that have records, one seek each.
+	scanned := map[string]bool{}
 	for all.First(); all.Valid(); {
 		store, _, err := flat.CutEscaped(all.Key()[1:])
 		if err != nil {
-			return errors.Join(fmt.Errorf("live key %x: %w", all.Key(), err), all.Close())
+			return nil, errors.Join(fmt.Errorf("live key %x: %w", all.Key(), err), all.Close())
 		}
-		if err := verifyStore(db, string(store), want); err != nil {
-			return errors.Join(err, all.Close())
+		if err := verifyStore(ctx, db, string(store), want, workers); err != nil {
+			return nil, errors.Join(err, all.Close())
 		}
-		delete(want, string(store))
+		scanned[string(store)] = true
 		all.SeekGE(liveEnd(string(store)))
 	}
 	if err := errors.Join(all.Error(), all.Close()); err != nil {
-		return err
+		return nil, err
 	}
 	// The rest have no records.
 	for store, stored := range want {
-		if stored != (Summary{}) {
-			return mismatch(store, Summary{}, stored)
+		if !scanned[store] && stored != (Summary{}) {
+			return nil, mismatch(store, Summary{}, stored)
 		}
 	}
-	return nil
+	return want, nil
 }
 
-func verifyStore(db pebble.Reader, store string, want map[string]Summary) error {
+func verifyStore(
+	ctx context.Context, db pebble.Reader, store string, want map[string]Summary, workers int,
+) error {
 	stored, ok := want[store]
 	if !ok {
 		return fmt.Errorf("%w: store %q has records but no summary", flat.ErrCorrupt, store)
@@ -63,7 +75,7 @@ func verifyStore(db pebble.Reader, store string, want map[string]Summary) error 
 		return err
 	}
 	it.First()
-	got, err := scan(liveIterator{it, len(prefix)}, store)
+	got, err := scan(ctx, liveIterator{it, len(prefix)}, store, max(1, workers))
 	if err != nil {
 		return fmt.Errorf("store %q: %w", store, err)
 	}

@@ -15,7 +15,7 @@ import (
 // wiring validators execute at the upgrade height. It asserts both the persisted
 // params and the derived lookup index because EVM execution reads the latter.
 func TestUpgrade2_15_0_SetsXOracleWasmPluginWhenConfigured(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ctx := deps.Ctx()
 
 	require.NoError(t, deps.RunUpgrade(upgrades.Upgrade2_15_0))

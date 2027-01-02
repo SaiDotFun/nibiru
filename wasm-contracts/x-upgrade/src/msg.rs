@@ -144,6 +144,8 @@ pub enum SudoMsg {
     SelectExecutionHeight {},
     /// Merge native migration results without deleting omitted module versions.
     SetModuleVersions { versions: Vec<ModuleVersion> },
+    /// Remove only the module versions retired by the native upgrade handler.
+    DeleteModuleVersions { names: Vec<String> },
     /// Store the protocol version selected by the native upgrade lifecycle.
     SetProtocolVersion { version: Uint64 },
     /// Record completion using the current consensus block height.

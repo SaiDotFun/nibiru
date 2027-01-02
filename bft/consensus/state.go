@@ -145,7 +145,7 @@ type State struct {
 	// for reporting metrics
 	metrics *Metrics
 
-	// offline state sync height indicating to which height the node synced offline
+	// height of a state sync that no stored block follows yet, or 0
 	offlineStateSyncHeight int64
 }
 
@@ -229,8 +229,8 @@ func StateMetrics(metrics *Metrics) StateOption {
 	return func(cs *State) { cs.metrics = metrics }
 }
 
-// OfflineStateSyncHeight indicates the height at which the node
-// statesync offline - before booting sets the metrics.
+// OfflineStateSyncHeight sets the height of a state sync that no stored block
+// follows yet. The commit of that height has no vote extensions.
 func OfflineStateSyncHeight(height int64) StateOption {
 	return func(cs *State) { cs.offlineStateSyncHeight = height }
 }

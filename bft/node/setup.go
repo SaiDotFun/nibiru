@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"time"
 
@@ -67,7 +68,7 @@ func DefaultNewNode(config *cfg.Config, logger log.Logger) (*Node, error) {
 		return nil, fmt.Errorf("failed to load or gen node key %s: %w", config.NodeKeyFile(), err)
 	}
 
-	return NewNode(config,
+	return newNodeWithChecks(context.Background(), "", MainnetPlatformError(runtime.GOOS, runtime.GOARCH), true, config,
 		privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()),
 		nodeKey,
 		proxy.DefaultClientCreator(config.ProxyApp, config.ABCI, config.DBDir()),
@@ -492,6 +493,15 @@ func createPEXReactorAndAddToSwitch(addrBook pex.AddrBook, config *cfg.Config,
 	return pexReactor
 }
 
+// bootstrapStores saves what state sync restored. The state comes last: once it
+// is saved, a restarted node skips state sync and needs the commit.
+func bootstrapStores(stateStore sm.Store, blockStore *store.BlockStore, state sm.State, commit *types.Commit) error {
+	if err := blockStore.SaveSeenCommit(state.LastBlockHeight, commit); err != nil {
+		return fmt.Errorf("failed to save seen commit: %w", err)
+	}
+	return stateStore.Bootstrap(state)
+}
+
 // startStateSync starts an asynchronous state sync process, then switches to block sync mode.
 func startStateSync(
 	ssR *statesync.Reactor,
@@ -502,6 +512,20 @@ func startStateSync(
 	blockStore *store.BlockStore,
 	state sm.State,
 ) error {
+	// Without this check, state sync would fail later, and the node would keep
+	// running without ever syncing. An app that already has state takes no
+	// snapshot, so Sync does not use the directory.
+	if err := checkStateSyncTempDir(config.TempDir); err != nil {
+		hasState, infoErr := ssR.AppHasState()
+		if infoErr != nil {
+			return errors.Join(err, infoErr)
+		}
+		if !hasState {
+			return err
+		}
+		ssR.Logger.Info("The app already has state, continuing without the temporary directory", "err", err)
+	}
+
 	ssR.Logger.Info("Starting state sync")
 
 	if stateProvider == nil {
@@ -527,14 +551,9 @@ func startStateSync(
 			ssR.Logger.Error("State sync failed", "err", err)
 			return
 		}
-		err = stateStore.Bootstrap(state)
+		err = bootstrapStores(stateStore, blockStore, state, commit)
 		if err != nil {
 			ssR.Logger.Error("Failed to bootstrap node with new state", "err", err)
-			return
-		}
-		err = blockStore.SaveSeenCommit(state.LastBlockHeight, commit)
-		if err != nil {
-			ssR.Logger.Error("Failed to store last seen commit", "err", err)
 			return
 		}
 

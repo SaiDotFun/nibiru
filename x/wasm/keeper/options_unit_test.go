@@ -12,6 +12,7 @@ import (
 
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	vestingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 
@@ -119,14 +120,21 @@ func TestConstructorOptions(t *testing.T) {
 			},
 		},
 		"accepted account types": {
-			srcOpt: WithAcceptedAccountTypesOnContractInstantiation(&authtypes.BaseAccount{}, &authtypes.ModuleAccount{}),
+			srcOpt: WithAcceptedAccountTypesOnContractInstantiation(&authtypes.BaseAccount{}, &vestingtypes.ContinuousVestingAccount{}),
 			verify: func(t *testing.T, k Keeper) {
 				t.Helper()
 				exp := map[reflect.Type]struct{}{
-					reflect.TypeOf(&authtypes.BaseAccount{}):   {},
-					reflect.TypeOf(&authtypes.ModuleAccount{}): {},
+					reflect.TypeOf(&authtypes.BaseAccount{}):                 {},
+					reflect.TypeOf(&vestingtypes.ContinuousVestingAccount{}): {},
 				}
 				assert.Equal(t, exp, k.acceptedAccountTypes)
+			},
+		},
+		"account pruner": {
+			srcOpt: WithAccountPruner(VestingCoinBurner{}),
+			verify: func(t *testing.T, k Keeper) {
+				t.Helper()
+				assert.Equal(t, VestingCoinBurner{}, k.accountPruner)
 			},
 		},
 		"gov propagation": {
@@ -146,7 +154,7 @@ func TestConstructorOptions(t *testing.T) {
 			opt := spec.srcOpt
 			_, gotPostOptMarker := opt.(postOptsFn)
 			require.Equal(t, spec.isPostOpt, gotPostOptMarker)
-			k := NewKeeper(nil, nil, authkeeper.AccountKeeper{}, &bankkeeper.BaseKeeper{}, stakingkeeper.Keeper{}, nil, nil, nil, nil, nil, nil, nil, nil, "tempDir", types.DefaultWasmConfig(), AvailableCapabilities, nil, "", opt)
+			k := NewKeeper(nil, nil, authkeeper.AccountKeeper{}, &bankkeeper.BaseKeeper{}, stakingkeeper.Keeper{}, nil, nil, nil, "tempDir", types.DefaultWasmConfig(), AvailableCapabilities, nil, "", opt)
 			spec.verify(t, k)
 		})
 	}

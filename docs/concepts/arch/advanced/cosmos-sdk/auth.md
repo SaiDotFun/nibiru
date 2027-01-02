@@ -32,12 +32,12 @@ This module is used in the Cosmos Hub.
 
 ## Concepts
 
-**Note:** The auth module is different from the [authz module](../modules/authz/).
+**Note:** The auth module is different from the [retired authz module](./authz.md).
 
 The differences are:
 
 * `auth` - authentication of accounts and transactions for Cosmos SDK applications and is responsible for specifying the base transaction and account types.
-* `authz` - authorization for accounts to perform actions on behalf of other accounts and enables a granter to grant authorizations to a grantee that allows the grantee to execute messages on behalf of the granter.
+* `authz` - historically allowed accounts to act on behalf of other accounts.
 
 ### Gas & Fees
 
@@ -138,8 +138,7 @@ message BaseAccount {
 
 ### Vesting Account
 
-Nibiru has no vesting accounts. Token unlocks run in smart contracts; see
-[Tokenomics](../../../../learn/tokenomics.md).
+See [Vesting](https://docs.cosmos.network/main/modules/auth/vesting/).
 
 ## AnteHandlers
 
@@ -166,7 +165,7 @@ The auth module provides `AnteDecorator`s that are recursively chained together 
 
 * `ConsumeGasTxSizeDecorator`: Consumes gas proportional to the `tx` size based on application parameters.
 
-* `DeductFeeDecorator`: Deducts the `FeeAmount` from the first signer of the `tx`. Nibiru has no fee grants, so it rejects a `tx` that sets a fee granter.
+* `DeductFeeDecorator`: Charges the fee payer. Transactions that specify a fee granter are rejected after retirement.
 
 * `SetPubKeyDecorator`: Sets the pubkey from a `tx`'s signers that does not already have its corresponding pubkey saved in the state machine and in the current context.
 

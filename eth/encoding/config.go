@@ -35,7 +35,7 @@ func MakeConfig() eip712.EncodingConfig {
 	cryptocodec.RegisterInterfaces(interfaceRegistry)
 	eth.RegisterInterfaces(interfaceRegistry)
 	app.ModuleBasics.RegisterInterfaces(encodingConfig.InterfaceRegistry)
-	app.RegisterRetiredTypes(encodingConfig.Amino, interfaceRegistry)
+	app.RegisterRetiredTypes(interfaceRegistry, encodingConfig.Amino)
 
 	return encodingConfig
 }

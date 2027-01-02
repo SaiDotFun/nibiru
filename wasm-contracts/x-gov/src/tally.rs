@@ -27,6 +27,13 @@ const PAGE: usize = 50;
 
 const TALLIES: Map<u64, Tally> = Map::new("tallies");
 
+pub(crate) fn clear(
+    storage: &mut dyn nibiru_std::cw::Storage,
+    proposal_id: u64,
+) {
+    TALLIES.remove(storage, proposal_id);
+}
+
 /// The final result of a proposal's vote.
 #[cw_serde]
 pub struct TallyOutcome {
@@ -142,7 +149,7 @@ fn step_by(
     {
         return Ok(None);
     }
-    TALLIES.remove(deps.storage, proposal_id);
+    clear(deps.storage, proposal_id);
     Ok(tally.outcome)
 }
 
@@ -244,7 +251,13 @@ impl Tally {
             }
             // A validator's own delegation was counted above, like any other.
             if let Some(&i) = accounts.get(&voter) {
-                self.validators[i].vote = vote.options;
+                // Keep the original text in the vote and event. Only the
+                // numeric weights need to survive between tally pages.
+                let mut options = vote.options;
+                for option in &mut options {
+                    option.weight = parse_dec(&option.weight)?.to_string();
+                }
+                self.validators[i].vote = options;
             }
         }
         Ok(last)
@@ -329,9 +342,18 @@ fn account(bytes: &[u8]) -> StdResult<Addr> {
         .map_err(|_| StdError::generic_err("invalid account"))
 }
 
-/// The SDK also accepts a leading plus sign.
-fn parse_dec(text: &str) -> StdResult<Decimal256> {
-    text.strip_prefix('+').unwrap_or(text).parse()
+/// LegacyDec removes a leading minus before parsing a signed integer,
+/// then negates the result. Two minus signs therefore give a positive weight.
+pub(crate) fn parse_dec(text: &str) -> StdResult<Decimal256> {
+    let unsigned = text.strip_prefix('+').or_else(|| text.strip_prefix("--"));
+    let digits = unsigned.unwrap_or(text);
+    if !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return Err(StdError::generic_err("invalid decimal"));
+    }
+    if unsigned.is_some() && digits.starts_with('.') {
+        return format!("0{digits}").parse();
+    }
+    digits.parse()
 }
 
 // SDK decimals round half to even at 18 places. Decimal256 truncates.

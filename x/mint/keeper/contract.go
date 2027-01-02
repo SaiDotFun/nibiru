@@ -12,7 +12,6 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
-	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
 const contractGasLimit uint64 = 3_000_000
@@ -64,7 +63,7 @@ func (k Keeper) ContractState(ctx sdk.Context) (mint.GenesisState, error) {
 }
 
 func (k Keeper) contractStateAt(ctx sdk.Context, addr sdk.AccAddress) (mint.GenesisState, error) {
-	state, err := xcontract.StateAt[contractState](ctx, k.wasm, contractRole, addr)
+	state, err := k.Contract().StateAt(ctx, addr)
 	return state.genesis(), err
 }
 

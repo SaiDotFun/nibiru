@@ -25,7 +25,6 @@ import (
 	fixture "github.com/NibiruChain/nibiru/v2/x/tokenfactory/testdata"
 	tftypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
-	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmtesting"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
@@ -133,19 +132,7 @@ type WasmTestCase struct {
 // executed as `CosmosMsg::Stargate` types built directly from protobuf.
 //
 // in the example smart contract.
-func (s *TestSuite) TestStargate() { s.runStargate() }
-
-// TestStargateWithSystemContract runs the same messages through the app's
-// router while the x-tokenfactory contract owns the module's state.
-func (s *TestSuite) TestStargateWithSystemContract() {
-	s.activateContract(s.ctx)
-	if _, active := s.app.TokenFactoryKeeper.ContractAddr(s.ctx); !active {
-		s.T().Skip("the app does not bind Wasm to x/tokenfactory yet")
-	}
-	s.runStargate()
-}
-
-func (s *TestSuite) runStargate() {
+func (s *TestSuite) TestStargate() {
 	s.T().Log("create contract deployer and fund account")
 	deployer, err := sdk.AccAddressFromBech32("nibi18wcr5svu0dexdj2zwk44hcjfw6drcsfkn6hq9q")
 	s.NoError(err)
@@ -173,10 +160,9 @@ func (s *TestSuite) runStargate() {
 		s.NoError(err)
 
 		// NOTE that the smart contract is the sender.
-		denoms, err := s.app.TokenFactoryKeeper.QueryDenoms(s.ctx,
+		denoms := s.app.TokenFactoryKeeper.QueryDenoms(s.ctx,
 			contract.Addr.String(),
 		)
-		s.NoError(err)
 		s.ElementsMatch(denoms, []string{tfdenom.Denom().String()})
 	})
 
@@ -294,12 +280,9 @@ func (s *TestSuite) TestStargateSerde() {
 				s.Equal(bz, sgMsgValue)
 			}
 
-			ibcTransferPort := wasmtesting.MockIBCTransferKeeper{
-				GetPortFn: func(ctx sdk.Context) string { return "myTransferPort" },
-			}
-			wasmEncoders := wasmkeeper.DefaultEncoders(s.encConfig.Codec, ibcTransferPort)
+			wasmEncoders := wasmkeeper.DefaultEncoders(s.encConfig.Codec)
 			mockContractAddr := testutil.NewAccAddress()
-			sdkMsgs, err := wasmEncoders.Encode(s.ctx, mockContractAddr, "mock-ibc-port",
+			sdkMsgs, err := wasmEncoders.Encode(s.ctx, mockContractAddr, "",
 				wvm.CosmosMsg{
 					Stargate: &sgMsg,
 				},

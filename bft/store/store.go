@@ -65,14 +65,26 @@ type BlockStore struct {
 // NewBlockStore returns a new BlockStore with the given DB,
 // initialized to the last height that was committed to the DB.
 func NewBlockStore(db dbm.DB) *BlockStore {
-	bs := LoadBlockStoreState(db)
+	blocks, err := OpenBlockStore(db)
+	if err != nil {
+		panic(err)
+	}
+	return blocks
+}
+
+// OpenBlockStore lets startup report a failure reading the saved heights.
+func OpenBlockStore(db dbm.DB) (*BlockStore, error) {
+	bs, err := ReadBlockStoreState(db)
+	if err != nil {
+		return nil, err
+	}
 	bStore := &BlockStore{
 		base:   bs.Base,
 		height: bs.Height,
 		db:     db,
 	}
 	bStore.addCaches()
-	return bStore
+	return bStore, nil
 }
 
 func (bs *BlockStore) addCaches() {
@@ -147,7 +159,7 @@ var ErrCorruptBlock = errors.New("cannot decode persisted block")
 
 // ReadBlock returns a block or an error. A missing body returns nil.
 func (bs *BlockStore) ReadBlock(height int64) (*types.Block, error) {
-	blockMeta, err := bs.readBlockMeta(height)
+	blockMeta, err := bs.ReadBlockMeta(height)
 	if err != nil || blockMeta == nil {
 		return nil, err
 	}
@@ -223,14 +235,15 @@ func (bs *BlockStore) readBlockPart(height int64, index int) (*types.Part, error
 // LoadBlockMeta returns the BlockMeta for the given height.
 // If no block is found for the given height, it returns nil.
 func (bs *BlockStore) LoadBlockMeta(height int64) *types.BlockMeta {
-	meta, err := bs.readBlockMeta(height)
+	meta, err := bs.ReadBlockMeta(height)
 	if err != nil {
 		panic(err)
 	}
 	return meta
 }
 
-func (bs *BlockStore) readBlockMeta(height int64) (*types.BlockMeta, error) {
+// ReadBlockMeta reports database and decode errors. Missing metadata returns nil.
+func (bs *BlockStore) ReadBlockMeta(height int64) (*types.BlockMeta, error) {
 	bz, err := bs.db.Get(calcBlockMetaKey(height))
 	if err != nil || len(bz) == 0 {
 		return nil, err
@@ -432,7 +445,7 @@ func (bs *BlockStore) PruneBlocks(height int64, state sm.State) (uint64, int64, 
 
 		// flush every 1000 blocks to avoid batches becoming too large
 		if pruned%1000 == 0 && pruned > 0 {
-			err := flush(batch, h)
+			err := flush(batch, h+1)
 			if err != nil {
 				return 0, -1, err
 			}
@@ -629,7 +642,7 @@ func (bs *BlockStore) SaveSeenCommit(height int64, seenCommit *types.Commit) err
 	if err != nil {
 		return fmt.Errorf("unable to marshal commit: %w", err)
 	}
-	return bs.db.Set(calcSeenCommitKey(height), seenCommitBytes)
+	return bs.db.SetSync(calcSeenCommitKey(height), seenCommitBytes)
 }
 
 func (bs *BlockStore) Close() error {
@@ -700,28 +713,29 @@ func saveBlockStoreStateBatchInternal(bsj *cmtstore.BlockStoreState, db dbm.DB, 
 // LoadBlockStoreState returns the BlockStoreState as loaded from disk.
 // If no BlockStoreState was previously persisted, it returns the zero value.
 func LoadBlockStoreState(db dbm.DB) cmtstore.BlockStoreState {
-	bytes, err := db.Get(blockStoreKey)
+	state, err := ReadBlockStoreState(db)
 	if err != nil {
 		panic(err)
 	}
+	return state
+}
 
-	if len(bytes) == 0 {
-		return cmtstore.BlockStoreState{
-			Base:   0,
-			Height: 0,
-		}
-	}
-
+// ReadBlockStoreState lets offline commands report read and decoding errors.
+func ReadBlockStoreState(db dbm.DB) (cmtstore.BlockStoreState, error) {
 	var bsj cmtstore.BlockStoreState
+	bytes, err := db.Get(blockStoreKey)
+	if err != nil || len(bytes) == 0 {
+		return bsj, err
+	}
 	if err := proto.Unmarshal(bytes, &bsj); err != nil {
-		panic(fmt.Sprintf("Could not unmarshal bytes: %X", bytes))
+		return cmtstore.BlockStoreState{}, fmt.Errorf("could not unmarshal bytes for block store state: %w", err)
 	}
 
 	// Backwards compatibility with persisted data from before Base existed.
 	if bsj.Height > 0 && bsj.Base == 0 {
 		bsj.Base = 1
 	}
-	return bsj
+	return bsj, nil
 }
 
 // mustEncode proto encodes a proto.message and panics if fails
