@@ -5,6 +5,7 @@ package oldheights_test
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -155,8 +156,9 @@ func omitStore(t *testing.T, db *pebble.DB, h int64, name string) func() {
 	require.NoError(t, c.Close())
 	var info types.CommitInfo
 	require.NoError(t, info.Unmarshal(original))
-	require.Equal(t, name, info.StoreInfos[1].Name)
-	info.StoreInfos = info.StoreInfos[:1]
+	before := len(info.StoreInfos)
+	info.StoreInfos = slices.DeleteFunc(info.StoreInfos, func(s types.StoreInfo) bool { return s.Name == name })
+	require.Len(t, info.StoreInfos, before-1)
 	broken, err := info.Marshal()
 	require.NoError(t, err)
 	require.NoError(t, db.Set(key, broken, pebble.Sync))
@@ -198,21 +200,23 @@ func TestStoreLayoutAtEachHeight(t *testing.T) {
 	require.NoError(t, err)
 	_, err = multi.Adopt(db, res.Height, res.Timestamp)
 	require.NoError(t, err)
+	first := types.NewKVStoreKey("first")
 	node := multi.NewStore(db, logger)
-	mount(node, bank, gone)
-	require.NoError(t, node.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Deleted: []string{gone.Name()}}))
+	mount(node, bank, gone, first)
+	require.NoError(t, node.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Deleted: []string{gone.Name()}, Added: []string{first.Name()}}))
+	node.GetKVStore(first).Set(key, []byte("first"))
 	node.Commit()
 	require.NoError(t, node.Close())
 	added := types.NewKVStoreKey("new")
 	node = multi.NewStore(db, logger)
-	mount(node, bank, added)
+	mount(node, bank, first, added)
 	require.NoError(t, node.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Added: []string{added.Name()}}))
 	node.GetKVStore(added).Set(key, []byte("added"))
 	node.Commit()
 	node.Commit()
 	require.NoError(t, node.Close())
 	node = multi.NewStore(db, logger)
-	mount(node, bank, added)
+	mount(node, bank, first, added)
 	require.NoError(t, node.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Deleted: []string{added.Name()}}))
 	node.Commit()
 	require.NoError(t, node.Close())
@@ -231,6 +235,32 @@ func TestStoreLayoutAtEachHeight(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 7, r.Verified, "%+v", r)
 		require.Contains(t, r.Blockers, "height 6: new: unlisted store has records")
+	})
+
+	t.Run("future store visible at import", func(t *testing.T) {
+		k := flat.HistoryKey(first.Name(), key, 4)
+		raw, c, err := db.Get(k)
+		require.NoError(t, err)
+		original := append([]byte(nil), raw...)
+		require.NoError(t, c.Close())
+		require.NoError(t, db.Delete(k, pebble.Sync))
+		defer func() { require.NoError(t, db.Set(k, original, pebble.Sync)) }()
+		r, err := oldheights.Check(ctx, db, old)
+		require.NoError(t, err)
+		require.EqualValues(t, 4, r.Verified, "%+v", r)
+		require.Equal(t, []int64{1, 3}, r.NeedsIAVL)
+		require.Contains(t, r.Blockers, "height 3: first: unlisted store has records")
+	})
+
+	t.Run("future store visible before import", func(t *testing.T) {
+		k := flat.HistoryKey(first.Name(), key, 3)
+		require.NoError(t, db.Set(k, flat.EncodeValue(flat.Value{Present: true, Bytes: []byte("leaked")}), pebble.Sync))
+		defer func() { require.NoError(t, db.Delete(k, pebble.Sync)) }()
+		r, err := oldheights.Check(ctx, db, old)
+		require.NoError(t, err)
+		require.EqualValues(t, 3, r.Verified, "%+v", r)
+		require.Equal(t, []int64{1, 2}, r.NeedsIAVL)
+		require.Contains(t, r.Blockers, "height 2: first: unlisted store has records")
 	})
 
 	require.NoError(t, db.Set(flat.HistoryKey(retired.Name(), key, 2), flat.EncodeValue(flat.Value{Present: true, Bytes: []byte("changed")}), pebble.Sync))
