@@ -24,7 +24,7 @@ Explore blockchain activity on Nibiru with the following block explorers. **EVM 
 
 | Explorer              | Network   | Link |
 |-----------------------|-----------|------|
-| **NibiScan** *(Official)* | Nibiru | [🔗 Nibiru EVM Explorer](https://nibiscan.io/) |
+| **Sai Explore** *(Official)* | Nibiru | [🔗 Sai Explore](https://sai.fun/explore) |
 | **NibiScan** *(Official)* | Nibiru Testnet | [🔗 Nibiru Testnet EVM Explorer](https://testnet.nibiscan.io/) |
 
 ### **Interchain Block Explorers** (For Cosmos-SDK Transactions)  

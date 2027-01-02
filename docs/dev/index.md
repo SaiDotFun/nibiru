@@ -18,7 +18,7 @@ Easily configure your wallet, node, or dApp with Nibiru's network settings. Belo
 | **EVM RPC** | [evm-rpc.nibiru.fi](https://evm-rpc.nibiru.fi) | [evm-rpc.testnet-2.nibiru.fi](https://evm-rpc.testnet-2.nibiru.fi) |
 | **EIP-155 Chain ID** | `6900` (`0x1AF4` in Hex) | `6911` (`0x1AFF` in Hex) |
 | **CSDK Chain-ID** | `cataclysm-1` | `nibiru-testnet-2` |
-| **EVM Explorer** | [nibiscan.io/](https://nibiscan.io/) | [testnet.nibiscan.io/](https://testnet.nibiscan.io/) |
+| **EVM Explorer** | [sai.fun/explore](https://sai.fun/explore) | [testnet.nibiscan.io/](https://testnet.nibiscan.io/) |
 
 ## Core Tools and Language Clients
 

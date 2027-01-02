@@ -52,12 +52,12 @@ fluctuating depending on market conditions and protocol incentives.
 
 ## Smart Contract Addresses
 
-- **On Nibiru:** [[View on Nibiscan](https://nibiscan.io/address/0x1d1715ecE22A6Ab6349196e7054E61de3Ac2Ea3D)]
+- **On Nibiru:** [[View on Sai Explore](https://sai.fun/explore/account/0x1d1715ece22a6ab6349196e7054e61de3ac2ea3d)]
     ```
     0x1d1715ecE22A6Ab6349196e7054E61de3Ac2Ea3D
     ```
 
-- **OFT Adapter (Nibiru):** [[View on Nibiscan](https://nibiscan.io/address/0x2D1042904732a68076AfCa1a9EF05dD37DA3d9b5)]
+- **OFT Adapter (Nibiru):** [[View on Sai Explore](https://sai.fun/explore/account/0x2d1042904732a68076afca1a9ef05dd37da3d9b5)]
     ```
     0x2D1042904732a68076AfCa1a9EF05dD37DA3d9b5
     ```

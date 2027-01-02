@@ -30,10 +30,10 @@ price in the ChainLink `AggregatorV3Interface` format.
 
 | Token | Name | Address |
 | --- | --- | --- |
-| **ETH** | Ethereum   | [0x63b8426F71C3eDbF15A55EeA4915625892Ea9A4c](https://nibiscan.io/address/0x63b8426F71C3eDbF15A55EeA4915625892Ea9A4c/contract/6900/code) |
-| **NIBI** | Nibiru   | [0xb15F7a4b9AD2db05D91f06df9eA7D56EBe8e6B27](https://nibiscan.io/address/0xb15F7a4b9AD2db05D91f06df9eA7D56EBe8e6B27/contract/6900/code) |
-| **BTC** | Bitcoin   | [0xc8FD30cA96B6D120Fc7646108E11c13E8bb128Eb](https://nibiscan.io/address/0xc8FD30cA96B6D120Fc7646108E11c13E8bb128Eb/contract/6900/code) |
-| **USDC** | Circle   | [0xBecDA6de445178B3D45aa710F5fB09F72E3e1340](https://nibiscan.io/address/0xBecDA6de445178B3D45aa710F5fB09F72E3e1340/contract/6900/code) |
+| **ETH** | Ethereum   | [0x63b8426F71C3eDbF15A55EeA4915625892Ea9A4c](https://sai.fun/explore/account/0x63b8426f71c3edbf15a55eea4915625892ea9a4c) |
+| **NIBI** | Nibiru   | [0xb15F7a4b9AD2db05D91f06df9eA7D56EBe8e6B27](https://sai.fun/explore/account/0xb15f7a4b9ad2db05d91f06df9ea7d56ebe8e6b27) |
+| **BTC** | Bitcoin   | [0xc8FD30cA96B6D120Fc7646108E11c13E8bb128Eb](https://sai.fun/explore/account/0xc8fd30ca96b6d120fc7646108e11c13e8bb128eb) |
+| **USDC** | Circle   | [0xBecDA6de445178B3D45aa710F5fB09F72E3e1340](https://sai.fun/explore/account/0xbecda6de445178b3d45aa710f5fb09f72e3e1340) |
 
 Feeds for stNIBI, USDT, uBTC, and sUSDa were deployed earlier. Their calls
 revert with `unsupported legacy symbol` because the oracle adapter doesn't map
