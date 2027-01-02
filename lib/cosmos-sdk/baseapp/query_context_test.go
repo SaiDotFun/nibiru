@@ -11,21 +11,14 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
 
 // Run with -race: queries read the check state while blocks replace it.
 func TestCreateQueryContextDuringBlocks(t *testing.T) {
-	// Queries read their own store, so that only the check state is shared.
-	queryStore := store.NewCommitMultiStore(dbm.NewMemDB())
-	require.NoError(t, queryStore.LoadLatestVersion())
-	queryStore.Commit()
-
 	app := baseapp.NewBaseApp(t.Name(), defaultLogger(), dbm.NewMemDB(),
 		func([]byte) (sdk.Tx, error) { return nil, nil })
 	app.SetParamStore(&paramStore{db: dbm.NewMemDB()})
-	app.SetQueryMultiStore(queryStore)
 	require.NoError(t, app.LoadLatestVersion())
 
 	ctx := t.Context()

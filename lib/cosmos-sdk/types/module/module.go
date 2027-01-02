@@ -243,7 +243,6 @@ type Manager struct {
 	OrderExportGenesis []string
 	OrderBeginBlockers []string
 	OrderEndBlockers   []string
-	OrderMigrations    []string
 }
 
 // NewManager creates a new Manager object.
@@ -286,13 +285,6 @@ func (m *Manager) SetOrderBeginBlockers(moduleNames ...string) {
 func (m *Manager) SetOrderEndBlockers(moduleNames ...string) {
 	m.assertNoForgottenModules("SetOrderEndBlockers", moduleNames)
 	m.OrderEndBlockers = moduleNames
-}
-
-// SetOrderMigrations sets the order of migrations to be run. If not set
-// then migrations will be run with an order defined in `DefaultMigrationsOrder`.
-func (m *Manager) SetOrderMigrations(moduleNames ...string) {
-	m.assertNoForgottenModules("SetOrderMigrations", moduleNames)
-	m.OrderMigrations = moduleNames
 }
 
 // RegisterInvariants registers all module invariants
@@ -448,8 +440,7 @@ type VersionMap map[string]uint64
 //
 // - return the `updatedVM` to be persisted in the x/upgrade's store.
 //
-// Migrations are run in an order defined by `Manager.OrderMigrations` or (if not set) defined by
-// `DefaultMigrationsOrder` function.
+// Migrations run in the order defined by the `DefaultMigrationsOrder` function.
 //
 // As an app developer, if you wish to skip running InitGenesis for your new
 // module "foo", you need to manually pass a `fromVM` argument to this function
@@ -478,10 +469,7 @@ func (m Manager) RunMigrations(ctx sdk.Context, cfg Configurator, fromVM Version
 	if !ok {
 		return nil, sdkerrors.Wrapf(sdkerrors.ErrInvalidType, "expected %T, got %T", configurator{}, cfg)
 	}
-	modules := m.OrderMigrations
-	if modules == nil {
-		modules = DefaultMigrationsOrder(m.ModuleNames())
-	}
+	modules := DefaultMigrationsOrder(m.ModuleNames())
 
 	updatedVM := VersionMap{}
 	for _, moduleName := range modules {

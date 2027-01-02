@@ -142,24 +142,6 @@ func (app *BaseApp) info() abci.ResponseInfo {
 	return response
 }
 
-// FilterPeerByAddrPort filters peers by address/port.
-func (app *BaseApp) FilterPeerByAddrPort(info string) abci.ResponseQuery {
-	if app.addrPeerFilter != nil {
-		return app.addrPeerFilter(info)
-	}
-
-	return abci.ResponseQuery{}
-}
-
-// FilterPeerByID filters peers by node ID.
-func (app *BaseApp) FilterPeerByID(info string) abci.ResponseQuery {
-	if app.idPeerFilter != nil {
-		return app.idPeerFilter(info)
-	}
-
-	return abci.ResponseQuery{}
-}
-
 // BeginBlock implements the ABCI application interface.
 func (app *BaseApp) BeginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
 	res = app.beginBlock(req)
@@ -872,13 +854,8 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 	if app.restoring {
 		return sdk.Context{}, sdkerrors.Wrap(sdkerrors.ErrInvalidHeight, "snapshot restore is incomplete")
 	}
-	// use custom query multistore if provided
-	qms := app.qms
-	if qms == nil {
-		qms = app.cms.(sdk.MultiStore)
-	}
 
-	lastBlockHeight := qms.LatestVersion()
+	lastBlockHeight := app.cms.LatestVersion()
 	if lastBlockHeight == 0 {
 		return sdk.Context{}, sdkerrors.Wrapf(sdkerrors.ErrInvalidHeight, "%s is not ready; please wait for first block", app.Name())
 	}
@@ -909,12 +886,12 @@ func (app *BaseApp) CreateQueryContext(height int64, prove bool) (sdk.Context, e
 		info    *storetypes.CommitInfo
 		err     error
 	)
-	if routed, ok := qms.(interface {
+	if routed, ok := app.cms.(interface {
 		HistoricalView(int64) (sdk.CacheMultiStore, *storetypes.CommitInfo, error)
 	}); ok && height != lastBlockHeight {
 		cacheMS, info, err = routed.HistoricalView(height)
 	} else {
-		cacheMS, err = qms.CacheMultiStoreWithVersion(height)
+		cacheMS, err = app.cms.CacheMultiStoreWithVersion(height)
 	}
 	if err != nil {
 		return sdk.Context{},
@@ -1138,24 +1115,11 @@ func handleQueryP2P(app *BaseApp, path []string) abci.ResponseQuery {
 			), app.trace)
 	}
 
-	var resp abci.ResponseQuery
-
-	cmd, typ, arg := path[1], path[2], path[3]
-	switch cmd {
-	case "filter":
-		switch typ {
-		case "addr":
-			resp = app.FilterPeerByAddrPort(arg)
-
-		case "id":
-			resp = app.FilterPeerByID(arg)
-		}
-
-	default:
-		resp = sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrUnknownRequest, "expected second parameter to be 'filter'"), app.trace)
+	if path[1] != "filter" {
+		return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrUnknownRequest, "expected second parameter to be 'filter'"), app.trace)
 	}
-
-	return resp
+	// Nibiru accepts every peer.
+	return abci.ResponseQuery{}
 }
 
 // SplitABCIQueryPath splits a string path using the delimiter '/'.

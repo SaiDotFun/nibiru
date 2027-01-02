@@ -279,34 +279,21 @@ func TestABCI_GRPCQuery(t *testing.T) {
 	require.Equal(t, "Hello foo!", res.Greeting)
 }
 
+// CometBFT asks the app to filter peers when filter_peers is on. Nibiru sets
+// no filter, so every peer is accepted and other p2p paths are rejected.
 func TestABCI_P2PQuery(t *testing.T) {
-	addrPeerFilterOpt := func(bapp *baseapp.BaseApp) {
-		bapp.SetAddrPeerFilter(func(addrport string) abci.ResponseQuery {
-			require.Equal(t, "1.1.1.1:8000", addrport)
-			return abci.ResponseQuery{Code: uint32(3)}
-		})
+	suite := NewBaseAppSuite(t)
+
+	for _, path := range []string{
+		"/p2p/filter/addr/1.1.1.1:8000",
+		"/p2p/filter/id/testid",
+	} {
+		res := suite.baseApp.Query(abci.RequestQuery{Path: path})
+		require.Equal(t, abci.CodeTypeOK, res.Code, path)
 	}
 
-	idPeerFilterOpt := func(bapp *baseapp.BaseApp) {
-		bapp.SetIDPeerFilter(func(id string) abci.ResponseQuery {
-			require.Equal(t, "testid", id)
-			return abci.ResponseQuery{Code: uint32(4)}
-		})
-	}
-
-	suite := NewBaseAppSuite(t, addrPeerFilterOpt, idPeerFilterOpt)
-
-	addrQuery := abci.RequestQuery{
-		Path: "/p2p/filter/addr/1.1.1.1:8000",
-	}
-	res := suite.baseApp.Query(addrQuery)
-	require.Equal(t, uint32(3), res.Code)
-
-	idQuery := abci.RequestQuery{
-		Path: "/p2p/filter/id/testid",
-	}
-	res = suite.baseApp.Query(idQuery)
-	require.Equal(t, uint32(4), res.Code)
+	res := suite.baseApp.Query(abci.RequestQuery{Path: "/p2p/other/addr/x"})
+	require.NotEqual(t, abci.CodeTypeOK, res.Code)
 }
 
 func TestABCI_ListSnapshots(t *testing.T) {

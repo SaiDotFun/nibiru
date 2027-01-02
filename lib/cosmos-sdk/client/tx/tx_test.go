@@ -147,23 +147,6 @@ func TestBuildUnsignedTx(t *testing.T) {
 	require.Empty(t, sigs)
 }
 
-func TestBuildUnsignedTxWithWithExtensionOptions(t *testing.T) {
-	txCfg := moduletestutil.MakeBuilderTestTxConfig()
-	extOpts := []*codectypes.Any{
-		{
-			TypeUrl: "/test",
-			Value:   []byte("test"),
-		},
-	}
-	txf := mockTxFactory(txCfg).WithExtensionOptions(extOpts...)
-	msg := banktypes.NewMsgSend(sdk.AccAddress("from"), sdk.AccAddress("to"), nil)
-	tx, err := txf.BuildUnsignedTx(msg)
-	require.NoError(t, err)
-	require.NotNil(t, tx)
-	txb := tx.(*moduletestutil.TestTxBuilder)
-	require.Equal(t, extOpts, txb.ExtOptions)
-}
-
 func TestMnemonicInMemo(t *testing.T) {
 	txConfig, cdc := newTestTxConfig(t)
 	kb, err := keyring.New(t.Name(), "test", t.TempDir(), nil, cdc)

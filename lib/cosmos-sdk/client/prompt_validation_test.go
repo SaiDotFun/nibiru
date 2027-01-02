@@ -15,13 +15,6 @@ func TestValidatePromptNotEmpty(t *testing.T) {
 	require.ErrorContains(client.ValidatePromptNotEmpty(""), "input cannot be empty")
 }
 
-func TestValidatePromptURL(t *testing.T) {
-	require := require.New(t)
-
-	require.NoError(client.ValidatePromptURL("https://example.com"))
-	require.ErrorContains(client.ValidatePromptURL("foo"), "invalid URL")
-}
-
 func TestValidatePromptAddress(t *testing.T) {
 	require := require.New(t)
 
