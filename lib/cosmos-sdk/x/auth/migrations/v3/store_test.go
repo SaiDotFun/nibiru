@@ -11,7 +11,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
@@ -19,7 +19,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/migrations/v1"
 	v4 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/migrations/v4"
-	authtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/testutil"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 )
 
@@ -45,14 +44,8 @@ func TestMigrateMapAccAddressToAccNumberKey(t *testing.T) {
 	ctx := testutil.DefaultContext(storeKey, tKey)
 	store := ctx.KVStore(storeKey)
 
-	var accountKeeper keeper.AccountKeeper
-
-	app, err := simtestutil.Setup(
-		authtestutil.AppConfig,
-		&accountKeeper,
-	)
-	require.NoError(t, err)
-
+	app := sdkapp.New(t)
+	accountKeeper := app.AccountKeeper
 	legacySubspace := newMockSubspace(authtypes.DefaultParams())
 	require.NoError(t, v4.Migrate(ctx, store, legacySubspace, cdc))
 

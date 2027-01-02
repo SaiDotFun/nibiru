@@ -3,12 +3,10 @@ package capability_test
 import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/testutil"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
 
@@ -31,10 +29,8 @@ func (suite *CapabilityTestSuite) TestGenesis() {
 
 	// create new app that does not share persistent or in-memory state
 	// and initialize app from exported genesis state above.
-	var newKeeper *keeper.Keeper
-	newApp, err := simtestutil.SetupAtGenesis(testutil.AppConfig, &newKeeper)
-	suite.Require().NoError(err)
-
+	newApp := sdkapp.NewWithConfig(suite.T(), sdkapp.Config{AtGenesis: true})
+	newKeeper := newApp.CapabilityKeeper
 	newSk1 := newKeeper.ScopeToModule(banktypes.ModuleName)
 	newSk2 := newKeeper.ScopeToModule(stakingtypes.ModuleName)
 	deliverCtx, _ := newApp.BaseApp.NewUncachedContext(false, tmproto.Header{}).WithBlockGasMeter(sdk.NewInfiniteGasMeter()).CacheContext()

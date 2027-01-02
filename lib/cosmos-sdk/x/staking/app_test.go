@@ -9,6 +9,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
@@ -17,9 +18,6 @@ import (
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	bankKeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
-	stakingKeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
 
@@ -46,16 +44,8 @@ func TestStakingMsgs(t *testing.T) {
 		{GenesisAccount: acc2, Coins: sdk.Coins{genCoin}},
 	}
 
-	var (
-		bankKeeper    bankKeeper.Keeper
-		stakingKeeper *stakingKeeper.Keeper
-	)
-
-	startupCfg := simtestutil.DefaultStartUpConfig()
-	startupCfg.GenesisAccounts = accs
-
-	app, err := simtestutil.SetupWithConfiguration(testutil.AppConfig, startupCfg, &bankKeeper, &stakingKeeper)
-	require.NoError(t, err)
+	app := sdkapp.NewWithConfig(t, sdkapp.Config{GenesisAccounts: accs})
+	bankKeeper, stakingKeeper := app.BankKeeper, app.StakingKeeper
 	ctxCheck := app.NewContext(true, tmproto.Header{})
 
 	require.True(t, sdk.Coins{genCoin}.IsEqual(bankKeeper.GetAllBalances(ctxCheck, addr1)))
