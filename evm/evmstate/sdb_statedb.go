@@ -788,13 +788,13 @@ func (t transientStorage) Set(addr gethcommon.Address, key, value gethcommon.Has
 	t[addr][key] = value
 }
 
-// Get gets the transient storage for `key` at the given `addr`.
-func (t transientStorage) Get(addr gethcommon.Address, key gethcommon.Hash) gethcommon.Hash {
-	val, ok := t[addr]
-	if !ok {
-		return gethcommon.Hash{}
-	}
-	return val[key]
+// Get gets the transient storage for `key` at the given `addr`. A slot that was set
+// to zero still counts as set.
+func (t transientStorage) Get(
+	addr gethcommon.Address, key gethcommon.Hash,
+) (value gethcommon.Hash, isSet bool) {
+	value, isSet = t[addr][key]
+	return value, isSet
 }
 
 // Copy does a deep copy of the transientStorage
@@ -823,15 +823,9 @@ func (s *SDB) GetTransientState(
 	addr gethcommon.Address,
 	key gethcommon.Hash,
 ) (stateVal gethcommon.Hash) {
-	stateVal = s.localState.ContractStorage.Get(addr, key)
-	if stateVal != evm.EmptyHash {
-		return stateVal
-	}
-	for i := len(s.savedStates) - 1; i >= 0; i-- {
-		stateVal = s.savedStates[i].ContractStorage.Get(addr, key)
-		if stateVal != evm.EmptyHash {
-			return stateVal
-		}
+	stateVal, isSet := s.localState.ContractStorage.Get(addr, key)
+	for i := len(s.savedStates) - 1; i >= 0 && !isSet; i-- {
+		stateVal, isSet = s.savedStates[i].ContractStorage.Get(addr, key)
 	}
 	return stateVal
 }
