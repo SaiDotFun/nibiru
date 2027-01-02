@@ -2,8 +2,10 @@
 
 This is one upgrade from v2.25.0. The new binary compiles contracts with
 Cranelift, moves application state to a new storage format, `flat.db`, and
-removes the modules `authz`, `devgas`, `feegrant`, and `feeibc`. It needs
-no new setting.
+retires 11 modules. They are `authz`, `devgas`, `feegrant`, `feeibc`,
+`08-wasm`, `capability`, `ibc`, `interchainaccounts`, `transfer`, `crisis`
+and `oracle`. Interchain accounts has two stores, so the upgrade detaches
+12 stores in total. No new setting is required.
 
 ## Prepare the Release
 
@@ -61,12 +63,14 @@ older height that the node keeps.
    type, list these files in the home directory of your node:
 
    ```bash
-   ls ~/.nibid/data/application.db | grep -E '^(CURRENT|OPTIONS)'
+   ls ~/.nibid/data/application.db | grep -E '^(CURRENT|MANIFEST-|OPTIONS-)'
+   grep -h 'pebble_version=' ~/.nibid/data/application.db/OPTIONS-* 2>/dev/null
    ```
 
-   `CURRENT` and an `OPTIONS-` file mean Pebble. `CURRENT` without an `OPTIONS-`
-   file means GoLevelDB, which can also have a `CURRENT.bak`. If neither is there,
-   the path is wrong.
+   Pebble writes `pebble_version=` in an `OPTIONS-` file. GoLevelDB has a
+   `MANIFEST-` file and no `OPTIONS-` file. It can have both `CURRENT` and
+   `CURRENT.bak`. If neither pattern fits, check the data directory and
+   database type before using these estimates.
 
 3. The copy starts with `importing the stopped application`, reports its
    progress as `flat import`, and ends with
@@ -83,8 +87,10 @@ older height that the node keeps.
 After the upgrade the node compares the new database with the old one,
 converts the older heights that it keeps, and removes the old data by itself.
 It makes blocks and answers queries during that time. With default pruning,
-`application.db` can shrink before that, but stays for about three days. Do not
-delete or move `application.db` or `flat.db`.
+the node keeps 362,880 heights. At 0.71 seconds per block that covers about
+three days. The old database can shrink much earlier. Its removal depends
+on verification and how quickly the node converts the remaining history.
+Do not delete or move `application.db` or `flat.db`.
 
 ## Restore and Replay
 
