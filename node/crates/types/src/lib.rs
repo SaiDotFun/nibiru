@@ -100,12 +100,25 @@ pub trait Module: Send + Sync {
         sender: &str,
         msg: &AnyMsg,
     ) -> Result<ExecResult>;
-    fn query(&self, ctx: &BlockCtx, store: &dyn KvRead, path: &str, data: &[u8])
-        -> Result<Vec<u8>>;
-    fn begin_block(&self, _: &BlockCtx, _: &mut dyn KvWrite) -> Result<Vec<Event>> {
+    fn query(
+        &self,
+        ctx: &BlockCtx,
+        store: &dyn KvRead,
+        path: &str,
+        data: &[u8],
+    ) -> Result<Vec<u8>>;
+    fn begin_block(
+        &self,
+        _: &BlockCtx,
+        _: &mut dyn KvWrite,
+    ) -> Result<Vec<Event>> {
         Ok(vec![])
     }
-    fn end_block(&self, _: &BlockCtx, _: &mut dyn KvWrite) -> Result<Vec<Event>> {
+    fn end_block(
+        &self,
+        _: &BlockCtx,
+        _: &mut dyn KvWrite,
+    ) -> Result<Vec<Event>> {
         Ok(vec![])
     }
 }
@@ -131,8 +144,15 @@ impl KvRead for MemStore {
         }
         let lo = start.map_or(Bound::Unbounded, |s| Bound::Included(s.to_vec()));
         let hi = end.map_or(Bound::Unbounded, |e| Bound::Excluded(e.to_vec()));
-        let it = self.0.range((lo, hi)).map(|(k, v)| Ok((k.clone(), v.clone())));
-        Ok(if reverse { Box::new(it.rev()) } else { Box::new(it) })
+        let it = self
+            .0
+            .range((lo, hi))
+            .map(|(k, v)| Ok((k.clone(), v.clone())));
+        Ok(if reverse {
+            Box::new(it.rev())
+        } else {
+            Box::new(it)
+        })
     }
 }
 

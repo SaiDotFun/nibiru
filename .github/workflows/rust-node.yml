@@ -1,0 +1,81 @@
+name: Rust node and search
+
+# Checks the node/ and search/ Cargo workspaces. Each keeps its own lockfile,
+# so the root workspace jobs in rust.yml do not cover them.
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - "node/**"
+      - "search/**"
+      - "lib/nibiru-std/**"
+      - "lib/nibiru-std-derive/**"
+      - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - ".github/workflows/rust-node.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Incremental state only grows the cached dependency builds in CI.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # check (job): Runs fmt, clippy and tests for both workspaces in one job, so
+  # they share one runner and one dependency cache.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.95.0
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependency builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            node -> target
+            search -> target
+          shared-key: nibiru-rust-node
+          cache-bin: "false"
+
+      - name: Check formatting
+        run: |
+          set -euo pipefail
+          for ws in node search; do
+            echo "::group::cargo fmt ${ws}"
+            (cd "$ws" && cargo fmt --all --check)
+            echo "::endgroup::"
+          done
+
+      - name: Run clippy
+        run: |
+          set -euo pipefail
+          for ws in node search; do
+            echo "::group::cargo clippy ${ws}"
+            (cd "$ws" && cargo clippy --locked --workspace --all-targets -- -D warnings)
+            echo "::endgroup::"
+          done
+
+      - name: Run tests
+        run: |
+          set -euo pipefail
+          for ws in node search; do
+            echo "::group::cargo test ${ws}"
+            (cd "$ws" && cargo test --locked --workspace)
+            echo "::endgroup::"
+          done

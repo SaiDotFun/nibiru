@@ -62,7 +62,18 @@ pub struct BlockRecord {
 
 /// Position of a match. `event` is `None` for a transaction-level match and
 /// `tx` is `None` for a block event. Order is chain order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
 pub struct Position {
     pub height: u64,
     pub tx: Option<u32>,
@@ -104,7 +115,11 @@ mod tests {
     #[test]
     fn positions_sort_in_chain_order() {
         let p = |height, tx, event| Position { height, tx, event };
-        let mut v = vec![p(2, None, Some(0)), p(1, Some(1), Some(0)), p(1, Some(0), Some(9))];
+        let mut v = [
+            p(2, None, Some(0)),
+            p(1, Some(1), Some(0)),
+            p(1, Some(0), Some(9)),
+        ];
         v.sort();
         assert_eq!(v[0], p(1, Some(0), Some(9)));
         assert_eq!(v[2].height, 2);
