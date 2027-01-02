@@ -89,6 +89,10 @@ jobs:
           contrib/scripts/ci-go-log-test.sh
           bash contrib/scripts/merge-go-coverage_test.sh
 
+      - name: Check the test-ran guard
+        if: matrix.group == 'rest'
+        run: contrib/scripts/go-test-ran-test.sh
+
       - name: Load Cranelift for Go tests
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: actions/download-artifact@v8
@@ -294,6 +298,7 @@ jobs:
               - "go.sum"
               - "contrib/docker-compose/*"
               - "contrib/scripts/ci-go-log*.sh"
+              - "contrib/scripts/go-test-ran*.sh"
               - "contrib/scripts/merge-go-coverage*.sh"
               - "contrib/scripts/build-nibiru.sh"
               - "contrib/scripts/build-wasmvm-source*.sh"
@@ -339,6 +344,7 @@ jobs:
               - "x/sudo/**"
               - "x/upgrade/**"
               - "x/wasm/**"
+              - "contrib/scripts/go-test-ran*.sh"
               - ".github/actions/setup-go/action.yml"
               - ".github/workflows/test-core.yml"
             cosmos-sdk:
@@ -1009,9 +1015,13 @@ jobs:
           just csdk test
 
       # This test finds a missing lock only with the race detector.
+      # go test reports a -run pattern that matches no test but still exits 0,
+      # so the guard fails the step unless the test reports its own pass.
       - name: Run the query context test with -race
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
-        run: go test -race -count=1 -v -run '^TestCreateQueryContextDuringBlocks$' ./lib/cosmos-sdk/baseapp
+        run: |
+          contrib/scripts/go-test-ran.sh TestCreateQueryContextDuringBlocks \
+            go test -race -count=1 -v -run '^TestCreateQueryContextDuringBlocks$' ./lib/cosmos-sdk/baseapp
 
   bft:
     needs: changes-nibiru-go
