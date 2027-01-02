@@ -11,7 +11,7 @@ import {
   EntryPointV06__factory,
   PasskeyAccountFactory__factory,
 } from "../types"
-import { account, provider } from "./testdeps"
+import { account, mnemonicWallet, provider } from "./testdeps"
 import { txWait } from "./utils"
 
 const PASSKEY_SDK_DIR = path.resolve(__dirname, "..", "passkey-sdk")
@@ -24,7 +24,7 @@ const PASSKEY_BUNDLER_DIR = path.resolve(
 const BUN_BIN = process.platform === "win32" ? "bun.exe" : "bun"
 const JSON_RPC_ENDPOINT =
   process.env.JSON_RPC_ENDPOINT ?? "http://127.0.0.1:8545"
-const MNEMONIC = process.env.MNEMONIC
+const MNEMONIC = mnemonicWallet.mnemonic?.phrase
 const BUNDLER_DEV_ADDRESS = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 const BUNDLER_DEV_PRIVATE_KEY =
   process.env.BUNDLER_DEV_PRIVATE_KEY ??

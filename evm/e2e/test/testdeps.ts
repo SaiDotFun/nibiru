@@ -12,11 +12,11 @@ const JSON_RPC_ENDPOINT =
 const RPC_READY_TIMEOUT_MS = 24000
 /** How often to print progress while waiting for EVM JSON-RPC readiness. */
 const RPC_READY_PULSE_MS = 3000
-/** How frequently to probe `eth_chainId` while waiting for readiness. */
+/** How frequently to probe `eth_blockNumber` while waiting for readiness. */
 const RPC_READY_RETRY_MS = 250
 
 /**
- * Poll `eth_chainId` until EVM JSON-RPC is ready, or throw after timeout.
+ * Poll `eth_blockNumber` until EVM JSON-RPC is ready, or throw after timeout.
  *
  * Localnet brings up multiple RPC surfaces with different startup times.
  * In CI benchmarking, the EVM JSON-RPC endpoint (:8545) is typically the last
@@ -37,7 +37,7 @@ const waitForEvmJsonRpcReady = async () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           jsonrpc: "2.0",
-          method: "eth_chainId",
+          method: "eth_blockNumber",
           params: [],
           id: 1,
         }),
@@ -50,12 +50,12 @@ const waitForEvmJsonRpcReady = async () => {
           result?: string
           error?: unknown
         }
-        if (typeof payload.result === "string" && payload.result.length > 0) {
+        if (payload.result && BigInt(payload.result) > 0n) {
           return
         }
         lastError = payload.error
           ? JSON.stringify(payload.error)
-          : "missing result in response"
+          : `no block yet (result: ${payload.result})`
       }
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err)
@@ -127,25 +127,48 @@ async function waitForSenderSlot() {
   throw new Error(`Sender slots full, no new block after ${block}`)
 }
 
-/**
- * `account` is the primary funded signer for many of the EVM E2E tests.
- * The seed phrase, `process.env.MNEMONIC`, is set by
- * `x/cli/localnet.sh` to create the `validator` key on
- * the `nibiru-localnet-0` blockchain. That validator/dev account is
- * funded in genesis and can deploy contracts, pay gas, and fund
- * other test wallets.
- */
-const account = new NonceRetryingSigner(
-  Wallet.fromPhrase(process.env.MNEMONIC, provider),
-  {
-    maxAttempts: 4,
-    waitForSenderSlot,
-    onRetry: ({ attempt, maxAttempts, rejectedNonce, retryNonce }) => {
-      console.log(
-        `[nonceRetry:account] rejected nonce ${rejectedNonce}; retrying with ${retryNonce} after attempt ${attempt}/${maxAttempts}`,
-      )
-    },
+const funder = Wallet.fromPhrase(process.env.MNEMONIC!, provider)
+
+// Only parallel workers on a disposable localnet need separate signers.
+async function fileWallet() {
+  if (process.env.NIBIRU_E2E_PARALLEL !== "1") return funder
+  if (!fastLocalnet || (await provider.getNetwork()).chainId !== 6930n) {
+    throw new Error("Parallel E2E requires the fast loopback localnet")
+  }
+  const wallet = Wallet.createRandom().connect(provider)
+  const deadline = performance.now() + TEST_TIMEOUT
+  let tx
+  while (!tx) {
+    try {
+      tx = await funder.sendTransaction({
+        to: wallet.address,
+        value: ethers.parseEther("2000"),
+        gasLimit: 50_000n,
+      })
+    } catch (error) {
+      const rejected =
+        /invalid nonce|nonce slot already occupied|sender slot limit reached/i
+      if (performance.now() >= deadline || !rejected.test(String(error)))
+        throw error
+      await Bun.sleep(25)
+    }
+  }
+  const receipt = await tx.wait(1, TX_WAIT_TIMEOUT)
+  if (receipt?.status !== 1) throw new Error(`Funding failed: ${tx.hash}`)
+  return wallet
+}
+
+export const mnemonicWallet = await fileWallet()
+export { JSON_RPC_ENDPOINT }
+
+const account = new NonceRetryingSigner(mnemonicWallet, {
+  maxAttempts: 4,
+  waitForSenderSlot,
+  onRetry: ({ attempt, maxAttempts, rejectedNonce, retryNonce }) => {
+    console.log(
+      `[nonceRetry:account] rejected nonce ${rejectedNonce}; retrying with ${retryNonce} after attempt ${attempt}/${maxAttempts}`,
+    )
   },
-)
+})
 
 export { account, provider, preflight, TEST_TIMEOUT, TX_WAIT_TIMEOUT }

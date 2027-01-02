@@ -9,23 +9,25 @@ describe("ERC-20 contract tests", () => {
     "should send properly",
     async () => {
       const contract = await deployContractTestERC20()
-      expect(contract.getAddress()).resolves.toBeDefined()
+      await expect(contract.getAddress()).resolves.toBeDefined()
 
       const ownerInitialBalance = parseUnits("1000000", 18)
       const alice = Wallet.createRandom()
 
-      expect(contract.balanceOf(account)).resolves.toEqual(ownerInitialBalance)
-      expect(contract.balanceOf(alice)).resolves.toEqual(toBigInt(0))
+      await expect(contract.balanceOf(account)).resolves.toEqual(
+        ownerInitialBalance,
+      )
+      await expect(contract.balanceOf(alice)).resolves.toEqual(toBigInt(0))
 
       // send to alice
       const amountToSend = parseUnits("1000", 18) // contract tokens
       let tx = await contract.transfer(alice, amountToSend)
       await txWait(tx, { label: "erc20 transfer" })
 
-      expect(contract.balanceOf(account)).resolves.toEqual(
+      await expect(contract.balanceOf(account)).resolves.toEqual(
         ownerInitialBalance - amountToSend,
       )
-      expect(contract.balanceOf(alice)).resolves.toEqual(amountToSend)
+      await expect(contract.balanceOf(alice)).resolves.toEqual(amountToSend)
     },
     TEST_TIMEOUT,
   )

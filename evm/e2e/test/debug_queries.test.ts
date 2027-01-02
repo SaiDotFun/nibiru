@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test"
-import { parseEther, TransactionReceipt } from "ethers"
+import { parseEther } from "ethers"
 
 import { TestERC20__factory } from "../types"
 import { provider, TEST_TIMEOUT } from "./testdeps"
@@ -14,26 +14,21 @@ describe("debug queries", () => {
   let blockNumber: number
   let blockHash: string
 
-  beforeAll(
-    async () => {
-      // Deploy ERC-20 contract
-      const contract = await deployContractTestERC20()
-      contractAddress = await contract.getAddress()
+  beforeAll(async () => {
+    // Deploy ERC-20 contract
+    const contract = await deployContractTestERC20()
+    contractAddress = await contract.getAddress()
 
-      // Execute some contract TX
-      const txResponse = await contract.transfer(alice, parseEther("0.01"))
-      await txWait(txResponse, { label: "debug_queries transfer" })
-
-      const receipt: TransactionReceipt = await provider.getTransactionReceipt(
-        txResponse.hash,
-      )
-      txHash = txResponse.hash
-      txIndex = txResponse.index
-      blockNumber = receipt.blockNumber
-      blockHash = receipt.blockHash
-    },
-    TEST_TIMEOUT,
-  )
+    // Execute some contract TX
+    const txResponse = await contract.transfer(alice, parseEther("0.01"))
+    const receipt = await txWait(txResponse, {
+      label: "debug_queries transfer",
+    })
+    txHash = txResponse.hash
+    txIndex = receipt.index
+    blockNumber = receipt.blockNumber
+    blockHash = receipt.blockHash
+  }, TEST_TIMEOUT)
 
   it("debug_traceBlockByNumber", async () => {
     const traceResult = await provider.send("debug_traceBlockByNumber", [
@@ -44,7 +39,8 @@ describe("debug queries", () => {
         tracerConfig: { onlyTopCall: false },
       },
     ])
-    expectTrace(traceResult)
+    // Other test files can have transactions in the same block.
+    expectTrace([traceResult[txIndex]])
   })
 
   it("debug_traceBlockByHash", async () => {
@@ -56,7 +52,8 @@ describe("debug queries", () => {
         tracerConfig: { onlyTopCall: false },
       },
     ])
-    expectTrace(traceResult)
+    // Other test files can have transactions in the same block.
+    expectTrace([traceResult[txIndex]])
   })
 
   it("debug_traceTransaction", async () => {
