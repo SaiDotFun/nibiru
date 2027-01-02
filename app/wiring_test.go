@@ -59,11 +59,9 @@ func TestWiringGolden(t *testing.T) {
 
 	// Pin the migration order independently so regenerating the golden cannot hide a change.
 	require.Equal(t, []string{
-		"08-wasm", "bank", "capability", "consensus",
-		"distribution", "epochs", "evidence", "evm", "genmsg",
-		"genutil", "gov", "ibc", "inflation", "interchainaccounts",
-		"params", "slashing", "staking", "sudo", "tokenfactory", "transfer",
-		"upgrade", "wasm", "auth",
+		"bank", "consensus", "distribution", "epochs", "evidence", "evm",
+		"genmsg", "genutil", "gov", "inflation", "params", "slashing",
+		"staking", "sudo", "tokenfactory", "upgrade", "wasm", "auth",
 	}, got.OrderMigrations)
 
 	// The chain run is deterministic, so a second run gives the same hashes.
@@ -138,4 +136,16 @@ func buildWiringReport(t *testing.T) wiringReport {
 	sum := sha256.Sum256(exported.AppState)
 	r.ExportHash = hex.EncodeToString(sum[:])
 	return r
+}
+
+func TestHashChainAfterRejectedSend(t *testing.T) {
+	chain, err := testapp.NewHashChain(2)
+	require.NoError(t, err)
+	send := func(n int64) error {
+		_, err := chain.Deliver(0, banktypes.NewMsgSend(chain.Addr(0), chain.Addr(1),
+			sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, n))))
+		return err
+	}
+	require.Error(t, send(0))
+	require.NoError(t, send(1000))
 }

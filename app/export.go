@@ -2,6 +2,8 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -10,6 +12,7 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
+	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
 
@@ -25,6 +28,9 @@ func (app *NibiruApp) ExportAppStateAndValidators(
 	// Tendermint will start InitChain.
 	height := app.LastBlockHeight() + 1
 	if forZeroHeight {
+		if _, active := app.WasmKeeper.XContract(ctx, stakingkeeper.ContractRole); active {
+			return servertypes.ExportedApp{}, errors.New("cannot export at zero height with the staking contract active: export at the current height instead")
+		}
 		height = 0
 		app.prepForZeroHeightGenesis(ctx, jailAllowedAddrs)
 	}
@@ -42,6 +48,15 @@ func (app *NibiruApp) ExportAppStateAndValidators(
 		Height:          height,
 		ConsensusParams: app.GetConsensusParams(ctx),
 	}, err
+}
+
+// Export checks each invariant against the current state before resetting heights.
+type exportInvariants struct{ ctx sdk.Context }
+
+func (e exportInvariants) RegisterRoute(module, route string, check sdk.Invariant) {
+	if detail, broken := check(e.ctx); broken {
+		panic(fmt.Errorf("invariant %s/%s broken: %s", module, route, detail))
+	}
 }
 
 // prepare for fresh start at zero height
@@ -62,6 +77,9 @@ func (app *NibiruApp) prepForZeroHeightGenesis(ctx sdk.Context, jailAllowedAddrs
 		}
 		allowedAddrsMap[addr] = true
 	}
+
+	/* Just to be safe, assert the invariants on current state. */
+	app.ModuleManager.RegisterInvariants(exportInvariants{ctx})
 
 	/* Handle fee distribution state. */
 

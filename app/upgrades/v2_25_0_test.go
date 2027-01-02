@@ -17,20 +17,28 @@ import (
 func TestUpgrade2_25_0(t *testing.T) {
 	deps := evmtest.NewTestDeps()
 	ctx := deps.Ctx()
-	upgradeKeeper := deps.App.UpgradeKeeper
-	versionsBefore := upgradeKeeper.GetModuleVersionMap(ctx)
+	versionsBefore := deps.App.UpgradeKeeper.GetModuleVersionMap(ctx)
+	require.NotContains(t, versionsBefore, devgastypes.ModuleName)
 
+	upgradeKeeper := deps.App.UpgradeKeeper
 	plan := upgradetypes.Plan{Name: upgrades.Upgrade2_25_0.UpgradeName, Height: ctx.BlockHeight()}
 	next := ctx.WithBlockHeight(plan.Height + 1)
 	require.False(t, upgradeKeeper.MessageValidationActive(next))
 
+	upgrade := upgrades.Handler_v2_25{}
+	handler := upgrade.Handler(deps.App.ModuleManager, deps.App.Configurator(), &deps.App.PublicKeepers)
+	upgradeKeeper.SetUpgradeHandler(plan.Name, handler)
 	upgradeKeeper.ApplyUpgrade(ctx, plan)
 
 	require.Equal(t, plan.Height, upgradeKeeper.GetDoneHeight(ctx, plan.Name))
 	require.False(t, upgradeKeeper.MessageValidationActive(ctx))
 	require.True(t, upgradeKeeper.MessageValidationActive(next))
-	// The upgrade bumps no module consensus version.
-	require.Equal(t, versionsBefore, upgradeKeeper.GetModuleVersionMap(ctx))
+
+	require.Equal(t, versionsBefore, deps.App.UpgradeKeeper.GetModuleVersionMap(ctx))
+
+	replayed, err := handler(ctx, plan, versionsBefore)
+	require.NoError(t, err)
+	require.Equal(t, versionsBefore, replayed)
 }
 
 // TestUpgrade2_25_0Registered checks that the app registers the handler
@@ -50,7 +58,7 @@ func TestUpgrade2_25_0MigrationFailureFailsUpgrade(t *testing.T) {
 	ctx := deps.Ctx()
 	plan := upgradetypes.Plan{Name: upgrades.Upgrade2_25_0.UpgradeName, Height: ctx.BlockHeight()}
 	// RunMigrations rejects a nil configurator before changing state.
-	handler := upgrades.Handler_v2_25{}.Handler(deps.App.ModuleManager, nil, &deps.App.PublicKeepers)
+	handler := (upgrades.Handler_v2_25{}).Handler(deps.App.ModuleManager, nil, &deps.App.PublicKeepers)
 	versions, err := handler(ctx, plan, deps.App.UpgradeKeeper.GetModuleVersionMap(ctx))
 	require.ErrorIs(t, err, sdkerrors.ErrInvalidType)
 	require.Nil(t, versions)
@@ -63,11 +71,11 @@ func TestDevgasRetired(t *testing.T) {
 	require.NotContains(t, a.DefaultGenesis(), devgastypes.ModuleName)
 	require.NotContains(t, a.ModuleManager.Modules, devgastypes.ModuleName)
 	for _, key := range a.GetStoreKeys() {
-		require.NotEqual(t, devgastypes.StoreKey, key.Name())
+		require.NotEqual(t, devgastypes.ModuleName, key.Name())
 	}
 	require.Nil(t, a.MsgServiceRouter().Handler(&devgastypes.MsgRegisterFeeShare{}))
-	for _, method := range devgastypes.GrpcQueryServiceDesc().Methods {
-		path := "/nibiru.devgas.v1.Query/" + method.MethodName
+	for _, method := range []string{"FeeShares", "FeeShare", "Params", "FeeSharesByWithdrawer"} {
+		path := "/nibiru.devgas.v1.Query/" + method
 		require.Nil(t, a.GRPCQueryRouter().Route(path))
 		require.NotContains(t, wasmext.WasmAcceptedStargateQueries(), path)
 	}

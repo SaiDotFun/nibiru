@@ -24,10 +24,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 
-	ibcexported "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/exported"
-	ibctypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/types"
-	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
-
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 )
 
@@ -132,11 +128,6 @@ func InitCmd(mbm module.BasicManager, defaultNodeHome string) *cobra.Command {
 				sdk.DefaultBondDenom = defaultDenom
 			}
 			appGenState := mbm.DefaultGenesis(cdc)
-
-			// add 08-wasm to AllowedClients
-			ibcState := ibctypes.DefaultGenesisState()
-			ibcState.ClientGenesis.Params.AllowedClients = append(ibcState.ClientGenesis.Params.AllowedClients, ibcwasmtypes.Wasm)
-			appGenState[ibcexported.ModuleName] = cdc.MustMarshalJSON(ibcState)
 
 			appState, err := json.MarshalIndent(appGenState, "", " ")
 			if err != nil {

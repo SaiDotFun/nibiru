@@ -55,7 +55,7 @@ func TestAnteStepIncidentQuarantine(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			deps.SetCtx(
 				deps.Ctx().
 					WithChainID(tc.chainID).

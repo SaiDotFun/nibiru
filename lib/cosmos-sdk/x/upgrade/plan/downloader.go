@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hashicorp/go-getter"
 )
 
 // DownloadUpgrade downloads the given url into the provided directory and ensures it's valid.
@@ -25,44 +27,35 @@ func DownloadUpgrade(dstRoot, url, daemonName string) error {
 	if err := ValidateIsURLWithChecksum(url); err != nil {
 		return err
 	}
-	data, err := fetchWithChecksum(url)
-	if err != nil {
-		return err
-	}
 	target := filepath.Join(dstRoot, "bin", daemonName)
-	kind := archiveKind(url)
-	if kind == "" {
-		if err := writeFile(target, data, 0o755); err != nil {
+	// First try to download it as a single file. If there's no error, it's okay and we're done.
+	if err := getter.GetFile(target, url); err != nil {
+		// If it was a checksum error, no need to try as directory.
+		if _, ok := err.(*getter.ChecksumError); ok {
 			return err
 		}
-		return EnsureBinary(target)
-	}
-	entries, err := readArchive(kind, data)
-	if err != nil {
-		return fmt.Errorf("could not unpack archive from url \"%s\": %w", url, err)
-	}
-	// An archive holding exactly one file is that binary, whatever its name.
-	if len(entries) == 1 {
-		if err := writeFile(target, entries[0].body, 0o755); err != nil {
+		// File download didn't work, try it as an archive.
+		if err = downloadUpgradeAsArchive(dstRoot, url, daemonName); err != nil {
+			// Out of options, send back the error.
 			return err
 		}
-		return EnsureBinary(target)
 	}
-	return downloadUpgradeAsArchive(dstRoot, url, daemonName, entries)
+	return EnsureBinary(target)
 }
 
 // downloadUpgradeAsArchive tries to download the given url as an archive.
 // The archive is unpacked and saved in dstDir.
 // If the archive contains /{daemonName} and not /bin/{daemonName}, then /{daemonName} will be moved to /bin/{daemonName}.
 // If this returns nil, the download was successful, and {dstDir}/bin/{daemonName} is a regular executable file.
-func downloadUpgradeAsArchive(dstDir, url, daemonName string, entries []archiveEntry) error {
-	if err := writeArchive(dstDir, entries); err != nil {
+func downloadUpgradeAsArchive(dstDir, url, daemonName string) error {
+	err := getter.Get(dstDir, url)
+	if err != nil {
 		return err
 	}
 
 	// If bin/{daemonName} exists, we're done.
 	dstDirBinFile := filepath.Join(dstDir, "bin", daemonName)
-	err := EnsureBinary(dstDirBinFile)
+	err = EnsureBinary(dstDirBinFile)
 	if err == nil {
 		return nil
 	}
@@ -71,9 +64,6 @@ func downloadUpgradeAsArchive(dstDir, url, daemonName string, entries []archiveE
 	dstDirFile := filepath.Join(dstDir, daemonName)
 	err = EnsureBinary(dstDirFile)
 	if err == nil {
-		if err = os.MkdirAll(filepath.Dir(dstDirBinFile), 0o755); err != nil {
-			return err
-		}
 		err = os.Rename(dstDirFile, dstDirBinFile)
 		if err != nil {
 			return fmt.Errorf("could not move %s to the bin directory: %w", daemonName, err)
@@ -120,11 +110,20 @@ func DownloadURLWithChecksum(url string) (string, error) {
 	if err := ValidateIsURLWithChecksum(url); err != nil {
 		return "", err
 	}
-	data, err := fetchWithChecksum(url)
+	tempDir, err := os.MkdirTemp("", "reference")
 	if err != nil {
+		return "", fmt.Errorf("could not create temp directory: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+	tempFile := filepath.Join(tempDir, "content")
+	if err = getter.GetFile(tempFile, url); err != nil {
 		return "", fmt.Errorf("could not download url \"%s\": %w", url, err)
 	}
-	tempFileStr := strings.TrimSpace(string(data))
+	tempFileBz, rerr := os.ReadFile(tempFile)
+	if rerr != nil {
+		return "", fmt.Errorf("could not read downloaded temporary file: %w", rerr)
+	}
+	tempFileStr := strings.TrimSpace(string(tempFileBz))
 	if len(tempFileStr) == 0 {
 		return "", fmt.Errorf("no content returned by \"%s\"", url)
 	}

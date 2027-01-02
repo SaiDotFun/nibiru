@@ -35,26 +35,22 @@ import (
 // - 6. converting erc20 born token to coin via precompile
 // Each tx should emit some tx logs and emit proper tx index within ethereum tx event.
 func (s *BackendSuite) TestLogs() {
-	// Test is broadcasting txs. Lock to avoid nonce conflicts.
-	testMutex.Lock()
-	defer testMutex.Unlock()
-
-	// Start with fresh block
-	s.Require().NoError(s.cli.WaitForNextBlock())
-
 	debugLogs := make(map[string]string)
 
-	s.T().Log("TX1: Send simple nibi transfer")
+	s.T().Log("TX1 and TX2: Transfer NIBI and deploy ERC20")
 	randomEthAddr := evmtest.NewEthPrivAcc().EthAddr
-	txHashFirst := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend, false)
+	txHashFirst, txHashDeploy, erc20AddrTx2 := s.transferAndDeploy(randomEthAddr)
 	debugLogs["s.evmSenderEthAddr"] = s.evmSenderEthAddr.Hex()
 	debugLogs["addr of recipient from tx 1"] = randomEthAddr.Hex()
 	debugLogs["tx hash of tx 1"] = txHashFirst.Hex()
 
-	s.T().Log("TX2: Deploy ERC20 contract")
-	txHashDeploy, erc20AddrTx2 := s.DeployTestContract(false)
 	erc20Addr, _ := eth.NewEIP55AddrFromStr(erc20AddrTx2.String())
 	debugLogs["erc20 addr deployed in tx 2"] = erc20Addr.Hex()
+
+	// The Cosmos txs come from another signer, so wait for the ERC20 they use.
+	_, _, deployReceipt, err := WaitForReceipt(s, txHashDeploy)
+	s.Require().NoError(err)
+	s.Require().Equal(gethcore.ReceiptStatusSuccessful, deployReceipt.Status)
 
 	var (
 		txHash3             string // Tx hash hex of TX3
@@ -64,25 +60,18 @@ func (s *BackendSuite) TestLogs() {
 		tx4FunTokenCreated  *evm.EventFunTokenCreated
 		nativeFunTokenERC20 gethcommon.Address
 	)
+	debugLogs["signer of Cosmos txs"] = s.cosmosCLI.FromAddr.String()
+	broadcast := func(args ...string) string {
+		hash, err := s.cosmosCLI.Broadcast(nibidcmd.TxCmd(), append([]string{"evm"}, args...))
+		s.Require().NoError(err)
+		return hash
+	}
 
 	s.T().Log("TX3: Create FunToken from ERC20")
-	txResp, err := s.cli.ExecTxCmd(
-		nibidcmd.TxCmd(),
-		[]string{"evm", "create-funtoken", "--erc20=" + erc20Addr.Hex()},
-	)
-	s.Require().NoError(err)
-	s.Require().NotNil(txResp)
-	s.Require().Equal(
-		uint32(0),
-		txResp.Code,
-		fmt.Sprintf("Failed to create FunToken from ERC20. RawLog: %s", txResp.RawLog),
-	)
-	txHash3 = txResp.TxHash
-	txResults[txHash3] = txResp
+	txHash3 = broadcast("create-funtoken", "--erc20="+erc20Addr.Hex())
+	hashes := []string{txHash3}
 
 	s.T().Log("TX4: Ensure FunToken from bank coin")
-	debugLogs["localnet validator"] = s.cli.FromAddr.String()
-
 	// Localnet genesis injects WNIBI.sol at the expected address. The test
 	// ensures the native bank-denom FunToken mapping once, then reuses it on
 	// persistent localnet reruns.
@@ -91,48 +80,26 @@ func (s *BackendSuite) TestLogs() {
 		nativeFunTokenERC20 = nativeFunTokenMapping.Erc20Addr.Address
 		debugLogs["native funtoken mapping"] = nativeFunTokenERC20.Hex()
 	} else {
-		erc20FromCoinAddr := crypto.CreateAddress(evm.EVM_MODULE_ADDRESS, s.getCurrentNonce(evm.EVM_MODULE_ADDRESS)+1)
-		debugLogs["erc20FromCoinAddr (assumed funtoken address)"] = erc20FromCoinAddr.Hex()
-
-		txResp, err = s.cli.ExecTxCmd(
-			nibidcmd.TxCmd(),
-			[]string{"evm", "create-funtoken", "--bank-denom=" + evm.EVMBankDenom},
-		)
-		s.Require().NoError(err)
-		s.Require().NotNil(txResp)
-		s.Require().Equal(
-			uint32(0),
-			txResp.Code,
-			fmt.Sprintf("Failed to create FunToken from bank coin. RawLog: %s", txResp.RawLog),
-		)
-		txHash4 = txResp.TxHash
-		txResults[txHash4] = txResp
-
-		s.T().Log("parse \"eth.evm.v1.EventFunTokenCreated\" from TX4")
-		tx4FunTokenCreated = s.funTokenCreatedEvent(txResp)
-		nativeFunTokenERC20 = gethcommon.HexToAddress(tx4FunTokenCreated.Erc20ContractAddress)
-		debugLogs["native funtoken mapping created"] = nativeFunTokenERC20.Hex()
+		txHash4 = broadcast("create-funtoken", "--bank-denom="+evm.EVMBankDenom)
+		hashes = append(hashes, txHash4)
 	}
 
 	s.T().Log("TX5: Convert coin to EVM")
-	txResp, err = s.cli.ExecTxCmd(
-		nibidcmd.TxCmd(),
-		[]string{
-			"evm",
-			"convert-coin-to-evm",
-			s.evmSenderEthAddr.Hex(),
-			"1" + evm.EVMBankDenom,
-		},
-	)
+	txHash5 = broadcast("convert-coin-to-evm", s.evmSenderEthAddr.Hex(), "1"+evm.EVMBankDenom)
+	hashes = append(hashes, txHash5)
+
+	// One signer sends them in order, so TX5 runs after the mapping exists.
+	delivered, err := s.cosmosCLI.WaitForTxs(hashes...)
 	s.Require().NoError(err)
-	s.Require().NotNil(txResp)
-	s.Require().Equal(
-		uint32(0),
-		txResp.Code,
-		fmt.Sprintf("Failed converting coin to evm. RawLog: %s", txResp.RawLog),
-	)
-	txHash5 = txResp.TxHash
-	txResults[txHash5] = txResp
+	for i, txResp := range delivered {
+		txResults[hashes[i]] = txResp
+	}
+	if txHash4 != "" {
+		s.T().Log("parse \"eth.evm.v1.EventFunTokenCreated\" from TX4")
+		tx4FunTokenCreated = s.funTokenCreatedEvent(txResults[txHash4])
+		nativeFunTokenERC20 = gethcommon.HexToAddress(tx4FunTokenCreated.Erc20ContractAddress)
+		debugLogs["native funtoken mapping created"] = nativeFunTokenERC20.Hex()
+	}
 
 	s.T().Log("TX6: Send erc20 token to coin using precompile")
 	randomNibiAddress := testutil.NewAccAddress()
@@ -152,7 +119,6 @@ func (s *BackendSuite) TestLogs() {
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		false,
 	)
 
 	s.T().Log("Wait for all txs to be included in a block")

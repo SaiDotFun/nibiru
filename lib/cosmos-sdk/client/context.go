@@ -51,7 +51,6 @@ type Context struct {
 	AccountRetriever  AccountRetriever
 	NodeURI           string
 	FeePayer          sdk.AccAddress
-	FeeGranter        sdk.AccAddress
 	Viper             *viper.Viper
 	LedgerHasProtobuf bool
 	PreprocessTxHook  PreprocessTxFn
@@ -202,13 +201,6 @@ func (ctx Context) WithFromAddress(addr sdk.AccAddress) Context {
 // address.
 func (ctx Context) WithFeePayerAddress(addr sdk.AccAddress) Context {
 	ctx.FeePayer = addr
-	return ctx
-}
-
-// WithFeeGranterAddress returns a copy of the context with an updated fee granter account
-// address.
-func (ctx Context) WithFeeGranterAddress(addr sdk.AccAddress) Context {
-	ctx.FeeGranter = addr
 	return ctx
 }
 

@@ -79,23 +79,9 @@ type Contract[S State] struct {
 	// Snapshot reads the legacy Go state that goes into the instantiate
 	// message. Nil means the message carries no state.
 	Snapshot func(sdk.Context) (S, error)
-	// Instantiate adds fields to the instantiate message when the contract
-	// is created, for contracts that take their state as top-level fields
-	// rather than one "state" object. Nil adds nothing.
-	Instantiate func(sdk.Context) (map[string]any, error)
 	// Records streams the legacy Go state as contract storage records. It
 	// must emit the same records each time it runs on the same state, and
 	// it runs before the legacy keys are deleted. Nil means no records.
-	//
-	// A record whose key instantiate already wrote must hold the same bytes.
-	// Records bypass the contract's instantiate and execute code, so the
-	// stream must hold every key the contract reads: secondary index entries
-	// (cw-storage-plus IndexedMap) and stored totals included. All records
-	// stay in one in-memory cache until the block commits.
-	//
-	// On restore (Init with create false) the stream runs over whatever
-	// legacy state the module's InitGenesis wrote. A module whose genesis
-	// writes no legacy state gets no record check there.
 	Records func(sdk.Context, Emit) error
 }
 
@@ -104,75 +90,22 @@ func (c Contract[S]) Addr(ctx sdk.Context) (sdk.AccAddress, bool) {
 	return c.Wasm.XContract(ctx, c.Role)
 }
 
-// Activation is a contract that [ActivateAll] can switch on together with
-// others. [Contract] implements it.
-type Activation interface {
-	stage(ctx sdk.Context, create bool) (finish func() error, err error)
-}
-
 // Activate installs the contract during the enabling upgrade. When the role
 // is already registered it only validates the instance.
 func (c Contract[S]) Activate(ctx sdk.Context) error {
 	if addr, active := c.Addr(ctx); active {
 		return c.Validate(ctx, addr)
 	}
-	return ActivateAll(ctx, c)
-}
-
-// ActivateAll installs several contracts in one block, all or nothing, as
-// [Contract.Activate] does for one. Every check of every contract passes
-// before any legacy key is deleted or any role is registered. Each contract
-// needs its own Creator.
-func ActivateAll(ctx sdk.Context, contracts ...Activation) error {
-	cache, commit := ctx.CacheContext()
-	var finishes []func() error
-	for _, c := range contracts {
-		finish, err := c.stage(cache, true)
-		if err != nil {
-			return err
-		}
-		finishes = append(finishes, finish)
-	}
-	for _, finish := range finishes {
-		if finish == nil {
-			continue
-		}
-		if err := finish(); err != nil {
-			return err
-		}
-	}
-	commit()
-	return nil
+	return c.Init(ctx, true)
 }
 
 // Init restores the binding after Wasm genesis, or installs the contract when
 // create is true and it does not exist yet.
 func (c Contract[S]) Init(ctx sdk.Context, create bool) error {
-	cache, commit := ctx.CacheContext()
-	finish, err := c.stage(cache, create)
-	if err != nil {
-		return err
-	}
-	if finish != nil {
-		if err := finish(); err != nil {
-			return err
-		}
-	}
-	commit()
-	return nil
-}
-
-// stage installs or finds the instance and runs every check in cache. The
-// returned finish deletes the legacy keys, registers the role and pins the
-// code. A nil finish means there is nothing to do.
-func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error) {
 	wasm := c.Wasm
-	registered, active := c.Addr(cache)
-	if active && create {
-		// An activated contract is only validated; genesis restore (create
-		// false) also checks the state and deletes the legacy keys again.
-		return nil, c.Validate(cache, registered)
-	}
+	registered, active := c.Addr(ctx)
+
+	cache, commit := ctx.CacheContext()
 	hash := sha256.Sum256(c.Code)
 	salt := []byte(c.Label)
 	addr := wasmkeeper.BuildContractAddressPredictable(hash[:], c.Creator, salt, nil)
@@ -188,21 +121,21 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 		return false
 	})
 	if unexpected != nil {
-		return nil, fmt.Errorf("unexpected %s contract at %s", c.Label, unexpected)
+		return fmt.Errorf("unexpected %s contract at %s", c.Label, unexpected)
 	}
 	info := wasm.GetContractInfo(cache, addr)
 	if active && info == nil {
-		return nil, fmt.Errorf("missing registered %s instance", c.Role)
+		return fmt.Errorf("missing registered %s instance", c.Role)
 	}
 	if info == nil && !create {
-		return nil, nil
+		return nil
 	}
 
 	var snapshot S
 	if c.Snapshot != nil {
 		var err error
 		if snapshot, err = c.Snapshot(cache); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
@@ -212,18 +145,9 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 			Permission: wasmtypes.AccessTypeNobody,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("store %s code: %w", c.Label, err)
+			return fmt.Errorf("store %s code: %w", c.Label, err)
 		}
 		fields := map[string]any{}
-		if c.Instantiate != nil {
-			extra, err := c.Instantiate(cache)
-			if err != nil {
-				return nil, err
-			}
-			for key, value := range extra {
-				fields[key] = value
-			}
-		}
 		if c.Snapshot != nil {
 			fields[StateKey] = snapshot
 		}
@@ -232,44 +156,36 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 		}
 		msg, err := json.Marshal(fields)
 		if err != nil {
-			return nil, fmt.Errorf("encode %s instantiate message: %w", c.Label, err)
+			return fmt.Errorf("encode %s instantiate message: %w", c.Label, err)
 		}
 		restore, err := c.takeEmptyAccount(cache, addr)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		created, _, err := bootstrap.Instantiate2(cache, codeID, c.Creator, nil, msg, c.Label, nil, salt, false)
 		if err != nil {
-			return nil, fmt.Errorf("instantiate %s: %w", c.Label, err)
+			return fmt.Errorf("instantiate %s: %w", c.Label, err)
 		}
 		restore()
 		if !created.Equals(addr) {
-			return nil, fmt.Errorf("%s address differs from prediction", c.Label)
+			return fmt.Errorf("%s address differs from prediction", c.Label)
 		}
 		if c.Records != nil {
 			err := c.Records(cache, func(key, value []byte) error {
-				// Instantiate may already have written a key, such as the
-				// params it was given; the record must agree with it.
-				if have := wasm.QueryRaw(cache, addr, key); have != nil {
-					if !bytes.Equal(have, value) {
-						return fmt.Errorf("record %x = %q differs from instantiate's %q", key, value, have)
-					}
-					return nil
-				}
 				return wasm.ImportXContractState(cache, addr, key, value)
 			})
 			if err != nil {
-				return nil, fmt.Errorf("import %s records: %w", c.Label, err)
+				return fmt.Errorf("import %s records: %w", c.Label, err)
 			}
 		}
 	} else if !active {
-		return nil, fmt.Errorf("unregistered %s contract at %s", c.Label, addr)
+		return fmt.Errorf("unregistered %s contract at %s", c.Label, addr)
 	}
 	if err := c.Validate(cache, addr); err != nil {
-		return nil, err
+		return err
 	}
 	if err := c.checkSnapshot(cache, addr, snapshot); err != nil {
-		return nil, err
+		return err
 	}
 	if c.Records != nil {
 		err := c.Records(cache, func(key, value []byte) error {
@@ -279,15 +195,10 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 			return nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("check %s records: %w", c.Label, err)
+			return fmt.Errorf("check %s records: %w", c.Label, err)
 		}
 	}
 
-	return func() error { return c.finish(cache, addr, active) }, nil
-}
-
-func (c Contract[S]) finish(cache sdk.Context, addr sdk.AccAddress, active bool) error {
-	wasm := c.Wasm
 	// Drop the legacy data once the contract owns it. Keep the store and
 	// account identities, and let older heights read their own store contents.
 	store := cache.KVStore(c.Store)
@@ -316,6 +227,7 @@ func (c Contract[S]) finish(cache sdk.Context, addr sdk.AccAddress, active bool)
 			return fmt.Errorf("pin %s: %w", c.Label, err)
 		}
 	}
+	commit()
 	return nil
 }
 
@@ -323,7 +235,7 @@ func (c Contract[S]) checkSnapshot(ctx sdk.Context, addr sdk.AccAddress, snapsho
 	if c.Snapshot == nil {
 		return nil
 	}
-	actual, err := StateAt[S](ctx, c.Wasm, c.Role, addr)
+	actual, err := c.StateAt(ctx, addr)
 	if err != nil {
 		return fmt.Errorf("read back %s contract state: %w", c.Label, err)
 	}
@@ -341,29 +253,11 @@ func (c Contract[S]) checkSnapshot(ctx sdk.Context, addr sdk.AccAddress, snapsho
 	return nil
 }
 
-// takeEmptyAccount lets the contract take over an existing account at addr
-// that has sequence 0, no public key and no code, keeping its account and
-// balance. The returned function puts the original account back.
-func (c Contract[S]) takeEmptyAccount(ctx sdk.Context, addr sdk.AccAddress) (func(), error) {
-	accounts := c.Wasm.AccountKeeper()
-	acc := accounts.GetAccount(ctx, addr)
-	if acc == nil {
-		return func() {}, nil
-	}
-	ethAcc, isEth := acc.(eth.EthAccountI)
-	if acc.GetSequence() != 0 || acc.GetPubKey() != nil || (isEth && ethAcc.Type() != eth.EthAccType_EOA) {
-		return nil, fmt.Errorf("account in use at %s address %s", c.Label, addr)
-	}
-	accounts.SetAccount(ctx, authtypes.NewBaseAccount(addr, nil, acc.GetAccountNumber(), 0))
-	return func() { accounts.SetAccount(ctx, acc) }, nil
-}
-
-// StateAt decodes the state stored by the instance at addr for role. It is
-// a function, not a method, so hot read paths need no Contract or code bytes.
-func StateAt[S any](ctx sdk.Context, wasm *wasmkeeper.Keeper, role string, addr sdk.AccAddress) (S, error) {
+// StateAt decodes the state stored by the instance at addr.
+func (c Contract[S]) StateAt(ctx sdk.Context, addr sdk.AccAddress) (S, error) {
 	var state S
-	if err := json.Unmarshal(wasm.QueryRaw(ctx, addr, []byte(StateKey)), &state); err != nil {
-		return state, fmt.Errorf("decode %s state: %w", role, err)
+	if err := json.Unmarshal(c.Wasm.QueryRaw(ctx, addr, []byte(StateKey)), &state); err != nil {
+		return state, fmt.Errorf("decode %s state: %w", c.Role, err)
 	}
 	return state, nil
 }
@@ -394,4 +288,18 @@ func (c Contract[S]) Validate(ctx sdk.Context, addr sdk.AccAddress) error {
 		}
 	}
 	return nil
+}
+
+func (c Contract[S]) takeEmptyAccount(ctx sdk.Context, addr sdk.AccAddress) (func(), error) {
+	accounts := c.Wasm.AccountKeeper()
+	acc := accounts.GetAccount(ctx, addr)
+	if acc == nil {
+		return func() {}, nil
+	}
+	ethAcc, isEth := acc.(eth.EthAccountI)
+	if acc.GetSequence() != 0 || acc.GetPubKey() != nil || (isEth && ethAcc.Type() != eth.EthAccType_EOA) {
+		return nil, fmt.Errorf("account in use at %s address %s", c.Label, addr)
+	}
+	accounts.SetAccount(ctx, authtypes.NewBaseAccount(addr, nil, acc.GetAccountNumber(), 0))
+	return func() { accounts.SetAccount(ctx, acc) }, nil
 }

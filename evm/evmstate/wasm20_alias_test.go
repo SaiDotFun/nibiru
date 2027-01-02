@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Suite) TestWasm20AliasRegistry() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ctx := deps.Ctx()
 	wasm := wasmkeeper.NewDefaultPermissionKeeper(deps.App.WasmKeeper)
 	creator := deps.Sender.NibiruAddr

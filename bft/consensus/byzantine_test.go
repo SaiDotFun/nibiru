@@ -617,7 +617,19 @@ func (br *ByzantineReactor) Receive(e p2p.Envelope) {
 
 func (br *ByzantineReactor) InitPeer(peer p2p.Peer) p2p.Peer { return peer }
 
-// Large/oversized proposals should be rejected
+type removalRecorder struct {
+	p2p.Reactor
+	removed chan<- any
+}
+
+func (r *removalRecorder) RemovePeer(peer p2p.Peer, reason any) {
+	r.Reactor.RemovePeer(peer, reason)
+	select {
+	case r.removed <- reason:
+	default:
+	}
+}
+
 func TestRejectOversizedProposals(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -646,6 +658,10 @@ func TestRejectOversizedProposals(t *testing.T) {
 		conR.SetLogger(consensusLogger().With("validator", i))
 		reactors[i] = conR
 	}
+
+	// Only the receiver has the reason for rejecting the proposal.
+	removed := make(chan any, 1)
+	reactors[1] = &removalRecorder{Reactor: reactors[1], removed: removed}
 
 	p2p.MakeConnectedSwitches(config.P2P, n, func(i int, _ *p2p.Switch) *p2p.Switch {
 		switches[i].AddReactor("CONSENSUS", reactors[i])
@@ -683,19 +699,12 @@ func TestRejectOversizedProposals(t *testing.T) {
 	require.True(t, success)
 
 	select {
-	case e := <-css[1].peerMsgQueue:
-		// if we receive a message here, the peer incorrectly accepted the
-		// oversized proposal
-		if _, receivedProposal := e.Msg.(*ProposalMessage); receivedProposal {
-			assert.Fail(t, "peer incorrectly accepted oversized proposal")
-			return
-		}
-		// invalid state, we received some other unexpected message type, fail
-		// the test
-		assert.Fail(t, "received unexpected message type on peer msg queue, expected *ProposalMessage")
-	case <-ctx.Done():
-	case <-time.After(500 * time.Millisecond):
-		// timeout after 500ms if nothing has happened and assume peer rejected
-		// the proposal
+	case reason := <-removed:
+		require.Equal(t, ErrProposalTooManyParts, reason)
+	case <-time.After(10 * time.Second):
+		t.Fatal("receiver did not drop the sender of the oversized proposal")
+	}
+	if kept := css[1].GetRoundState().Proposal; kept != nil {
+		require.NotEqual(t, proposal.BlockID, kept.BlockID, "the oversized proposal is not kept")
 	}
 }

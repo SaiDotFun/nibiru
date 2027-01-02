@@ -18,6 +18,8 @@ import (
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 
+	"github.com/NibiruChain/nibiru/v2/x/epochs"
+	epochskeeper "github.com/NibiruChain/nibiru/v2/x/epochs/keeper"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/mint/cli"
 	"github.com/NibiruChain/nibiru/v2/x/mint/keeper"
@@ -92,17 +94,20 @@ type AppModule struct {
 	AppModuleBasic
 	keeper keeper.Keeper
 	ak     authkeeper.AccountKeeper
+	epochs *epochskeeper.Keeper
 }
 
 // NewAppModule creates a new AppModule Object
 func NewAppModule(
 	k keeper.Keeper,
 	ak authkeeper.AccountKeeper,
+	ek *epochskeeper.Keeper,
 ) AppModule {
 	return AppModule{
 		AppModuleBasic: AppModuleBasic{},
 		keeper:         k,
 		ak:             ak,
+		epochs:         ek,
 	}
 }
 
@@ -121,8 +126,29 @@ func (am AppModule) RegisterServices(cfg module.Configurator) {
 	mint.RegisterQueryServer(cfg.QueryServer(), querier)
 }
 
-// BeginBlock returns the begin blocker for the inflation module.
-func (am AppModule) BeginBlock(_ sdk.Context, _ sdk.RequestBeginBlock) {
+// HarvestInterval controls call frequency. The epoch clock determines amounts.
+const HarvestInterval = 3600
+
+func (am AppModule) BeginBlock(ctx sdk.Context, _ sdk.RequestBeginBlock) {
+	if ctx.BlockHeight() <= 0 || ctx.BlockHeight()%HarvestInterval != 0 {
+		return
+	}
+	if _, active := am.keeper.ContractAddr(ctx); !active {
+		return
+	}
+	day, err := am.epochs.GetEpochInfo(ctx, epochs.DayEpochID)
+	if err != nil {
+		am.keeper.Logger(ctx).Error("mint harvest missing day epoch", "error", err)
+		return
+	}
+	// Epochs runs first. On rollover it already settled the old day.
+	elapsed := ctx.BlockTime().Sub(day.CurrentEpochStartTime)
+	if !day.EpochCountingStarted || elapsed <= 0 || elapsed >= day.Duration {
+		return
+	}
+	if _, err := am.keeper.Harvest(ctx, day.CurrentEpoch, elapsed, day.Duration); err != nil {
+		am.keeper.Logger(ctx).Error("mint harvest failed", "epoch", day.CurrentEpoch, "error", err)
+	}
 }
 
 // EndBlock returns the end blocker for the inflation module. It returns no validator

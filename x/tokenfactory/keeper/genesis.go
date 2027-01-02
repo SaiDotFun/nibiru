@@ -2,7 +2,6 @@ package keeper
 
 import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 
 	"github.com/NibiruChain/nibiru/v2/x/collections"
 
@@ -29,13 +28,6 @@ func (k Keeper) InitGenesis(ctx sdk.Context, genState types.GenesisState) {
 
 // ExportGenesis returns the tokenfactory module's exported genesis.
 func (k Keeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
-	if addr, active := k.ContractAddr(ctx); active {
-		genesis, err := k.contractGenesis(ctx, addr)
-		if err != nil {
-			panic(err)
-		}
-		return genesis
-	}
 	genDenoms := []types.GenesisDenom{}
 	// iterator := k.GetAllDenomsIterator(ctx)
 	iter := k.Store.Denoms.Iterate(ctx, collections.Range[string]{})
@@ -66,10 +58,9 @@ func (k Keeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
 }
 
 // CreateModuleAccount creates a module account with minting and burning
-// capabilities This account isn't intended to store any coins, it purely mints
-// and burns them on behalf of the admin of respective denoms, and sends to the
-// relevant address.
+// capabilities if x/auth does not have one yet. This account isn't intended to
+// store any coins, it purely mints and burns them on behalf of the admin of
+// respective denoms, and sends to the relevant address.
 func (k Keeper) CreateModuleAccount(ctx sdk.Context) {
-	moduleAcc := authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Minter, authtypes.Burner)
-	k.accountKeeper.SetModuleAccount(ctx, moduleAcc)
+	k.accountKeeper.GetModuleAccount(ctx, types.ModuleName)
 }

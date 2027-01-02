@@ -43,11 +43,6 @@ const (
 	// 128 KB/s for now to be conservative.
 	minRecvRate = 128 * 1024 // 128 KB/s
 
-	// peerConnWait is the time that must have elapsed since the pool routine
-	// was created before we start making requests. This is to give the peer
-	// routine time to connect to peers.
-	peerConnWait = 3 * time.Second
-
 	// If we're within minBlocksForSingleRequest blocks of the pool's height, we
 	// send 2 parallel requests to 2 peers for the same block. If we're further
 	// away, we send a single request.
@@ -55,6 +50,11 @@ const (
 )
 
 var peerTimeout = 15 * time.Second // not const so we can override with tests
+
+// peerConnWait is the time that must have elapsed since the pool routine
+// was created before we start making requests. This is to give the peer
+// routine time to connect to peers. Not const so we can override with tests.
+var peerConnWait = 3 * time.Second
 
 /*
 	Peers self report their heights when we join the block pool.

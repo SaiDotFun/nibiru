@@ -75,7 +75,9 @@ func TestImportedDatabaseContinuesTheChain(t *testing.T) {
 			}
 			requireOutput := func(out string, flatHash []byte) {
 				require.Contains(t, out, fmt.Sprintf(
-					"height         3\nIAVL app hash  %X\nflat app hash  %X\n", iavlHash, flatHash))
+					"height         3\n"+
+						"IAVL app hash  %X  (app_hash in the header of block 4)\n"+
+						"flat app hash  %X  (in no header; ", iavlHash, flatHash))
 			}
 			first := command()
 

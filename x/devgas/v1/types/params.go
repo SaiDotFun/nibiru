@@ -8,8 +8,8 @@ import (
 
 var (
 	DefaultEnableFeeShare  = true
-	DefaultDeveloperShares = sdkmath.LegacyNewDecWithPrec(50, 2) // 50%
-	DefaultAllowedDenoms   = []string{}                          // all allowed
+	DefaultDeveloperShares = sdkmath.LegacyNewDecWithPrec(50, 2)
+	DefaultAllowedDenoms   = []string{}
 )
 
 // NewParams creates a new Params object

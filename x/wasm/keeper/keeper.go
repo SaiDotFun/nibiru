@@ -25,6 +25,7 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	vestingexported "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/exported"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm/ioutils"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -48,6 +49,15 @@ type WasmVMQueryHandler interface {
 type CoinTransferrer interface {
 	// TransferCoins sends the coin amounts from the source to the destination with rules applied.
 	TransferCoins(ctx sdk.Context, fromAddr, toAddr sdk.AccAddress, amt sdk.Coins) error
+}
+
+// AccountPruner handles the balances and data cleanup for accounts that are pruned on contract instantiate.
+// This is an extension point to attach custom logic
+type AccountPruner interface {
+	// CleanupExistingAccount handles the cleanup process for balances and data of the given account. The persisted account
+	// type is already reset to base account at this stage.
+	// The method returns true when the account address can be reused. Unsupported account types are rejected by returning false
+	CleanupExistingAccount(ctx sdk.Context, existingAccount authtypes.AccountI) (handled bool, err error)
 }
 
 // WasmVMResponseHandler is an extension point to handles the response data returned by a contract call.
@@ -74,8 +84,6 @@ type Keeper struct {
 	cdc                   codec.Codec
 	accountKeeper         types.AccountKeeper
 	bank                  CoinTransferrer
-	portKeeper            types.PortKeeper
-	capabilityKeeper      types.CapabilityKeeper
 	wasmVM                types.WasmEngine
 	wasmVMQueryHandler    WasmVMQueryHandler
 	moduleStores          moduleKVStores
@@ -86,6 +94,7 @@ type Keeper struct {
 	gasRegister          types.GasRegister
 	maxQueryStackSize    uint32
 	acceptedAccountTypes map[reflect.Type]struct{}
+	accountPruner        AccountPruner
 	// propagate gov authZ to sub-messages
 	propagateGovAuthorization    map[types.AuthorizationPolicyAction]struct{}
 	wasmBlockHooksContractSource types.WasmBlockHooksContractSource
@@ -274,20 +283,33 @@ func (k Keeper) instantiate(
 		return nil, nil, types.ErrDuplicate.Wrap("contract address already exists, try a different combination of creator, checksum and salt")
 	}
 
-	// check account: an unused account of an accepted type (by default a
-	// BaseAccount) keeps its balance and becomes the contract account. Any
-	// other existing account is rejected. The accepted types can be changed
-	// with WithAcceptedAccountTypesOnContractInstantiation.
+	// check account
+	// every cosmos module can define custom account types when needed. The cosmos-sdk comes with extension points
+	// to support this and a set of base and vesting account types that we integrated in our default lists.
+	// But not all account types of other modules are known or may make sense for contracts, therefore we kept this
+	// decision logic also very flexible and extendable. We provide new options to overwrite the default settings via WithAcceptedAccountTypesOnContractInstantiation and
+	// WithPruneAccountTypesOnContractInstantiation as constructor arguments
 	existingAcct := k.accountKeeper.GetAccount(ctx, contractAddress)
 	if existingAcct != nil {
 		if existingAcct.GetSequence() != 0 || existingAcct.GetPubKey() != nil {
 			return nil, nil, types.ErrAccountExists.Wrap("address is claimed by external account")
 		}
-		if _, accept := k.acceptedAccountTypes[reflect.TypeOf(existingAcct)]; !accept {
-			return nil, nil, types.ErrAccountExists.Wrap("address is claimed by external account")
+		if _, accept := k.acceptedAccountTypes[reflect.TypeOf(existingAcct)]; accept {
+			// keep account and balance as it is
+			k.Logger(ctx).Info("instantiate contract with existing account", "address", contractAddress.String())
+		} else {
+			// consider an account in the wasmd namespace spam and overwrite it.
+			k.Logger(ctx).Info("pruning existing account for contract instantiation", "address", contractAddress.String())
+			contractAccount := k.accountKeeper.NewAccountWithAddress(ctx, contractAddress)
+			k.accountKeeper.SetAccount(ctx, contractAccount)
+			// also handle balance to not open cases where these accounts are abused and become liquid
+			switch handled, err := k.accountPruner.CleanupExistingAccount(ctx, existingAcct); {
+			case err != nil:
+				return nil, nil, sdkioerrors.Wrap(err, "prune balance")
+			case !handled:
+				return nil, nil, types.ErrAccountExists.Wrap("address is claimed by external account")
+			}
 		}
-		// keep account and balance as it is
-		k.Logger(ctx).Info("instantiate contract with existing account", "address", contractAddress.String())
 	} else {
 		// create an empty account (so we don't have issues later)
 		contractAccount := k.accountKeeper.NewAccountWithAddress(ctx, contractAddress)
@@ -323,20 +345,6 @@ func (k Keeper) instantiate(
 	// persist instance first
 	createdAt := types.NewAbsoluteTxPosition(ctx)
 	contractInfo := types.NewContractInfo(codeID, creator, admin, label, createdAt)
-
-	// check for IBC flag
-	report, err := k.wasmVM.AnalyzeCode(codeInfo.CodeHash)
-	if err != nil {
-		return nil, nil, sdkioerrors.Wrap(types.ErrInstantiateFailed, err.Error())
-	}
-	if report.HasIBCEntryPoints {
-		// register IBC port
-		ibcPort, err := k.ensureIbcPort(ctx, contractAddress)
-		if err != nil {
-			return nil, nil, err
-		}
-		contractInfo.IBCPortID = ibcPort
-	}
 
 	// store contract before dispatch so that contract could be called back
 	historyEntry := contractInfo.InitialHistory(initMsg)
@@ -453,22 +461,6 @@ func (k Keeper) migrate(
 
 	if !authZ.CanInstantiateContract(newCodeInfo.InstantiateConfig, caller) {
 		return nil, sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "to use new code")
-	}
-
-	// check for IBC flag
-	switch report, err := k.wasmVM.AnalyzeCode(newCodeInfo.CodeHash); {
-	case err != nil:
-		return nil, sdkioerrors.Wrap(types.ErrMigrationFailed, err.Error())
-	case !report.HasIBCEntryPoints && contractInfo.IBCPortID != "":
-		// prevent update to non ibc contract
-		return nil, sdkioerrors.Wrap(types.ErrMigrationFailed, "requires ibc callbacks")
-	case report.HasIBCEntryPoints && contractInfo.IBCPortID == "":
-		// add ibc port
-		ibcPort, err := k.ensureIbcPort(ctx, contractAddress)
-		if err != nil {
-			return nil, err
-		}
-		contractInfo.IBCPortID = ibcPort
 	}
 
 	env := types.NewEnv(ctx, contractAddress)
@@ -1266,6 +1258,43 @@ func (c BankCoinTransferrer) TransferCoins(parentCtx sdk.Context, fromAddr, toAd
 		parentCtx.EventManager().EmitEvent(e)
 	}
 	return nil
+}
+
+var _ AccountPruner = VestingCoinBurner{}
+
+// VestingCoinBurner default implementation for AccountPruner to burn the coins
+type VestingCoinBurner struct {
+	bank types.BankKeeper
+}
+
+// NewVestingCoinBurner constructor
+func NewVestingCoinBurner(bank types.BankKeeper) VestingCoinBurner {
+	if bank == nil {
+		panic("bank keeper must not be nil")
+	}
+	return VestingCoinBurner{bank: bank}
+}
+
+// CleanupExistingAccount accepts only vesting account types to burns all their original vesting coin balances.
+// Other account types will be rejected and returned as unhandled.
+func (b VestingCoinBurner) CleanupExistingAccount(ctx sdk.Context, existingAcc authtypes.AccountI) (handled bool, err error) {
+	v, ok := existingAcc.(vestingexported.VestingAccount)
+	if !ok {
+		return false, nil
+	}
+
+	ctx = ctx.WithGasMeter(sdk.NewInfiniteGasMeter())
+	coinsToBurn := sdk.NewCoins()
+	for _, orig := range v.GetOriginalVesting() { // focus on the coin denoms that were setup originally; getAllBalances has some issues
+		coinsToBurn = append(coinsToBurn, b.bank.GetBalance(ctx, existingAcc.GetAddress(), orig.Denom))
+	}
+	if err := b.bank.SendCoinsFromAccountToModule(ctx, existingAcc.GetAddress(), types.ModuleName, coinsToBurn); err != nil {
+		return false, sdkioerrors.Wrap(err, "prune account balance")
+	}
+	if err := b.bank.BurnCoins(ctx, types.ModuleName, coinsToBurn); err != nil {
+		return false, sdkioerrors.Wrap(err, "burn account balance")
+	}
+	return true, nil
 }
 
 type msgDispatcher interface {

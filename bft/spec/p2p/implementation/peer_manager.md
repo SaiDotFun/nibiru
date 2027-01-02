@@ -14,8 +14,11 @@ operating in seed mode, as part of the PEX reactor implementation.
 
 The logic defining when the node should dial peers, for selecting peers to dial
 and for actually dialing them is implemented in the `ensurePeers` method.
-This method is periodically invoked -- every `ensurePeersPeriod`, with default
-value to 30 seconds -- by the `ensurePeersRoutine`.
+This method is periodically invoked by the `ensurePeersRoutine`.
+Before each round the routine waits a new random time, between 0.75 and 1.25 of
+`ensurePeersPeriod`, which is 30 seconds by default.
+The random wait keeps two nodes from dialing each other at the same moment in
+every round.
 
 A node is expected to dial peers whenever the number of outbound peers is lower
 than the configured `MaxNumOutboundPeers` parameter.
@@ -79,7 +82,7 @@ As a result, in the next invocation of the `ensurePeers` method, the node
 should be able to dial some of the peer addresses provided by the seed node.
 
 However, as observed in this [issue](https://github.com/tendermint/tendermint/issues/2093),
-it can take some time, up to `ensurePeersPeriod` or 30 seconds, from when the
+it can take some time, up to 1.25 of `ensurePeersPeriod` or 37.5 seconds, from when the
 node receives new peer addresses and when it dials the received addresses.
 To avoid this delay, which can be particularly relevant when the node has no
 peers, a node immediately attempts to dial peer addresses when they are

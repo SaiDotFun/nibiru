@@ -17,6 +17,9 @@ import (
 type Node struct {
 	Height int64
 	Size   int64 // leaves below and including this node
+	// Version is the height that wrote the node. A tree that has the node at a
+	// later height has had it at every height since.
+	Version int64
 	// Key is the leaf's key, or the smallest key right of a branch. The hash
 	// does not cover a branch's key.
 	Key         []byte
@@ -39,8 +42,7 @@ func Decode(raw, want []byte) (Node, error) {
 
 func decode(raw []byte) (n Node, sum [sha256.Size]byte, ok bool) {
 	rest := raw
-	var version int64
-	for _, field := range []*int64{&n.Height, &n.Size, &version} {
+	for _, field := range []*int64{&n.Height, &n.Size, &n.Version} {
 		v, w := binary.Varint(rest)
 		if w <= 0 {
 			return n, sum, false

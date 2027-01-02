@@ -1,12 +1,14 @@
 package app
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -23,7 +25,7 @@ import (
 
 var Upgrades = upgrades.AllUpgrades
 
-func (app *NibiruApp) setupUpgrades() {
+func (app *NibiruApp) setupUpgrades(chainID string) {
 	// see https://github.com/cosmos/cosmos-sdk/blob/666c345ad23ddda9523cc5cd1b71187d91c26f34/simapp/upgrades.go#L35-L57
 	for _, subspace := range app.paramsKeeper.GetSubspaces() {
 		switch subspace.Name() {
@@ -42,12 +44,28 @@ func (app *NibiruApp) setupUpgrades() {
 		}
 	}
 
-	app.setUpgradeHandlers()
-	app.setUpgradeStoreLoaders()
+	activation, err := upgrades.FlatUpgrade(chainID)
+	if err != nil {
+		panic(err)
+	}
+	app.setUpgradeHandlers(chainID)
+	app.setUpgradeStoreLoaders(activation, chainID == "")
 }
 
-func (app *NibiruApp) setUpgradeHandlers() {
+func (app *NibiruApp) setUpgradeHandlers(chainID string) {
 	for _, u := range Upgrades {
+		if u.FlatStore != nil {
+			if !slices.Contains(u.FlatStore.ChainIDs, chainID) {
+				continue
+			}
+			// A local skip must never clear the plan, including on IAVL.
+			app.UpgradeKeeper.SetMandatoryUpgrade(u.UpgradeName)
+			// Only the selected flat store may execute this handler.
+			store, flat := app.CommitMultiStore().(interface{ SnapshotFormat() uint32 })
+			if !flat || store.SnapshotFormat() != snapshot.Format {
+				continue
+			}
+		}
 		handler := u.Handler.Handler(
 			app.ModuleManager,
 			app.Configurator(),
@@ -63,60 +81,76 @@ func (app *NibiruApp) setUpgradeHandlers() {
 	}
 }
 
-// layoutStore is the part of a commit multistore that the store retirement
-// check reads.
-type layoutStore interface {
-	StoreKeysByName() map[string]storetypes.StoreKey
-	LastCommitID() storetypes.CommitID
-	GetCommitInfo(ver int64) (*storetypes.CommitInfo, error)
-}
-
-// setUpgradeStoreLoaders sets the store loader of the scheduled upgrade and
-// guards every store deletion. A store that is in the last commit but not
-// mounted is dropped only at the height of an upgrade whose StoreUpgrades
-// delete it, and only once that plan is committed on chain. Dropped stores
-// are detached, not scanned: the next commit leaves out their roots, and the
-// old trees stay on disk until a clean restore. feeibc is the exception: it
-// is mounted to prove it holds no keys, then deleted.
-func (app *NibiruApp) setUpgradeStoreLoaders() {
-	upgradeInfo, err := app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
-	if err != nil {
-		panic(fmt.Sprintf("failed to read upgrade info from disk: %s", err.Error()))
+func (app *NibiruApp) setUpgradeStoreLoaders(activation *upgrades.Upgrade, offline bool) {
+	var upgradeInfo upgradetypes.Plan
+	// The first flat block uses the imported plan. Later blocks use the
+	// committed plan even if upgrade-info.json still names the switch.
+	flat, onFlat := app.CommitMultiStore().(interface {
+		CommittedValue(string, []byte) ([]byte, error)
+		LiveValue(string, []byte) ([]byte, error)
+		HasLiveRecords(string) (bool, error)
+	})
+	if onFlat {
+		var err error
+		upgradeInfo, err = upgrades.ReadPending(flat.CommittedValue)
+		if err != nil {
+			panic(fmt.Errorf("read committed flat upgrade: %w", err))
+		}
+		if upgradeInfo.Name == "" && activation != nil && len(activation.StoreUpgrades.Deleted) != 0 {
+			plan, err := upgrades.ReadPending(flat.LiveValue)
+			if err != nil {
+				panic(fmt.Errorf("read imported upgrade: %w", err))
+			}
+			if plan.Name == activation.UpgradeName {
+				upgradeInfo = plan
+			}
+		}
+	} else if activation == nil {
+		var err error
+		upgradeInfo, err = app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
+		if err != nil {
+			panic(fmt.Sprintf("failed to read upgrade info from disk: %s", err.Error()))
+		}
 	}
 
-	var running *upgrades.Upgrade
-	if !app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
-		for i := range Upgrades {
-			if upgradeInfo.Name == Upgrades[i].UpgradeName {
-				running = &Upgrades[i]
+	var changes storetypes.StoreUpgrades
+	var retiringInertStores bool
+	if app.UpgradeKeeper.IsMandatoryUpgrade(upgradeInfo.Name) || !app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
+		for _, u := range Upgrades {
+			if upgradeInfo.Name == u.UpgradeName {
+				if u.FlatStore != nil && (!onFlat || activation == nil || activation.UpgradeName != u.UpgradeName) {
+					break
+				}
+				changes = u.StoreUpgrades
+				_, isV3 := u.Handler.(upgrades.Handler_v3_0)
+				retiringInertStores = isV3 && u.UpgradeName == upgrades.Upgrade3_0_0.UpgradeName
+				if u.FlatStore != nil {
+					retiringInertStores = len(changes.Deleted) != 0
+				}
+				app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes))
 				break
 			}
 		}
 	}
 
-	ms, ok := app.CommitMultiStore().(layoutStore)
+	// Check the committed layout before the loader stages any deletions.
+	ms, ok := app.CommitMultiStore().(interface {
+		LastCommitID() storetypes.CommitID
+		GetCommitInfo(int64) (*storetypes.CommitInfo, error)
+		StoreKeysByName() map[string]storetypes.StoreKey
+	})
 	if !ok {
-		panic(fmt.Sprintf("store retirement check: %T does not report its store layout", app.CommitMultiStore()))
+		panic(fmt.Sprintf("cannot verify the store layout of %T", app.CommitMultiStore()))
 	}
-	// A store an upgrade deleted must never be mounted again: it would load
-	// empty at version 0. The inert stores count even before their upgrade
-	// is listed, since this binary already leaves them out.
-	retired := upgrades.InertStoreRetirement{}.RetiredStoreNames()
-	deleted := slices.Clone(retired)
-	for _, u := range Upgrades {
-		deleted = append(deleted, u.StoreUpgrades.Deleted...)
-	}
-	for _, name := range deleted {
-		if ms.StoreKeysByName()[name] != nil {
-			panic(fmt.Sprintf("deleted store %s is still mounted", name))
+	mounted := ms.StoreKeysByName()
+	// Keep the retired prefixes reserved on subsequent restarts, even
+	// when a different upgrade is scheduled.
+	retired := upgrades.Handler_v3_0{}.RetiredStoreNames()
+	for _, name := range retired {
+		if mounted[name] != nil {
+			panic(fmt.Sprintf("retired store %s is still mounted", name))
 		}
 	}
-	var load baseapp.StoreLoader
-	if running != nil {
-		load = upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &running.StoreUpgrades)
-		app.SetStoreLoader(load)
-	}
-
 	last := ms.LastCommitID().Version
 	if last == 0 {
 		return
@@ -125,64 +159,67 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	if err != nil {
 		panic(err)
 	}
-	upgrading := running != nil && upgradeInfo.Height == last+1
-	detached := map[string]bool{}
+	if retiringInertStores && onFlat && activation != nil && upgradeInfo.Height == last+1 {
+		var names []string
+		for _, store := range info.StoreInfos {
+			names = append(names, store.Name)
+		}
+		if err := activation.ValidateFlatLayout(names); err != nil {
+			panic(err)
+		}
+	}
+	detached := 0
 	for _, store := range info.StoreInfos {
-		if ms.StoreKeysByName()[store.Name] != nil {
+		if mounted[store.Name] != nil {
 			continue
 		}
-		if !upgrading || !running.StoreUpgrades.IsDeleted(store.Name) {
+		// Export and rollback have no chain ID. Preserve the IAVL layout
+		// for them without authorizing a switch from a file on disk.
+		if offline && !onFlat && !retiringInertStores && slices.Contains(retired, store.Name) {
+			app.MountStore(storetypes.NewKVStoreKey(store.Name), storetypes.StoreTypeIAVL)
+			continue
+		}
+		if onFlat && !retiringInertStores && upgradeInfo.Height == last+1 && !slices.Contains(retired, store.Name) &&
+			(changes.IsDeleted(store.Name) || slices.ContainsFunc(changes.Renamed, func(rename storetypes.StoreRename) bool {
+				return rename.OldKey == store.Name && mounted[rename.NewKey] != nil
+			})) {
+			continue
+		}
+		if !retiringInertStores || upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) || !slices.Contains(retired, store.Name) {
 			panic(fmt.Sprintf("cannot drop %s without a scheduled store deletion at height %d", store.Name, last+1))
 		}
-		detached[store.Name] = true
-	}
-	if !upgrading {
-		return
-	}
-	if _, inert := running.Handler.(upgrades.InertStoreRetirement); inert {
-		// feeibc may already be gone: the IBC retirement also deletes it.
-		for _, name := range retired {
-			if !detached[name] && name != deprecatedIBCFeeStoreKey {
-				panic("incomplete store retirement layout")
+		if store.Name == deprecatedIBCFeeStoreKey {
+			empty := sha256.Sum256(nil)
+			if onFlat {
+				found, err := flat.HasLiveRecords(store.Name)
+				if err != nil {
+					panic(err)
+				}
+				if found {
+					panic("feeibc must be empty before retirement")
+				}
+			} else if !bytes.Equal(store.CommitId.Hash, empty[:]) {
+				panic("feeibc must be empty before retirement")
 			}
 		}
+		detached++
 	}
-	if len(detached) == 0 {
-		return
-	}
-	// A stale local upgrade-info.json cannot authorize a layout change.
-	app.SetStoreLoader(func(ms sdk.CommitMultiStore) error {
-		if detached[deprecatedIBCFeeStoreKey] {
-			// Mounted only to read it; the scheduled deletion then removes it.
-			if err := requireEmptyStore(ms, last, deprecatedIBCFeeStoreKey); err != nil {
+	if retiringInertStores && upgradeInfo.Height == last+1 {
+		if detached != len(retired) || len(changes.Deleted) != detached {
+			panic("incomplete store retirement layout")
+		}
+		// A stale local upgrade-info.json cannot authorize a layout change.
+		load := upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes)
+		app.SetStoreLoader(func(ms sdk.CommitMultiStore) error {
+			if err := load(ms); err != nil {
 				return err
 			}
-		}
-		if err := load(ms); err != nil {
-			return err
-		}
-		ctx := app.NewUncachedContext(true, cmtproto.Header{Height: last, Time: info.Timestamp})
-		plan, found := app.UpgradeKeeper.GetUpgradePlan(ctx)
-		if !found || plan.Name != upgradeInfo.Name || plan.Height != upgradeInfo.Height {
-			return fmt.Errorf("store retirement requires committed upgrade %q at height %d", upgradeInfo.Name, upgradeInfo.Height)
-		}
-		return nil
-	})
-}
-
-// requireEmptyStore mounts the committed store name, loads version, and
-// fails if the store holds any key. It reads through the multistore, so it
-// does not depend on how the engine hashes an empty store.
-func requireEmptyStore(ms sdk.CommitMultiStore, version int64, name string) error {
-	key := storetypes.NewKVStoreKey(name)
-	ms.MountStoreWithDB(key, storetypes.StoreTypeIAVL, nil)
-	if err := ms.LoadVersion(version); err != nil {
-		return err
+			ctx := app.NewUncachedContext(true, cmtproto.Header{Height: last, Time: info.Timestamp})
+			plan, found := app.UpgradeKeeper.GetUpgradePlan(ctx)
+			if !found || plan.Name != upgradeInfo.Name || plan.Height != upgradeInfo.Height {
+				return fmt.Errorf("store retirement requires committed upgrade %q at height %d", upgradeInfo.Name, upgradeInfo.Height)
+			}
+			return nil
+		})
 	}
-	it := ms.GetKVStore(key).Iterator(nil, nil)
-	defer it.Close()
-	if it.Valid() {
-		return fmt.Errorf("%s must be empty before retirement", name)
-	}
-	return nil
 }

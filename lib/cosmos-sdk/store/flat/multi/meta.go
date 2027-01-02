@@ -1,6 +1,7 @@
 package multi
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 // uint64 BE. That block's batch writes it. A copy that follows a running IAVL
 // store has it too, until HandOff removes it.
 func ActiveKey() []byte { return flat.MetaKey("active") }
+
+// RestoredKey identifies state installed from a verified snapshot, without an IAVL switch.
+func RestoredKey() []byte { return flat.MetaKey("restore/height") }
 
 // SourceKey holds the IAVL commit info of the last height whose app hash came
 // from IAVL. The import writes it, and HandOff moves it forward.
@@ -50,10 +54,13 @@ func getHeight(db pebble.Reader, key []byte) (int64, error) {
 	return int64(binary.BigEndian.Uint64(value)), nil
 }
 
+// ErrCommitInfoNotFound means the requested height has no commit record.
+var ErrCommitInfoNotFound = errors.New("no commit info found")
+
 func getCommitInfo(db pebble.Reader, height int64) (*types.CommitInfo, error) {
 	info, err := readCommitInfo(db, history.CommitInfoKey(height))
 	if err == nil && info == nil {
-		err = errors.New("no commit info found")
+		err = ErrCommitInfoNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("commit info for height %d: %w", height, err)
@@ -72,4 +79,36 @@ func readCommitInfo(db pebble.Reader, key []byte) (*types.CommitInfo, error) {
 		return nil, fmt.Errorf("%w: %w", flat.ErrCorrupt, err)
 	}
 	return info, nil
+}
+
+// CommittedValue reads the latest committed state before mounted stores
+// have loaded. A pending IAVL handoff cannot authorize a later upgrade.
+func (s *Store) CommittedValue(store string, key []byte) ([]byte, error) {
+	active, err := getHeight(s.db, ActiveKey())
+	if err != nil {
+		return nil, err
+	}
+	if active == 0 {
+		restored, err := getHeight(s.db, RestoredKey())
+		if err != nil || restored == 0 {
+			return nil, err
+		}
+	}
+	return s.LiveValue(store, key)
+}
+
+// LiveValue reads the imported layout before the first flat commit.
+func (s *Store) LiveValue(store string, key []byte) ([]byte, error) {
+	return get(s.db, flat.LiveKey(store, key))
+}
+
+// HasLiveRecords checks an unmounted store before deleting it.
+func (s *Store) HasLiveRecords(store string) (bool, error) {
+	prefix := flat.LiveKey(store, nil)
+	it, err := s.db.NewIter(nil)
+	if err != nil {
+		return false, err
+	}
+	found := it.SeekGE(prefix) && bytes.HasPrefix(it.Key(), prefix)
+	return found, it.Close()
 }

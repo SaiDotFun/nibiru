@@ -188,7 +188,7 @@ func (s *TestSuite) TestModuleAddressEVM() {
 
 	// EVM addr module acc and EVM address should be connected
 	// EVM module should have mint perms
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	{
 		resp, err := deps.EvmKeeper.EthAccount(sdk.WrapSDKContext(deps.Ctx()), &evm.QueryEthAccountRequest{
 			Address: evmModuleAddr.Hex(),
@@ -201,7 +201,7 @@ func (s *TestSuite) TestModuleAddressEVM() {
 
 // TestGetZeroGasMeta verifies that packing ZeroGasMeta into context and reading it back with GetZeroGasMeta works (happy path).
 func (s *TestSuite) TestGetZeroGasMeta() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	got := evm.GetZeroGasMeta(deps.Ctx())
 	s.Require().Nil(got, "GetZeroGasMeta should return nil when key not set")

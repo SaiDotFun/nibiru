@@ -2,6 +2,8 @@ package snapshots_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	db "github.com/cometbft/cometbft-db"
@@ -247,6 +249,47 @@ func TestManager_Restore(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A process that dies during a restore leaves chunks that no snapshot lists. The
+// next restore removes them, and keeps the snapshots that are listed.
+func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
+	root := t.TempDir()
+	store := setupStoreAt(t, filepath.Join(root, "node[1]"))
+	sibling := filepath.Join(root, "node1", "100", "1", "0")
+	require.NoError(t, os.MkdirAll(filepath.Dir(sibling), 0o750))
+	require.NoError(t, os.WriteFile(sibling, []byte{1}, 0o600))
+	listed, err := store.List()
+	require.NoError(t, err)
+	require.NotEmpty(t, listed)
+	chunks := snapshotItems([][]byte{{1, 2, 3}, {4, 5, 6}}, newExtSnapshotter(10))
+	// Recreate what is left on disk after exit. Starting a second manager
+	// beside a live worker lets that worker recreate the directory.
+	left := store.PathChunk(100, types.CurrentFormat, 0)
+	require.NoError(t, os.MkdirAll(filepath.Dir(left), 0o750))
+	require.NoError(t, os.WriteFile(left, chunks[0], 0o600))
+
+	manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	require.NoError(t, manager.RegisterExtensions(newExtSnapshotter(0)))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height:   101,
+		Format:   types.CurrentFormat,
+		Hash:     []byte{1, 2, 3},
+		Chunks:   uint32(len(chunks)),
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	for i, chunk := range chunks {
+		complete, err := manager.RestoreChunk(chunk)
+		require.NoError(t, err)
+		require.Equal(t, i == len(chunks)-1, complete)
+	}
+	require.FileExists(t, sibling)
+	require.NoDirExists(t, filepath.Dir(filepath.Dir(left)))
+	for _, snapshot := range listed {
+		for i := uint32(0); i < snapshot.Chunks; i++ {
+			require.FileExists(t, store.PathChunk(snapshot.Height, snapshot.Format, i))
+		}
+	}
+}
+
 func TestManager_TakeError(t *testing.T) {
 	snapshotter := &mockErrorSnapshotter{}
 	store, err := snapshots.NewStore(db.NewMemDB(), testutil.GetTempDir(t))
@@ -255,4 +298,104 @@ func TestManager_TakeError(t *testing.T) {
 
 	_, err = manager.Create(1)
 	require.Error(t, err)
+}
+
+// An offer that cannot create its directory leaves no restore in progress, so the
+// same manager accepts the next offer.
+func TestManager_RestoreAfterDirectoryError(t *testing.T) {
+	store := setupStore(t)
+	target := &mockSnapshotter{}
+	manager := snapshots.NewManager(store, opts, target, nil, log.NewNopLogger())
+	items := [][]byte{{1, 2, 3}, {4, 5, 6}}
+	chunks := snapshotItems(items)
+	require.Len(t, chunks, 1)
+	offer := types.Snapshot{
+		Height: 101, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}
+
+	// A file in place of the height's directory makes MkdirAll fail.
+	heightDir := filepath.Dir(filepath.Dir(store.PathChunk(offer.Height, offer.Format, 0)))
+	require.NoError(t, os.WriteFile(heightDir, nil, 0o600))
+	require.ErrorContains(t, manager.Restore(offer), "failed to create snapshot directory")
+	_, err := manager.Prune(10)
+	require.NoError(t, err, "the failed offer must not stay in progress")
+
+	require.NoError(t, os.Remove(heightDir))
+	require.NoError(t, manager.Restore(offer))
+	complete, err := manager.RestoreChunk(chunks[0])
+	require.NoError(t, err)
+	require.True(t, complete)
+	require.Equal(t, items, target.items)
+}
+
+func TestManager_DuplicateExtension(t *testing.T) {
+	store, err := snapshots.NewStore(db.NewMemDB(), t.TempDir())
+	require.NoError(t, err)
+	manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	ext := newExtSnapshotter(0)
+	require.NoError(t, manager.RegisterExtensions(ext))
+	chunks := snapshotItems(nil, newExtSnapshotter(1), newExtSnapshotter(1))
+	require.Len(t, chunks, 1)
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 1, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	complete, err := manager.RestoreChunk(chunks[0])
+	require.ErrorContains(t, err, "duplicate extension")
+	require.False(t, complete)
+	require.Len(t, ext.state, 1)
+}
+
+type rejectingExtension struct{ *extSnapshotter }
+
+func (rejectingExtension) RestoreExtension(uint64, uint32, types.ExtensionPayloadReader) error {
+	return types.ErrInvalidSnapshot
+}
+
+// A store that cannot start over must not ask state sync for another snapshot.
+func TestManager_BadExtensionWithoutVerifiedStore(t *testing.T) {
+	manager := snapshots.NewManager(setupStore(t), opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+	require.NoError(t, manager.RegisterExtensions(rejectingExtension{newExtSnapshotter(0)}))
+	chunks := snapshotItems(nil, newExtSnapshotter(1))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 1, Format: types.CurrentFormat, Chunks: 1,
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	_, err := manager.RestoreChunk(chunks[0])
+	require.ErrorContains(t, err, types.ErrInvalidSnapshot.Error())
+	require.NotErrorIs(t, err, types.ErrInvalidSnapshot)
+}
+
+type guardedTarget struct {
+	mockSnapshotter
+	finished bool
+}
+
+func (g *guardedTarget) BeginRestore() error { return nil }
+func (g *guardedTarget) FinishRestore() error {
+	g.finished = true
+	return nil
+}
+
+func TestRestoreExtraListedChunk(t *testing.T) {
+	target := &guardedTarget{}
+	manager := snapshots.NewManager(setupStore(t), opts, target, nil, log.NewNopLogger())
+	chunks := snapshotItems([][]byte{{1, 2, 3}})
+	chunks = append(chunks, []byte("extra"))
+	require.NoError(t, manager.Restore(types.Snapshot{
+		Height: 3, Format: types.CurrentFormat, Chunks: uint32(len(chunks)),
+		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
+	}))
+	var err error
+	for _, chunk := range chunks {
+		_, err = manager.RestoreChunk(chunk)
+		if err != nil {
+			break
+		}
+	}
+	require.ErrorContains(t, err, "stream ended after 1 of 2 chunks")
+	require.ErrorContains(t, err, "fresh application database")
+	require.NotErrorIs(t, err, types.ErrInvalidSnapshot)
+	require.False(t, target.finished)
 }

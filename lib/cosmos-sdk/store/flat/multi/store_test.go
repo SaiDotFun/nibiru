@@ -491,6 +491,7 @@ func TestInitialVersion(t *testing.T) {
 	require.Equal(t, int64(51), commit(t, s).Version, "an empty block commits too")
 	_, err := s.CacheMultiStoreWithVersion(7)
 	require.ErrorIs(t, err, flat.ErrPruned, "height 7 never existed")
+	require.ErrorContains(t, err, "flat: height is outside retained history")
 	require.ErrorIs(t, s.RollbackToVersion(49), flat.ErrPruned)
 	require.ErrorIs(t, mount(t, db, "bank").LoadVersion(0), flat.ErrPruned)
 	require.Equal(t, int64(51), load(t, db, "bank").LatestVersion())
@@ -634,6 +635,10 @@ func TestQuery(t *testing.T) {
 	require.Len(t, pairs.Pairs, 2)
 
 	require.LessOrEqual(t, openReaders(), before, "queries release their snapshots")
+	// The RPC client distinguishes unavailable proofs from other query errors.
+	proof := s.Query(abci.RequestQuery{Path: "/bank/key", Data: []byte("a"), Prove: true})
+	require.True(t, proof.IsErr())
+	require.Contains(t, proof.Log, "the flat store has no proofs")
 	for _, req := range []abci.RequestQuery{
 		{Path: "bank/key", Data: []byte("a")},
 		{Path: "/bank", Data: []byte("a")},
@@ -641,7 +646,6 @@ func TestQuery(t *testing.T) {
 		{Path: "/none/key", Data: []byte("a")},
 		{Path: "/bank/key"},
 		{Path: "/bank/key", Data: []byte("a"), Height: 3},
-		{Path: "/bank/key", Data: []byte("a"), Prove: true},
 	} {
 		require.True(t, s.Query(req).IsErr(), "%+v", req)
 	}
@@ -756,4 +760,52 @@ func TestConcurrentQueries(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.GreaterOrEqual(t, reads.Load(), int64(wantReads))
+}
+
+// A query gets a fresh cache even when the underlying reader is shared.
+func TestLatestQueriesShareSnapshot(t *testing.T) {
+	db := newDB(t)
+	s := load(t, db, "wasm")
+	set(s, "wasm", "a", "first")
+	set(s, "wasm", "b", "old")
+	commit(t, s)
+	key := s.keysByName["wasm"]
+	set(s, "wasm", "a", "pending")
+	set(s, "wasm", "b", "new")
+	var branches []types.CacheMultiStore
+	for range 50 {
+		branch, err := s.CacheMultiStoreWithVersion(1)
+		require.NoError(t, err)
+		require.Equal(t, "first", string(branch.GetKVStore(key).Get([]byte("a"))))
+		branch.GetKVStore(key).Set([]byte("a"), []byte("private"))
+		branches = append(branches, branch)
+	}
+	require.EqualValues(t, 1, db.Metrics().Snapshots.Count)
+	commit(t, s)
+	requireVersion(t, s, 2, state{"wasm": {"a": "pending", "b": "new"}})
+	for _, branch := range branches {
+		require.Equal(t, "private", string(branch.GetKVStore(key).Get([]byte("a"))))
+		require.Equal(t, "old", string(branch.GetKVStore(key).Get([]byte("b"))))
+		it := branch.GetKVStore(key).Iterator(nil, nil)
+		require.True(t, it.Valid())
+		require.Equal(t, "private", string(it.Value()))
+		require.NoError(t, it.Close())
+	}
+}
+
+func BenchmarkLatestQuery(b *testing.B) {
+	s := load(b, newDB(b), "wasm")
+	set(s, "wasm", "a", "value")
+	commit(b, s)
+	key := s.keysByName["wasm"]
+	b.ReportAllocs()
+	for b.Loop() {
+		branch, err := s.CacheMultiStoreWithVersion(1)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(branch.GetKVStore(key).Get([]byte("a"))) != 5 {
+			b.Fatal("missing value")
+		}
+	}
 }

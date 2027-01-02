@@ -31,12 +31,11 @@ package module
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"sort"
 
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 	"github.com/spf13/cobra"
+	"golang.org/x/exp/maps"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
@@ -59,7 +58,7 @@ type AppModuleBasic interface {
 	GetQueryCmd() *cobra.Command
 }
 
-// HasName allows the module to provide its own name.
+// HasName identifies a module in its manager.
 type HasName interface {
 	Name() string
 }
@@ -578,7 +577,7 @@ func (m *Manager) GetVersionMap() VersionMap {
 
 // ModuleNames returns list of all module names, without any particular order.
 func (m *Manager) ModuleNames() []string {
-	return slices.Collect(maps.Keys(m.Modules))
+	return maps.Keys(m.Modules)
 }
 
 // DefaultMigrationsOrder returns a default migrations order: ascending alphabetical by module name,

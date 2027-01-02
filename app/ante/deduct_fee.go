@@ -14,11 +14,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 )
 
-// DeductFeeDecorator deducts fees from the fee payer, the first signer of the
-// tx. Nibiru has no fee grants, so a tx that names a fee granter is rejected.
-// If the fee payer does not have the funds to pay for the fees, return an
-// InsufficientFunds error. Call next AnteHandler if fees successfully deducted.
-// CONTRACT: Tx must implement FeeTx interface to use DeductFeeDecorator
+// DeductFeeDecorator charges the fee payer. Sponsorship is disabled.
 type DeductFeeDecorator struct {
 	accountKeeper authante.AccountKeeper
 	bankKeeper    types.BankKeeper
@@ -49,6 +45,10 @@ func (anteDec DeductFeeDecorator) AnteHandle(
 		feeTx, ok = tx.(sdk.FeeTx)
 	)
 
+	if ok && !feeTx.FeeGranter().Empty() {
+		return ctx, sdkerrors.ErrInvalidRequest.Wrap("fee grants are not enabled")
+	}
+
 	// Early return in the case of zero gas meter, skipping fee deduction.
 	if isZeroGasMeter(ctx) {
 		newCtx := ctx.WithPriority(priority)
@@ -71,7 +71,7 @@ func (anteDec DeductFeeDecorator) AnteHandle(
 			return ctx, err
 		}
 	}
-	if err := anteDec.checkDeductFee(ctx, tx, fee); err != nil {
+	if err := anteDec.checkDeductFee(ctx, feeTx, fee); err != nil {
 		return ctx, err
 	}
 
@@ -81,21 +81,13 @@ func (anteDec DeductFeeDecorator) AnteHandle(
 
 func (anteDec DeductFeeDecorator) checkDeductFee(
 	ctx sdk.Context,
-	sdkTx sdk.Tx,
+	feeTx sdk.FeeTx,
 	fee sdk.Coins,
 ) error {
-	feeTx, ok := sdkTx.(sdk.FeeTx)
-	if !ok {
-		return sdkioerrors.Wrap(sdkerrors.ErrTxDecode, "Tx must be a FeeTx")
-	}
-
 	if addr := anteDec.accountKeeper.GetModuleAddress(types.FeeCollectorName); addr == nil {
 		return fmt.Errorf("fee collector module account (%s) has not been set", types.FeeCollectorName)
 	}
 
-	if !feeTx.FeeGranter().Empty() {
-		return sdkerrors.ErrInvalidRequest.Wrap("fee grants are not enabled")
-	}
 	deductFeesFrom := feeTx.FeePayer()
 
 	deductFeesFromAcc := anteDec.accountKeeper.GetAccount(ctx, deductFeesFrom)

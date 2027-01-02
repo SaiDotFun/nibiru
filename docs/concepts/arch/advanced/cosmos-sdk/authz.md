@@ -2,8 +2,12 @@
 sidebar_position: 1
 ---
 
-# `x/authz` (Removed)
+# Account Authorizations After Retirement
 
-Nibiru removed the authz module. `MsgGrant`, `MsgRevoke` and `MsgExec` fail,
-and the grant queries return empty results. The protobuf types stay so that
-old transactions decode.
+The former `x/authz` module allowed one account to authorize another to
+execute specific messages. Nibiru rejects grants, revocations and delegated
+execution. The compatibility queries return empty grant lists.
+
+The historical message types remain available to decode past transactions
+and governance proposals. Contract administration and Wasm authorization
+policies are independent of this module.

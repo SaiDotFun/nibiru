@@ -251,7 +251,7 @@ Nibiru's implementation follows the Cosmos SDK model but adds additional safegua
 
 - **Avoid custom mint/burn logic** in downstream modules—use `x/bank` keepers to preserve invariants.  
 - **Audit all send paths** to ensure module accounts cannot receive tokens unintentionally.  
-- **Run the bank invariants** in tests and simulations to catch unexpected supply deltas. The chain no longer runs them: `x/crisis` is removed.
+- **Run the bank invariants** in tests and simulations to catch unexpected supply deltas. A zero-height export still checks them after `x/crisis` retires.
 
 ## Keepers
 
@@ -571,16 +571,16 @@ pagination:
 
 ##### denom-metadata
 
-The `denom-metadata` command allows users to query metadata for coin denominations. A user can query metadata for a single denomination using the `--denom` flag or all denominations without it.
+The `denom-metadata` command queries the metadata of one coin denomination.
 
 ```bash
-nibid query bank denom-metadata [flags]
+nibid query bank denom-metadata [denom] [flags]
 ```
 
 Example:
 
 ```bash
-nibid query bank denom-metadata --denom unibi
+nibid query bank denom-metadata unibi
 ```
 
 Example Output:
@@ -596,6 +596,20 @@ metadata:
   display: unibi
   name: SimApp Token
   symbol: STK
+```
+
+##### denoms-metadata
+
+The `denoms-metadata` command lists the metadata of all coin denominations, 100 per page by default. Pass `next_key` from a response as `--page-key` to get the next page.
+
+```bash
+nibid query bank denoms-metadata [flags]
+```
+
+Example:
+
+```bash
+nibid query bank denoms-metadata --limit 20
 ```
 
 ##### total

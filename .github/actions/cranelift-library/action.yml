@@ -1,0 +1,67 @@
+name: Load the Cranelift library
+description: >-
+  Puts libwasmvm with Cranelift into lib/wasmvm/internal/api for Go tests on
+  Linux. Downloads the one that main built from the same inputs, or builds it.
+  The job needs the permission `actions: read`.
+runs:
+  using: composite
+  steps:
+    # The runner image is an input because the library links its C library.
+    - name: Name the library by its inputs
+      id: inputs
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Fails if a path is missing, so a moved input cannot drop out.
+        inputs="$(git rev-parse \
+          HEAD:Cargo.toml HEAD:rust-toolchain.toml \
+          HEAD:lib/cosmwasm-vm HEAD:lib/nibiru-std HEAD:lib/nibiru-std-derive HEAD:lib/wasmer \
+          HEAD:lib/wasmvm/libwasmvm HEAD:lib/wasmvm/justfile \
+          HEAD:.github/actions/cranelift-library/action.yml)"
+        echo "name=core-test-libwasmvm-cranelift-${ImageOS:?}-$(uname -m)-$(sha256sum <<<"$inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+    # Daily runs and tags always build it. The daily build then replaces the
+    # saved library, so changes in the runner image arrive within a day.
+    - name: Reuse the library that main built from the same inputs
+      id: library
+      if: github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: >-
+        python3 contrib/scripts/wasmvm-reuse-library.py
+        "${{ steps.inputs.outputs.name }}" artifacts/cranelift >> "$GITHUB_OUTPUT"
+
+    - uses: dtolnay/rust-toolchain@1.95.0
+      if: steps.library.outputs.reused != 'true'
+    - uses: taiki-e/install-action@just
+      if: steps.library.outputs.reused != 'true'
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.library.outputs.reused != 'true'
+      with:
+        workspaces: lib/wasmvm/libwasmvm -> target
+        shared-key: nibiru-core-test-cranelift
+        cache-bin: "false"
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Build the library
+      if: steps.library.outputs.reused != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        just wasmvm build-rust --features cranelift
+        mkdir -p artifacts/cranelift
+        cp "lib/wasmvm/internal/api/libwasmvm.$(uname -m).so" artifacts/cranelift/
+        (cd artifacts/cranelift && sha256sum -- *.so > checksums.txt && cat checksums.txt)
+    - name: Save the library for later runs
+      if: github.ref == 'refs/heads/main' && steps.library.outputs.reused != 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.inputs.outputs.name }}
+        path: artifacts/cranelift
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 30
+
+    - name: Install the library for the Go tests
+      shell: bash
+      run: cp artifacts/cranelift/*.so lib/wasmvm/internal/api/

@@ -17,7 +17,7 @@ import (
 )
 
 func TestP256Precompile_SuccessAndFailure(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	priv := staticP256Key()
 	msgHash := sha256.Sum256([]byte("nibiru-p256-precompile"))
@@ -63,7 +63,7 @@ func TestP256Precompile_SuccessAndFailure(t *testing.T) {
 }
 
 func TestP256Precompile_InvalidLength(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	evmObj, _ := deps.NewEVM()
 
 	_, err := deps.EvmKeeper.CallContract(

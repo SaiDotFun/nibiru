@@ -12,15 +12,14 @@ import (
 
 var Upgrade2_25_0 = Upgrade{UpgradeName: "v2.25.0", Handler: Handler_v2_25{}}
 
-// Handler_v2_25 runs module migrations and records the message validation
-// upgrade height. The v2.25.0 release also cleared x/devgas state; this
-// binary has no devgas store, so it refuses state that still needs that step.
+// Handler_v2_25 runs module migrations, records the message validation upgrade
+// height, and rejects legacy state that still requires devgas cleanup.
 type Handler_v2_25 struct{}
 
 var _ HandlerImpl = Handler_v2_25{}
 
 // Handler propagates errors and panics so a failed state write aborts the block.
-func (h Handler_v2_25) Handler(mm *module.Manager, cfg module.Configurator, nibiru *keepers.PublicKeepers) upgradetypes.UpgradeHandler {
+func (Handler_v2_25) Handler(mm *module.Manager, cfg module.Configurator, nibiru *keepers.PublicKeepers) upgradetypes.UpgradeHandler {
 	return func(ctx sdk.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 		if _, legacy := fromVM["devgas"]; legacy {
 			return nil, fmt.Errorf("v2.25.0 requires a binary with the devgas store")

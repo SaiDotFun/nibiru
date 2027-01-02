@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
-	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/suite"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+
+	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"

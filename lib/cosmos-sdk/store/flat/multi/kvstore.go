@@ -20,6 +20,14 @@ var (
 type view struct {
 	name   string
 	reader func() flat.Reader
+	fail   func(error) // panics; nil means panic(err)
+}
+
+func (v *view) failRead(err error) {
+	if v.fail != nil {
+		v.fail(err)
+	}
+	panic(err)
 }
 
 func (v *view) GetStoreType() types.StoreType { return types.StoreTypeIAVL }
@@ -28,7 +36,7 @@ func (v *view) Get(key []byte) []byte {
 	types.AssertValidKey(key)
 	value, err := v.reader().Get(v.name, key)
 	if err != nil {
-		panic(err)
+		v.failRead(err)
 	}
 	if !value.Present {
 		return nil
@@ -57,9 +65,9 @@ func (v *view) iterator(start, end []byte, reverse bool) types.Iterator {
 	r := v.reader()
 	it, err := r.Iterator(v.name, start, end, reverse)
 	if err != nil {
-		panic(err)
+		v.failRead(err)
 	}
-	return &iterator{Iterator: it, start: start, end: end}
+	return &iterator{Iterator: it, start: start, end: end, fail: v.failRead}
 }
 
 func (v *view) CacheWrap() types.CacheWrap { return cachekv.NewStore(v) }
@@ -73,6 +81,7 @@ func (v *view) CacheWrapWithTrace(w io.Writer, tc types.TraceContext) types.Cach
 type iterator struct {
 	flat.Iterator
 	start, end []byte
+	fail       func(error)
 }
 
 func (it *iterator) Domain() (start, end []byte) { return it.start, it.end }
@@ -82,7 +91,7 @@ func (it *iterator) Valid() bool {
 		return true
 	}
 	if err := it.Error(); err != nil {
-		panic(err)
+		it.fail(err)
 	}
 	return false
 }
@@ -117,7 +126,7 @@ type workingStore struct {
 
 func newWorkingStore(multi *Store, name string) *workingStore {
 	return &workingStore{
-		view:  view{name: name, reader: func() flat.Reader { return multi.block.Load() }},
+		view:  view{name: name, reader: func() flat.Reader { return multi.block.Load() }, fail: multi.failRead},
 		multi: multi,
 	}
 }

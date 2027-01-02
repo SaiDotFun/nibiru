@@ -12,5 +12,6 @@ Module `devgas` is retired. It paid a contract's deployer a share of the gas
 fees on transactions that called the contract. Zero-gas transactions pay no
 fee, so there is nothing to share.
 
-The module is removed from the node: no messages, queries, CLI, or REST
-endpoints remain. Its protobuf types stay so that old transactions decode.
+The retirement upgrade removes the store, CLI commands and RPC endpoints.
+Use a node with the historical binary and state to query earlier heights.
+New nodes still decode devgas messages in old transactions and proposals.

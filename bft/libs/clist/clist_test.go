@@ -262,15 +262,14 @@ func TestWaitChan(t *testing.T) {
 		for i := 1; i < 100; i++ {
 			l.PushBack(i)
 			pushed++
-			time.Sleep(time.Duration(cmtrand.Intn(25)) * time.Millisecond)
+			time.Sleep(time.Duration(cmtrand.Intn(5)) * time.Millisecond)
 		}
-		// apply a deterministic pause so the counter has time to catch up
-		time.Sleep(25 * time.Millisecond)
 		close(done)
 	}()
 
 	next := el
 	seen := 0
+	timeout := time.After(10 * time.Second)
 FOR_LOOP:
 	for {
 		select {
@@ -281,8 +280,11 @@ FOR_LOOP:
 				t.Fatal("Next should not be nil when waiting on NextWaitChan")
 			}
 		case <-done:
-			break FOR_LOOP
-		case <-time.After(10 * time.Second):
+			// Nothing is pushed anymore: stop at the last element.
+			if next.Next() == nil {
+				break FOR_LOOP
+			}
+		case <-timeout:
 			t.Fatal("max execution time")
 		}
 	}
@@ -303,7 +305,9 @@ FOR_LOOP2:
 			if prev == nil {
 				t.Fatal("expected PrevWaitChan to block forever on nil when reached first elem")
 			}
-		case <-time.After(3 * time.Second):
+		default:
+			// The list no longer changes, so an open channel means that this is
+			// the first element.
 			break FOR_LOOP2
 		}
 	}

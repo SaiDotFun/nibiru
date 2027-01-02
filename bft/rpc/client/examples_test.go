@@ -17,7 +17,7 @@ import (
 func ExampleHTTP_simple() {
 	// Start a CometBFT node (and kvstore) in the background to test against
 	app := kvstore.NewInMemoryApplication()
-	node := rpctest.StartTendermint(app, rpctest.SuppressStdout, rpctest.RecreateConfig)
+	node := startNode(app, rpctest.SuppressStdout)
 	defer rpctest.StopTendermint(node)
 
 	// Create our RPC client
@@ -70,7 +70,7 @@ func ExampleHTTP_simple() {
 func ExampleHTTP_batching() {
 	// Start a CometBFT node (and kvstore) in the background to test against
 	app := kvstore.NewInMemoryApplication()
-	node := rpctest.StartTendermint(app, rpctest.SuppressStdout, rpctest.RecreateConfig)
+	node := startNode(app, rpctest.SuppressStdout)
 
 	// Create our RPC client
 	rpcAddr := rpctest.GetConfig().RPC.ListenAddress
@@ -151,7 +151,7 @@ func ExampleHTTP_maxBatchSize() {
 func exampleHTTPMaxBatchSize() error {
 	// Start a CometBFT node (and kvstore) in the background to test against
 	app := kvstore.NewInMemoryApplication()
-	node := rpctest.StartTendermint(app, rpctest.RecreateConfig, rpctest.SuppressStdout, rpctest.MaxReqBatchSize)
+	node := startNode(app, rpctest.SuppressStdout, rpctest.MaxReqBatchSize)
 	defer rpctest.StopTendermint(node)
 
 	// Change the max_request_batch_size

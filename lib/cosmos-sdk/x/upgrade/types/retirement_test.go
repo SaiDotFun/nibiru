@@ -143,6 +143,11 @@ func TestRetiredStoreLayoutBoundary(t *testing.T) {
 	first := ms.Commit()
 	require.NoError(t, ms.LoadLatestVersionAndUpgrade(&storetypes.StoreUpgrades{Deleted: []string{"transfer"}}))
 	second := ms.Commit()
+	exporter := rootmulti.NewStore(db, log.NewNopLogger())
+	exporter.MountStoreWithDB(bank, storetypes.StoreTypeIAVL, nil)
+	require.ErrorContains(t, exporter.LoadVersion(1), "store layout mismatch")
+	require.NoError(t, exporter.LoadVersion(2))
+	require.Equal(t, second, exporter.LastCommitID())
 	var out bytes.Buffer
 	require.ErrorContains(t, ms.Snapshot(1, protoio.NewDelimitedWriter(&out)), "store layout mismatch")
 	require.Zero(t, out.Len())

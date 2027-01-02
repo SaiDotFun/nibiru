@@ -269,3 +269,63 @@ fn matches_the_go_module_on_random_votes() {
         }
     }
 }
+
+#[test]
+fn validator_weights_are_compact_between_pages() {
+    let mut deps = mock_dependencies();
+    deps.querier.update_wasm(|query| {
+        SystemResult::Ok(ContractResult::Ok(answer(query, 100).unwrap()))
+    });
+    let staking = Addr::unchecked("staking");
+    let mut tally = Tally::start(&deps.as_ref().querier, &staking, 1).unwrap();
+    let voter = tally.validators[0].account.clone();
+    let vote = Vote {
+        options: vec![
+            WeightedVoteOption {
+                option: VoteOption::Yes,
+                weight: "+.5".into(),
+            },
+            WeightedVoteOption {
+                option: VoteOption::No,
+                weight: "0000.500".into(),
+            },
+        ],
+        metadata: String::new(),
+    };
+    for account in [&voter, &Addr::unchecked("z")] {
+        VOTES.save(&mut deps.storage, (1, account), &vote).unwrap();
+    }
+    assert!(!tally.count(deps.as_ref(), &staking, 1, 1).unwrap());
+    let saved = &tally.validators[0].vote;
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().all(|option| option.weight == "0.5"));
+    assert_eq!(VOTES.load(&deps.storage, (1, &voter)).unwrap(), vote);
+}
+
+#[test]
+fn positive_weights_match_sdk_legacy_dec() {
+    // LegacyNewDecFromStr in cosmossdk.io/math v1.5.3.
+    for (text, expected) in [
+        ("--1", "1"),
+        ("--0.5", "0.5"),
+        ("--.5", "0.5"),
+        ("+.5", "0.5"),
+        ("+0.5", "0.5"),
+        ("000.500", "0.5"),
+        ("0.000000000000000001", "0.000000000000000001"),
+    ] {
+        assert_eq!(parse_dec(text).unwrap(), dec(expected), "{text}");
+    }
+    for text in [
+        "++1",
+        "0.+5",
+        ".5",
+        "1.",
+        "1.0.0",
+        "---1",
+        "--+1",
+        "0.0000000000000000001",
+    ] {
+        assert!(parse_dec(text).is_err(), "{text}");
+    }
+}

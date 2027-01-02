@@ -1,9 +1,9 @@
-# devgas
+# Historical devgas messages
 
-Module `x/devgas` is removed. It paid a contract's deployer a share of the gas
-fees on transactions that called the contract. The `v2.25.0` upgrade deleted
-its fee shares and turned it off.
+The retirement upgrade detaches the store. The remaining types decode old
+transactions, their responses, events and governance proposals. In particular,
+`MsgUpdateParams` imports `ModuleParams` from the genesis schema. Keep the
+original type URLs, field numbers and Amino names.
 
-Only package `types` remains, so transactions in old blocks still decode. No
-handler, query service, or CLI serves these messages. The empty `devgas` store
-is deleted by the guarded store retirement in `app/upgrades/retirement.go`.
+There is no runnable devgas module here. Use the matching historical binary
+for a database that still needs the v2.25 fee-share cleanup.

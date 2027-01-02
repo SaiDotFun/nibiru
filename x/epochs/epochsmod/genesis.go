@@ -21,12 +21,8 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState epochs.GenesisState)
 	return
 }
 
-// ExportGenesis returns the module's exported genesis. Once x-epochs is
-// active its schedules travel in the Wasm genesis instead.
+// ExportGenesis returns the capability module's exported genesis.
 func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *epochs.GenesisState {
-	if _, active := k.ContractAddr(ctx); active {
-		return &epochs.GenesisState{}
-	}
 	return &epochs.GenesisState{
 		Epochs: k.AllEpochInfos(ctx),
 	}

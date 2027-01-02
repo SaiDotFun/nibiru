@@ -13,9 +13,6 @@ import (
 
 // GetEpochInfo returns epoch info by identifier.
 func (k Keeper) GetEpochInfo(ctx sdk.Context, identifier string) (epoch epochs.EpochInfo, err error) {
-	if addr, active := k.ContractAddr(ctx); active {
-		return k.contractEpoch(ctx, addr, identifier)
-	}
 	epoch, err = k.Epochs.Get(ctx, identifier)
 	if err != nil {
 		err = fmt.Errorf("epoch with identifier %s not found", identifier)
@@ -27,7 +24,7 @@ func (k Keeper) GetEpochInfo(ctx sdk.Context, identifier string) (epoch epochs.E
 
 // EpochExists checks if the epoch exists
 func (k Keeper) EpochExists(ctx sdk.Context, identifier string) bool {
-	_, err := k.GetEpochInfo(ctx, identifier)
+	_, err := k.Epochs.Get(ctx, identifier)
 	return err == nil
 }
 
@@ -81,16 +78,8 @@ func (k Keeper) IterateEpochInfo(
 	}
 }
 
-// AllEpochInfos returns every schedule in identifier order, from the contract
-// once it is active.
+// AllEpochInfos iterate through epochs to return all epochs info.
 func (k Keeper) AllEpochInfos(ctx sdk.Context) []epochs.EpochInfo {
-	if addr, active := k.ContractAddr(ctx); active {
-		infos, err := k.contractEpochs(ctx, addr)
-		if err != nil {
-			panic(err)
-		}
-		return infos
-	}
 	var infos []epochs.EpochInfo
 	k.IterateEpochInfo(ctx, func(index int64, epochInfo epochs.EpochInfo) (stop bool) {
 		infos = append(infos, epochInfo)

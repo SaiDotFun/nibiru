@@ -1,6 +1,8 @@
 package app
 
 import (
+	"github.com/NibiruChain/nibiru/v2/app/ibclegacy"
+	"github.com/NibiruChain/nibiru/v2/app/ibclegacy/transfer"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
@@ -9,7 +11,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
-
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
@@ -41,21 +42,23 @@ func MakeEncodingConfig() EncodingConfig {
 	std.RegisterInterfaces(encodingConfig.InterfaceRegistry)
 	ModuleBasics.RegisterLegacyAminoCodec(encodingConfig.Amino)
 	ModuleBasics.RegisterInterfaces(encodingConfig.InterfaceRegistry)
-	RegisterRetiredTypes(encodingConfig.Amino, encodingConfig.InterfaceRegistry)
+	RegisterRetiredTypes(encodingConfig.InterfaceRegistry, encodingConfig.Amino)
 	return encodingConfig
 }
 
-// RegisterRetiredTypes registers the messages of removed modules (authz,
-// feegrant, devgas, crisis and the native oracle) so transactions in old blocks still decode. No handler runs them.
-func RegisterRetiredTypes(amino *codec.LegacyAmino, registry types.InterfaceRegistry) {
-	authz.RegisterLegacyAminoCodec(amino)
+// RegisterRetiredTypes keeps historical transactions, accounts and proposals
+// decodable after the corresponding keepers have been removed.
+func RegisterRetiredTypes(registry types.InterfaceRegistry, amino *codec.LegacyAmino) {
+	ibclegacy.RegisterInterfaces(registry)
+	amino.RegisterConcrete(&transfer.MsgTransfer{}, "cosmos-sdk/MsgTransfer", nil)
 	authz.RegisterInterfaces(registry)
-	feegrant.RegisterLegacyAminoCodec(amino)
+	authz.RegisterLegacyAminoCodec(amino)
 	feegrant.RegisterInterfaces(registry)
-	devgastypes.RegisterLegacyAminoCodec(amino)
+	feegrant.RegisterLegacyAminoCodec(amino)
 	devgastypes.RegisterInterfaces(registry)
-	crisistypes.RegisterLegacyAminoCodec(amino)
+	devgastypes.RegisterLegacyAminoCodec(amino)
 	crisistypes.RegisterInterfaces(registry)
-	oracletypes.RegisterLegacyAminoCodec(amino)
+	crisistypes.RegisterLegacyAminoCodec(amino)
 	oracletypes.RegisterInterfaces(registry)
+	oracletypes.RegisterLegacyAminoCodec(amino)
 }

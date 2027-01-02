@@ -60,6 +60,8 @@ type Store struct {
 
 	// block holds the writes since the loaded height, on a reader pinned there.
 	block atomic.Pointer[delta.Block]
+	// readFailure is the first failed read of the working state.
+	readFailure atomic.Pointer[error]
 	// summaries are those of the loaded height.
 	summaries map[string]lthash.Summary
 	// prepared is the result of the last prepare call.
@@ -72,6 +74,8 @@ type Store struct {
 
 	mu             sync.RWMutex // guards the fields below
 	stores         map[types.StoreKey]types.CommitKVStore
+	snapshotHeader snapshotHeader
+	latest         flat.Reader       // immutable reader shared with the working block at the tip
 	lastCommitInfo *types.CommitInfo // nil until loaded
 	source         types.CommitID    // IAVL's last commit, or zero
 
@@ -200,6 +204,22 @@ func (s *Store) CacheWrapWithTrace(io.Writer, types.TraceContext) types.CacheWra
 	return s.CacheWrap()
 }
 
+// failRead panics, as a store does on a failed read, and records the failure for
+// TakeReadFailure, because callers can recover the panic.
+func (s *Store) failRead(err error) {
+	s.readFailure.CompareAndSwap(nil, &err)
+	panic(err)
+}
+
+// TakeReadFailure returns the first failed read of the working state since the
+// last call, or nil. Reads of past heights are not recorded.
+func (s *Store) TakeReadFailure() error {
+	if err := s.readFailure.Swap(nil); err != nil {
+		return *err
+	}
+	return nil
+}
+
 // CacheMultiStore branches the working state.
 func (s *Store) CacheMultiStore() types.CacheMultiStore {
 	return s.branch(func(_ types.StoreKey, store types.KVStore) types.KVStore { return store })
@@ -208,9 +228,19 @@ func (s *Store) CacheMultiStore() types.CacheMultiStore {
 // CacheMultiStoreWithVersion branches the state at the end of a committed
 // height. Transient and memory stores have no history and stay current.
 func (s *Store) CacheMultiStoreWithVersion(version int64) (types.CacheMultiStore, error) {
-	reader, err := s.readers.pin(s.db, version)
-	if err != nil {
-		return nil, err
+	// The working block already pins this version. Retain only its
+	// immutable base so queries never see uncommitted writes.
+	s.mu.RLock()
+	reader := s.latest
+	s.mu.RUnlock()
+	if reader == nil || reader.Height() != version {
+		pinned, err := s.readers.pin(s.db, version)
+		if err != nil {
+			return nil, err
+		}
+		reader = pinned
+	} else if s.readers.isClosed() {
+		return nil, errClosed
 	}
 	return s.branch(func(key types.StoreKey, store types.KVStore) types.KVStore {
 		if store.GetStoreType() != types.StoreTypeIAVL {
@@ -254,7 +284,7 @@ func (s *Store) prepare() *prepared {
 	version := s.nextVersion()
 	net, err := s.block.Load().Prepare(version)
 	if err != nil {
-		panic(err)
+		s.failRead(err)
 	}
 	if s.prepared != nil && sameDelta(s.prepared.delta, net) {
 		return s.prepared
@@ -353,6 +383,10 @@ func (s *Store) Commit() types.CommitID {
 		}
 	}
 	s.block.Store(delta.NewBlock(reader))
+	s.latest = nil
+	if version == s.tip {
+		s.latest = reader
+	}
 	s.summaries, s.prepared, s.removed = p.summaries, nil, nil
 	s.lastCommitInfo = &info
 	s.mu.Unlock()
@@ -373,6 +407,14 @@ func (s *Store) write(p *prepared, info *types.CommitInfo) error {
 	}
 	if err := putLive(batch, p.delta.Stores, p.summaries); err != nil {
 		return err
+	}
+	// Retire the summaries in the same batch as the records. Empty
+	// imported stores have a summary even when there is no delta.
+	for name := range s.removed {
+		if err := batch.Delete(flat.SummaryKey(name), nil); err != nil {
+			return err
+		}
+		delete(p.summaries, name)
 	}
 	if err := putCommitInfo(batch, info); err != nil {
 		return err
@@ -708,4 +750,10 @@ func newMemoryStore(typ types.StoreType) types.CommitKVStore {
 		return transient.NewStore()
 	}
 	return mem.NewStore()
+}
+
+// RetainReplayBlocks holds all blocks while comparison is pending.
+func (s *Store) RetainReplayBlocks() bool {
+	pending, err := prune.PendingComparison(s.db)
+	return err != nil || pending != 0
 }

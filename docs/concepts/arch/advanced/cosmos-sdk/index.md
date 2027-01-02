@@ -3,13 +3,14 @@
 | Module       | Description                                                                                                                  |
 | --- | --- |
 | [x/auth](./auth.md)         | Manages accounts and their authentication, enabling secure user interactions with the Nibiru blockchain.                     |
-| [x/authz](./authz.md)        | Removed. Its messages fail; the types stay so old transactions decode.                                                       |
+| [x/authz](./authz.md)        | Retired. Historical authorizations remain readable.                       |
 | [x/bank](./bank.md)         | Facilitates token transfers between accounts and tracks account balances for various denominations.                          |
 | [x/capability](./capability.md)   | Provides a framework for managing capabilities and secure access to resources within the Nibiru ecosystem.                   |
 | [x/consensus](./consensus.md)    | Functionality to modify CometBFT's ABCI consensus params.         |
 | [x/crisis](./crisis.md)       | Removed. Its message fails; the types stay so old transactions decode.                                                       |
 | [x/distribution](./distribution.md) | Manages the distribution of rewards, including staking rewards and transaction fees, to validators and delegators.           |
 | [x/evidence](./evidence.md)     | Handles evidence of misbehavior committed by validators, ensuring the integrity and security of the Nibiru network.         |
+| [x/feegrant](./feegrant.md)     | Retired. Clients must omit the fee granter.               |
 | [x/gov](./gov.md)          | Enables decentralized governance and decision-making on the Nibiru network through proposals and voting.                     |
 | [x/group](./group.md)        | Provides tools for managing groups of accounts and their permissions within the Nibiru ecosystem.                            |
 | [x/mint](./mint.md)         | Controls the minting of new tokens and regulates the token supply in the Nibiru network.                                     |

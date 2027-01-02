@@ -256,6 +256,30 @@ func TestReplay(t *testing.T) {
 		require.Equal(t, tip, r.Shadow.App.LastBlockHeight())
 	})
 
+	t.Run("flat store matches IAVL across a restart", func(t *testing.T) {
+		iavlHome, flatHome, iavlDB := t.TempDir(), t.TempDir(), dbm.NewMemDB()
+		for _, to := range []int64{3, tip} {
+			flat, closeFlat, err := openFlat(flatHome, log.NewNopLogger())
+			require.NoError(t, err)
+			r := Replay{
+				Chain: chain, Logger: log.NewNopLogger(), ScanEvery: 1,
+				IAVL: openSide("iavl", iavlHome, testChainID, iavlDB),
+				Shadow: openSide("flat", flatHome, testChainID, dbm.NewMemDB(),
+					func(b *baseapp.BaseApp) { b.SetCMS(flat) }),
+			}
+			if to == 3 {
+				for _, side := range []*Side{r.IAVL, r.Shadow} {
+					_, err := InitChain(side, genesis)
+					require.NoError(t, err)
+				}
+			}
+			require.NoError(t, r.Run(to))
+			require.Equal(t, to, r.Shadow.App.LastBlockHeight())
+			require.NotEqual(t, r.IAVL.App.LastCommitID().Hash, r.Shadow.App.LastCommitID().Hash)
+			require.NoError(t, closeFlat())
+		}
+	})
+
 	t.Run("a side that is behind catches up", func(t *testing.T) {
 		r := newReplay(t, &faultyStore{})
 		for height := int64(1); height <= 3; height++ {
@@ -295,6 +319,19 @@ func TestReplay(t *testing.T) {
 		r := newReplay(t, &faultyStore{})
 		r.Chain.Tip.AppHash = []byte("other")
 		requireDivergence(t, r.Run(tip), tip, "recorded app hash")
+	})
+
+	t.Run("chain that switched to the flat store", func(t *testing.T) {
+		// Both apps give IAVL hashes. Only the second one is compared with the
+		// recorded hashes from the switch on.
+		r := newReplay(t, &faultyStore{})
+		r.FlatFrom = tip
+		require.NoError(t, r.Run(tip))
+
+		r = newReplay(t, &faultyStore{})
+		r.FlatFrom = tip
+		r.Chain.Tip.AppHash = []byte("other")
+		requireDivergence(t, r.Run(tip), tip, "shadow and recorded app hash")
 	})
 
 	t.Run("target above the recording", func(t *testing.T) {

@@ -221,7 +221,7 @@ func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, 
 		role = h.keeper.xRoleNoGas(ctx, actor)
 	}
 	if role == "" {
-		return nil, nil, DispatchXMessage(ctx, actor, msg.Custom)
+		return h.next.DispatchMsg(ctx, actor, port, msg)
 	}
 	if handler, ok := h.handlers[role]; ok && !isXOperation(msg.Custom) {
 		events := sdk.NewEventManager()

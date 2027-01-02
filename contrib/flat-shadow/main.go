@@ -25,7 +25,7 @@ import (
 
 type config struct {
 	blocks, iavl, shadow, backend string
-	to, scanEvery                 int64
+	to, scanEvery, flatFrom       int64
 	control                       bool
 }
 
@@ -37,6 +37,7 @@ func main() {
 	flag.StringVar(&c.backend, "backend", "pebbledb", "database engine of the block, state and IAVL databases")
 	flag.Int64Var(&c.to, "to", 0, "last height to replay; 0 means the recorded tip")
 	flag.Int64Var(&c.scanEvery, "scan-every", 0, "also compare the whole state every N blocks")
+	flag.Int64Var(&c.flatFrom, "flat-from", 0, "first height the chain committed on the flat store; from there the second app must match its app hashes")
 	flag.BoolVar(&c.control, "control", false, "run the second app on IAVL too, to rule out differences the store did not cause")
 	flag.Parse()
 	if c.blocks == "" || c.iavl == "" || c.shadow == "" || flag.NArg() != 0 {
@@ -127,7 +128,7 @@ func run(c config) (err error) {
 	}
 	err = Replay{
 		Chain: chain, IAVL: iavl, Shadow: shadow,
-		SameHash: c.control, ScanEvery: c.scanEvery, Logger: logger,
+		SameHash: c.control, FlatFrom: c.flatFrom, ScanEvery: c.scanEvery, Logger: logger,
 	}.Run(to)
 	if err != nil {
 		return err

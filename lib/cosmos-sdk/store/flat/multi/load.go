@@ -82,6 +82,14 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	var sourceID types.CommitID
 	if source != nil {
 		sourceID = source.CommitID()
+	} else {
+		joined, err := getHeight(s.db, RestoredKey())
+		if err != nil {
+			return err
+		}
+		if joined > tip {
+			return fmt.Errorf("snapshot height %d exceeds tip %d", joined, tip)
+		}
 	}
 	summaries, err := s.summariesAt(info, tip, sourceID.Version)
 	if err != nil {
@@ -128,6 +136,10 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 		}
 	}
 	s.block.Store(block)
+	s.latest = nil
+	if version > 0 && version == tip {
+		s.latest = reader
+	}
 	s.summaries, s.prepared, s.removed = summaries, nil, removed
 	s.source, s.tip, s.lastCommitInfo = sourceID, tip, info
 	return nil
@@ -394,6 +406,9 @@ func (s *Store) rollBackBlock(height int64, summaries map[string]lthash.Summary)
 				return err
 			}
 		}
+	}
+	if err := batch.Delete(prune.AuditCursorKey(), nil); err != nil {
+		return err
 	}
 	if err := batch.Delete(history.CommitInfoKey(height), nil); err != nil {
 		return err
