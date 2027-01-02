@@ -17,9 +17,6 @@ package evmstate
 // along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
 
 import (
-	"encoding/json"
-	"fmt"
-
 	gethcommon "github.com/ethereum/go-ethereum/common"
 
 	"github.com/NibiruChain/nibiru/v2/x/nutil/set"
@@ -35,46 +32,49 @@ import (
 //   - map[addr] -> slots       => address + N slots
 type accessList map[gethcommon.Address]set.Set[gethcommon.Hash]
 
-var (
-	_ json.Marshaler   = (*accessList)(nil)
-	_ json.Unmarshaler = (*accessList)(nil)
-)
-
-func (al accessList) MarshalJSON() (bz []byte, err error) {
-	accessTupleJson := make(map[gethcommon.Address][]gethcommon.Hash)
-	if len(al) == 0 {
-		return json.Marshal(accessTupleJson)
-	}
-	for addr, slotset := range al {
-		accessTupleJson[addr] = slotset.ToSlice()
-	}
-	return json.Marshal(accessTupleJson)
+// accessState is the access list of a transaction, and a log of what was added
+// to it so that a revert can take it back.
+type accessState struct {
+	list accessList
+	log  []accessEntry
+	// marks holds the length of the log at each snapshot.
+	marks []int
 }
 
-func (al *accessList) UnmarshalJSON(bz []byte) (err error) {
-	var accessTupleJson map[gethcommon.Address][]gethcommon.Hash
-	if err := json.Unmarshal(bz, &accessTupleJson); err != nil {
-		return fmt.Errorf("accessList error: %w", err)
+type accessEntry struct {
+	addr      gethcommon.Address
+	slot      gethcommon.Hash
+	addrAdded bool
+	slotAdded bool
+}
+
+func (a *accessState) add(e accessEntry) {
+	if e.addrAdded || e.slotAdded {
+		a.log = append(a.log, e)
 	}
-	if *al == nil {
-		*al = make(accessList) // Safe: initializes if nil
+}
+
+func (a *accessState) snapshot() { a.marks = append(a.marks, len(a.log)) }
+
+func (a *accessState) revert(revid int) {
+	n := a.marks[revid]
+	a.marks = a.marks[:revid]
+	for i := len(a.log) - 1; i >= n; i-- {
+		if e := a.log[i]; e.addrAdded {
+			delete(a.list, e.addr)
+		} else {
+			a.list[e.addr].Remove(e.slot)
+		}
 	}
-	for addr, slots := range accessTupleJson {
-		(*al)[addr] = set.New(slots...) // Safe: set.New handles empty slices
-	}
-	return nil
+	a.log = a.log[:n]
 }
 
 // AddAddressToAccessList adds the given address to the access list. This
 // operation is safe to perform even if the ccess list fork is not active yet.
 // This function implements the [vm.StateDB] interface.
 func (s *SDB) AddAddressToAccessList(addr gethcommon.Address) {
-	al := s.getAccessList()
-	defer s.setAccessList(al)
-	if _, addrOk := al[addr]; addrOk {
-		return
-	}
-	al[addr] = set.New[gethcommon.Hash]()
+	added := s.access.list.AddAddress(addr)
+	s.access.add(accessEntry{addr: addr, addrAdded: added})
 }
 
 // AddSlotToAccessList adds the given (address, slot)-tuple to the access list.
@@ -82,52 +82,13 @@ func (s *SDB) AddAddressToAccessList(addr gethcommon.Address) {
 // yet.
 // This function implements the [vm.StateDB] interface.
 func (s *SDB) AddSlotToAccessList(addr gethcommon.Address, slot gethcommon.Hash) {
-	al := s.getAccessList()
-	_, _ = al.AddSlot(addr, slot)
-	s.setAccessList(al)
-}
-
-func (s *SDB) getAccessList() accessList {
-	accessListBz := func() []byte {
-		if len(s.localState.accessList) > 0 {
-			return s.localState.accessList
-		}
-		for i := len(s.savedStates) - 1; i >= 0; i-- {
-			bz := s.savedStates[i].accessList
-			if len(bz) > 0 {
-				return bz
-			}
-		}
-		return nil
-	}()
-	if len(accessListBz) == 0 {
-		return make(accessList)
-	}
-	var al accessList
-	if err := json.Unmarshal(accessListBz, &al); err != nil {
-		// Safe: Since [accessList] has only private access, we guard against
-		// malformatted data and verified that's the case with tests. This panic
-		// should be logically impossible.
-		panic(err)
-	}
-	return al
-}
-
-func (s *SDB) setAccessList(al accessList) {
-	accessListBz, err := al.MarshalJSON()
-	if err != nil {
-		// Safe: Since [accessList] has only private access, we guard against
-		// malformatted data and verified that's the case with tests. This panic
-		// should be logically impossible.
-		panic(err)
-	}
-	s.localState.accessList = accessListBz
+	addrAdded, slotAdded := s.access.list.AddSlot(addr, slot)
+	s.access.add(accessEntry{addr: addr, slot: slot, addrAdded: addrAdded, slotAdded: slotAdded})
 }
 
 // AddressInAccessList returns true if the given address is in the access list.
 func (s *SDB) AddressInAccessList(addr gethcommon.Address) bool {
-	al := s.getAccessList()
-	_, ok := al[addr]
+	_, ok := s.access.list[addr]
 	return ok
 }
 
@@ -138,17 +99,8 @@ func (s *SDB) AddressInAccessList(addr gethcommon.Address) bool {
 func (s *SDB) SlotInAccessList(
 	addr gethcommon.Address, slot gethcommon.Hash,
 ) (addrPresent bool, slotPresent bool) {
-	al := s.getAccessList()
-	slotSet, ok := al[addr]
-	if !ok {
-		// no such address (and hence zero slots)
-		return false, false
-	}
-	if slotSet.Len() == 0 {
-		// address yes, but no slots
-		return true, false
-	}
-	return true, slotSet.Has(slot)
+	slots, addrPresent := s.access.list[addr]
+	return addrPresent, slots.Has(slot)
 }
 
 // AddAddress adds an address to the access list, and returns 'true' if the operation
@@ -185,24 +137,4 @@ func (al accessList) AddSlot(
 	}
 	// No changes required
 	return false, false
-}
-
-// Equals returns true if the two access lists are equal. This
-// function is for testing purposes.
-func (al accessList) Equals(other accessList) (
-	isEqual bool, inequalityReason string,
-) {
-	if len(al) != len(other) {
-		return false, "mismatch in number of keys"
-	}
-	for addr, list := range al {
-		listOther, ok := other[addr]
-		if !ok {
-			return false, fmt.Sprintf("other has missing key { addr: %s }", addr)
-		}
-		if !listOther.Equals(list) {
-			return false, fmt.Sprintf("slots mismatch for key { addr: %s }", addr)
-		}
-	}
-	return true, ""
 }
