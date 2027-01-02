@@ -6,15 +6,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
-	clienttestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/testutil"
 	tx2 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	typestx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	signing2 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/migrations/legacytx"
@@ -67,15 +64,9 @@ type TestSuite struct {
 }
 
 func (s *TestSuite) SetupSuite() {
-	var (
-		reg   codectypes.InterfaceRegistry
-		amino *codec.LegacyAmino
-	)
-	err := depinject.Inject(clienttestutil.TestConfig, &reg, &amino)
-	require.NoError(s.T(), err)
-
-	s.protoCfg = tx.NewTxConfig(codec.NewProtoCodec(reg), tx.DefaultSignModes)
-	s.aminoCfg = legacytx.StdTxConfig{Cdc: amino}
+	encCfg := moduletestutil.MakeTestEncodingConfig()
+	s.protoCfg = tx.NewTxConfig(codec.NewProtoCodec(encCfg.InterfaceRegistry), tx.DefaultSignModes)
+	s.aminoCfg = legacytx.StdTxConfig{Cdc: encCfg.Amino}
 }
 
 func (s *TestSuite) TestCopyTx() {

@@ -15,6 +15,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/rpc"
 	clitestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/cli"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/network"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	grpctypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/grpc"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -29,8 +30,8 @@ type IntegrationTestSuite struct {
 func (s *IntegrationTestSuite) SetupSuite() {
 	s.T().Log("setting up integration test suite")
 
-	cfg, err := network.DefaultConfigWithAppConfig(network.MinimumAppConfig())
-	s.Require().NoError(err)
+	cfg := sdkapp.NetworkConfig()
+	var err error
 	cfg.NumValidators = 1
 	cfg.TimeoutCommit = 0
 	cfg.SkipREST = true

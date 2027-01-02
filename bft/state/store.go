@@ -74,12 +74,13 @@ type Store interface {
 	// SaveFinalizeBlockResponse saves ABCIResponses for a given height
 	SaveFinalizeBlockResponse(int64, *abci.ResponseFinalizeBlock) error
 	// Bootstrap is used for bootstrapping state when not starting from a initial height.
+	// It also records the state's height as the state sync height, in the same write.
 	Bootstrap(State) error
 	// PruneStates takes the height from which to start pruning and which height stop at
 	PruneStates(int64, int64, int64) error
-	// Saves the height at which the store is bootstrapped after out of band statesync
+	// Saves the height at which the store is bootstrapped by state sync, 0 to clear it
 	SetOfflineStateSyncHeight(height int64) error
-	// Gets the height at which the store is bootstrapped after out of band statesync
+	// Gets the height at which the store is bootstrapped by state sync
 	GetOfflineStateSyncHeight() (int64, error)
 	// Close closes the connection with the database
 	Close() error
@@ -258,6 +259,12 @@ func (store dbStore) Bootstrap(state State) error {
 	}
 
 	if err := batch.Set(stateKey, state.Bytes()); err != nil {
+		return err
+	}
+
+	// The block store stays empty until the next block. This height tells a
+	// restarted node that this is expected.
+	if err := batch.Set(offlineStateSyncHeight, int64ToBytes(state.LastBlockHeight)); err != nil {
 		return err
 	}
 
@@ -457,6 +464,26 @@ func (store dbStore) LoadFinalizeBlockResponse(height int64) (*abci.ResponseFina
 	// TODO: ensure that buf is completely read.
 
 	return resp, nil
+}
+
+// HasFinalizeBlockResponse checks both writes made by SaveFinalizeBlockResponse.
+// The indexed result may be disabled, or a stop may separate the two writes.
+func HasFinalizeBlockResponse(db dbm.DB, height int64) (bool, error) {
+	if found, err := db.Has(calcABCIResponsesKey(height)); err != nil || found {
+		return found, err
+	}
+	raw, err := db.Get(lastABCIResponseKey)
+	if err != nil || raw == nil {
+		return false, err
+	}
+	var last cmtstate.ABCIResponsesInfo
+	if err := last.Unmarshal(raw); err != nil {
+		return false, err
+	}
+	if last.Height <= 0 {
+		return false, errors.New("invalid last ABCI response height")
+	}
+	return last.Height == height, nil
 }
 
 // LoadLastFinalizeBlockResponse loads the FinalizeBlockResponses from the most recent height.
@@ -736,7 +763,7 @@ func (store dbStore) SetOfflineStateSyncHeight(height int64) error {
 
 }
 
-// Gets the height at which the store is bootstrapped after out of band statesync
+// Gets the height at which the store is bootstrapped by state sync
 func (store dbStore) GetOfflineStateSyncHeight() (int64, error) {
 
 	buf, err := store.db.Get(offlineStateSyncHeight)

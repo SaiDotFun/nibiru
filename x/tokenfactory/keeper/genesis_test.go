@@ -1,6 +1,8 @@
 package keeper_test
 
 import (
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	"github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 )
@@ -72,4 +74,26 @@ func (s *TestSuite) TestGenesis() {
 			}
 		})
 	}
+}
+
+// InitGenesis must take a free account number for the module account, and must
+// not change a module account that x/auth already imported.
+func (s *TestSuite) TestGenesisModuleAccountNumber() {
+	accounts := s.app.AccountKeeper
+	byNumber := map[uint64]string{}
+	accounts.IterateAccounts(s.ctx, func(acc authtypes.AccountI) bool {
+		number, addr := acc.GetAccountNumber(), acc.GetAddress().String()
+		s.Require().Empty(byNumber[number], "%s also has number %d", addr, number)
+		byNumber[number] = addr
+		s.Require().Equal(addr, accounts.GetAccountAddressByID(s.ctx, number))
+		return false
+	})
+
+	addr := authtypes.NewModuleAddress(types.ModuleName)
+	before := accounts.GetAccount(s.ctx, addr)
+	s.Require().NotNil(before)
+	s.app.TokenFactoryKeeper.InitGenesis(s.ctx, s.genesis)
+	s.Require().Equal(before, accounts.GetAccount(s.ctx, addr))
+	s.Require().Equal(addr.String(),
+		accounts.GetAccountAddressByID(s.ctx, before.GetAccountNumber()))
 }

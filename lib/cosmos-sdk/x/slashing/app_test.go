@@ -12,15 +12,12 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
-	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
 
@@ -43,31 +40,12 @@ func TestSlashingMsgs(t *testing.T) {
 	}
 	accs := []sims.GenesisAccount{{GenesisAccount: acc1, Coins: sdk.Coins{genCoin}}}
 
-	startupCfg := sims.DefaultStartUpConfig()
-	startupCfg.GenesisAccounts = accs
-
-	var (
-		stakingKeeper  *stakingkeeper.Keeper
-		bankKeeper     bankkeeper.Keeper
-		slashingKeeper keeper.Keeper
-	)
-
-	app, err := sims.SetupWithConfiguration(configurator.NewAppConfig(
-		configurator.ParamsModule(),
-		configurator.AuthModule(),
-		configurator.StakingModule(),
-		configurator.SlashingModule(),
-		configurator.TxModule(),
-		configurator.ConsensusModule(),
-		configurator.BankModule()),
-		startupCfg, &stakingKeeper, &bankKeeper, &slashingKeeper)
-
+	app := sdkapp.NewWithConfig(t, sdkapp.Config{GenesisAccounts: accs})
+	stakingKeeper, bankKeeper, slashingKeeper := app.StakingKeeper, app.BankKeeper, app.SlashingKeeper
 	baseApp := app.BaseApp
 
 	ctxCheck := baseApp.NewContext(true, tmproto.Header{})
 	require.True(t, sdk.Coins{genCoin}.IsEqual(bankKeeper.GetAllBalances(ctxCheck, addr1)))
-
-	require.NoError(t, err)
 
 	description := stakingtypes.NewDescription("foo_moniker", "", "", "", "")
 	commission := stakingtypes.NewCommissionRates(sdkmath.LegacyZeroDec(), sdkmath.LegacyZeroDec(), sdkmath.LegacyZeroDec())

@@ -40,7 +40,8 @@ trustworthy than inbound peers, that the node has accepted.
 Moreover, when a node is short of peer addresses, it dials the configured seed nodes;
 since they are added as outbound peers, the node can immediately request peer addresses.
 
-The `ensurePeersRoutine` periodically checks, by default every 30 seconds (`ensurePeersPeriod`),
+The `ensurePeersRoutine` periodically checks, by default every 22.5 to 37.5 seconds
+(0.75 to 1.25 of `ensurePeersPeriod`),
 whether the node has enough outbound peers.
 If it does not have, the node tries dialing some peer addresses stored in the address book.
 As part of this procedure, the node selects a peer at random,
@@ -94,7 +95,7 @@ the PEX reactor.
 ### Misbehavior
 
 Requesting peer addresses too often is considered a misbehavior.
-Since node are expected to send PEX requests every `ensurePeersPeriod`,
+Since nodes are expected to wait at least 0.75 of `ensurePeersPeriod` between PEX requests,
 the minimum accepted interval between requests from the same peer is set
 to `ensurePeersPeriod / 3`, 10 seconds by default.
 

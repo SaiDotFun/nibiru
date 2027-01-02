@@ -43,24 +43,20 @@ Genesis import likewise preserves the exported contract and address.
 
 `x/upgrade/x_upgrade.wasm.gz` contains the v2.23.0 bootstrap Wasm. The command
 `just rs wasm-embed-check` verifies the uncompressed Wasm and the Go constant
-against the pinned release checksum. Ship updated Wasm through an explicit
-versioned upgrade that preserves the original bootstrap artifact. If a later
-binary needs a different fresh-genesis build, keep it separately versioned and
-retain the original artifact for the historical handler.
+against the pinned release checksum. Keep this artifact unchanged for
+historical replay.
 
-## Module retirement in v2.27
+## Module Retirement in v3.0.0
 
-Before scheduling v2.27, the current x/sudo root authorizes the existing
-x-upgrade instance to migrate itself. The uploader must allow that address
-to use the new code. Check the address, admin, checksum and upgrade snapshot
-after migration. The new code preserves module versions until the registered
-handler calls `delete_module_versions` through the keeper's sudo adapter.
+Before the v3.0.0 upgrade height, the installed x-upgrade contract must
+match `ContractWasmV3SHA256` in [wasm.go](../../x/upgrade/wasm.go).
+The bootstrap Wasm has a different checksum. The [handler](../../app/upgrades/v3_0_0.go)
+stops before module migrations if the contract is missing or the checksum differs.
 
-The handler checks the installed checksum against `ContractWasmV227SHA256`
-in `x/upgrade/wasm.go` before running migrations. The release optimizer command
-above builds the test fixture. Package it with
-`gzip -9n -c wasm-contracts/artifacts/x_upgrade.wasm > app/testdata/x_upgrade_v2_27.wasm.gz`.
-Keep the bootstrap archive unchanged.
+The first flat block retires `authz`, `devgas`, `feeibc` and `feegrant`.
+The handler removes their module versions explicitly because writing the
+surviving versions alone would leave the old entries in place. See
+[module retirement](../../spec/12-module-retirement.md) for the store layout.
 
 The `history` query uses an exclusive `(height, name)` cursor, limit 1 to 200,
 and optional descending order. Name lookup returns the earliest matching
@@ -128,8 +124,6 @@ being retired. A module name can differ from its store key. The handler must
 also omit those names from the version map it returns to `ApplyUpgrade`.
 `set_module_versions` still merges updates and preserves omitted entries.
 
-The bootstrap Wasm lacks the `delete_module_versions` sudo message. If any
-target version exists, migrate the active contract to a compatible revision
-before running the handler. Keep the original bootstrap bytes for replay.
+The bootstrap Wasm lacks the `delete_module_versions` sudo message.
 The keeper skips sudo if every target is absent. Otherwise it verifies the
 complete remaining version list in a cache before committing the deletion.

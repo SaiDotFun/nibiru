@@ -56,9 +56,9 @@ func TestHangingAsyncCalls(t *testing.T) {
 		// wait 50 ms for all events to travel socket, but
 		// no response yet from server
 		time.Sleep(50 * time.Millisecond)
-		// kill the server, so the connections break
-		err = s.Stop()
-		require.NoError(t, err)
+		// Stop the server, so the connections break. Stop itself returns only
+		// after CheckTx has finished, and the client must not wait that long.
+		go func() { _ = s.Stop() }()
 
 		// wait for the response from CheckTx
 		reqres.Wait()

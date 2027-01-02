@@ -11,84 +11,31 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 )
 
-// MintAndAllocateInflation mints and allocates tokens based on the polynomial
-// inflation coefficients and current block height.
-//
-// Args:
-//   - coins: Tokens to be minted.
-//   - params:
-//
-// Returns:
-//   - staking: Tokens minted for staking inflation that go to the decentralized
-//     validator set and delegators. This is handled by the `auth` module fee
-//     collector.
-//   - strategic: Tokens minted to the Strategic Reserve, the root account fo the
-//     x/sudo module.
-//   - community: Tokens minted to the Community Pool, which is managed strictly
-//     by on-chain governance.
-func (k Keeper) MintAndAllocateInflation(
-	ctx sdk.Context,
-	coins sdk.Coin,
-	params mint.Params,
-) (
-	staking, strategic, community sdk.Coin,
-	err error,
-) {
-	// skip as no coins need to be minted
+// Legacy execution preserves partial writes when replaying pre-upgrade blocks.
+func (k Keeper) MintAndAllocateInflation(ctx sdk.Context, coins sdk.Coin, params mint.Params) (staking, strategic, community sdk.Coin, err error) {
 	if coins.Amount.IsNil() || !coins.Amount.IsPositive() {
-		return sdk.Coin{}, sdk.Coin{}, sdk.Coin{}, nil
+		return
 	}
-
-	// Mint coins for distribution
-	if err := k.MintCoins(ctx, coins); err != nil {
-		return sdk.Coin{}, sdk.Coin{}, sdk.Coin{}, err
+	if err = k.bankKeeper.MintCoins(ctx, mint.ModuleName, sdk.Coins{coins}); err != nil {
+		return
 	}
-
-	// Allocate minted coins according to allocation proportions (staking, strategic, community pool)
-	return k.AllocatePolynomialInflation(ctx, coins, params)
-}
-
-// MintCoins calls the underlying [BankKeeper] mints tokens "coin".
-func (k Keeper) MintCoins(ctx sdk.Context, coin sdk.Coin) error {
-	coins := sdk.Coins{coin}
-	return k.bankKeeper.MintCoins(ctx, mint.ModuleName, coins)
-}
-
-// AllocatePolynomialInflation allocates coins from the inflation to external
-// modules according to proportions:
-//
-// Returns:
-//   - staking: Tokens minted for staking inflation that go to the decentralized
-//     validator set and delegators. This is handled by the `auth` module fee
-//     collector.
-//   - strategic: Tokens minted to the Strategic Reserve, the root account fo the
-//     x/sudo module.
-//   - community: Tokens minted to the Community Pool, which is managed strictly
-//     by on-chain governance.
-func (k Keeper) AllocatePolynomialInflation(
-	ctx sdk.Context,
-	mintedCoin sdk.Coin,
-	params mint.Params,
-) (
-	staking, strategic, community sdk.Coin,
-	err error,
-) {
-	inflationDistribution := params.InflationDistribution
-	inflationModuleAddr := k.accountKeeper.GetModuleAddress(mint.ModuleName)
-
-	// Allocate staking rewards into fee collector account
-	staking = k.GetProportions(ctx, mintedCoin, inflationDistribution.StakingRewards)
+	share := func(ratio sdkmath.LegacyDec) sdk.Coin {
+		return sdk.NewCoin(coins.Denom, sdkmath.LegacyNewDecFromInt(coins.Amount).Mul(ratio).TruncateInt())
+	}
+	staking = share(params.InflationDistribution.StakingRewards)
+	community = share(params.InflationDistribution.CommunityPool)
+	inflationModuleAddr := k.moduleAddr
+	// Allocate staking rewards into fee collector account.
 	if err := k.bankKeeper.SendCoinsFromModuleToModule(
 		ctx,
 		mint.ModuleName,
 		k.feeCollectorName,
 		sdk.NewCoins(staking),
 	); err != nil {
-		return staking, strategic, community, err
+		return staking, strategic, sdk.Coin{}, err
 	}
 
-	// Allocate community pool rewards into community pool
-	community = k.GetProportions(ctx, mintedCoin, inflationDistribution.CommunityPool)
+	// Allocate community pool rewards into community pool.
 	if err = k.distrKeeper.FundCommunityPool(
 		ctx,
 		sdk.NewCoins(community),
@@ -123,53 +70,122 @@ func (k Keeper) AllocatePolynomialInflation(
 		})
 }
 
-// GetProportions calculates the proportion of coins that is to be
-// allocated during inflation for a given distribution.
-func (k Keeper) GetProportions(
-	_ sdk.Context,
-	coin sdk.Coin,
-	proportion sdkmath.LegacyDec,
-) sdk.Coin {
-	return sdk.Coin{
-		Denom:  coin.Denom,
-		Amount: sdkmath.LegacyNewDecFromInt(coin.Amount).Mul(proportion).TruncateInt(),
+func (k Keeper) readInflationRate(ctx sdk.Context, mintDenom string) (sdkmath.LegacyDec, error) {
+	if _, active := k.ContractAddr(ctx); active {
+		return k.supplyQuery(ctx, "inflation_rate")
 	}
-}
-
-// GetCirculatingSupply returns the bank supply of the mintDenom excluding the
-// team allocation in the first year
-func (k Keeper) GetCirculatingSupply(ctx sdk.Context, mintDenom string) sdkmath.Int {
-	return k.bankKeeper.GetSupply(ctx, mintDenom).Amount
-}
-
-// GetInflationRate returns the inflation rate for the current period.
-func (k Keeper) GetInflationRate(ctx sdk.Context, mintDenom string) sdkmath.LegacyDec {
-	epochMintProvision := k.GetEpochMintProvision(ctx)
-	if epochMintProvision.IsZero() {
-		return sdkmath.LegacyZeroDec()
+	provision, err := k.readEpochMintProvision(ctx)
+	if err != nil {
+		return sdkmath.LegacyDec{}, err
+	}
+	if provision.IsZero() {
+		return sdkmath.LegacyZeroDec(), nil
 	}
 
-	circulatingSupply := k.GetCirculatingSupply(ctx, mintDenom)
-	if circulatingSupply.IsZero() {
-		return sdkmath.LegacyZeroDec()
+	supply := k.bankKeeper.GetSupply(ctx, mintDenom).Amount
+	if supply.IsZero() {
+		return sdkmath.LegacyZeroDec(), nil
 	}
 
-	// EpochMintProvision * 365 / circulatingSupply * 100
-	circulatingSupplyToDec := sdkmath.LegacyNewDecFromInt(circulatingSupply)
-	return epochMintProvision.
-		MulInt64(int64(k.GetEpochsPerPeriod(ctx))).
-		MulInt64(int64(k.GetPeriodsPerYear(ctx))).
-		Quo(circulatingSupplyToDec).
-		Mul(sdkmath.LegacyNewDec(100))
+	// Keep the two native parameter reads separate to preserve query gas.
+	return provision.
+		MulInt64(int64(k.GetParams(ctx).EpochsPerPeriod)).
+		MulInt64(int64(k.GetParams(ctx).PeriodsPerYear)).
+		Quo(sdkmath.LegacyNewDecFromInt(supply)).
+		Mul(sdkmath.LegacyNewDec(100)), nil
 }
 
-// GetEpochMintProvision retrieves necessary params KV storage
-// and calculate EpochMintProvision
-func (k Keeper) GetEpochMintProvision(ctx sdk.Context) sdkmath.LegacyDec {
-	peek := k.CurrentPeriod.Peek(ctx)
+func (k Keeper) readEpochMintProvision(ctx sdk.Context) (sdkmath.LegacyDec, error) {
+	if _, active := k.ContractAddr(ctx); active {
+		var provision sdkmath.LegacyDec
+		err := k.queryContract(ctx, []byte(`{"epoch_mint_provision":{}}`), &provision)
+		return provision, err
+	}
+	period := k.CurrentPeriod.Peek(ctx)
+	return mint.CalculateEpochMintProvision(k.GetParams(ctx), period), nil
+}
 
-	return mint.CalculateEpochMintProvision(
-		k.GetParams(ctx),
-		peek,
+// legacyEpoch replays blocks before registration.
+func (h Hooks) legacyEpoch(ctx sdk.Context, epochIdentifier string, epochNumber uint64) {
+	params := h.K.GetParams(ctx)
+
+	// Skip inflation if it is disabled and increment number of skipped epochs
+	if !params.InflationEnabled {
+		var prevSkippedEpochs uint64
+		if !params.HasInflationStarted {
+			// If the inflation never started, we use epochNumber as the number of skipped epochs
+			// to avoid missing periods when we upgrade a chain.
+			h.K.NumSkippedEpochs.Set(ctx, epochNumber)
+			prevSkippedEpochs = epochNumber
+		} else {
+			prevSkippedEpochs = h.K.NumSkippedEpochs.Next(ctx)
+		}
+
+		h.K.Logger(ctx).Debug(
+			"skipping inflation mint and allocation",
+			"height", ctx.BlockHeight(),
+			"epoch-id", epochIdentifier,
+			"epoch-number", epochNumber,
+			"skipped-epochs", prevSkippedEpochs,
+		)
+		return
+	}
+
+	// mint coins, update supply
+	period := h.K.CurrentPeriod.Peek(ctx)
+	epochsPerPeriod := params.EpochsPerPeriod
+
+	epochMintProvision := mint.CalculateEpochMintProvision(
+		params,
+		period,
 	)
+
+	if !epochMintProvision.IsPositive() {
+		h.K.Logger(ctx).Error(
+			"SKIPPING INFLATION: negative epoch mint provision",
+			"value", epochMintProvision.String(),
+		)
+		return
+	}
+
+	mintedCoin := sdk.Coin{
+		Denom:  appconst.DENOM_UNIBI,
+		Amount: epochMintProvision.TruncateInt(),
+	}
+
+	staking, strategic, communityPool, err := h.K.MintAndAllocateInflation(ctx, mintedCoin, params)
+	if err != nil {
+		h.K.Logger(ctx).Error(
+			"SKIPPING INFLATION: failed to mint and allocate inflation",
+			"error", err,
+		)
+		return
+	}
+
+	// If period is passed, update the period. A period is
+	// passed if the current epoch number surpasses the epochsPerPeriod for the
+	// current period. Skipped epochs are subtracted to only account for epochs
+	// where inflation minted tokens.
+	//
+	// Examples:
+	//  Given, epochNumber = 1, period = 0, epochPerPeriod = 30, skippedEpochs = 0
+	//    => 1 - 30 * 0 - 0 < 30
+	//    => nothing to do here
+	//  Given, epochNumber = 70, period = 1, epochPerPeriod = 30, skippedEpochs = 10
+	//    => 70 - 1 * 30 - 10 >= 30
+	//    => a period has ended! we set a new period
+	//  Given, epochNumber = 42099, period = 0, epochPerPeriod = 30, skippedEpochs = 42069
+	//    => 42099 - 0 * 30 - 42069 >= 30
+	//    => a period has ended! we set a new period
+	numSkippedEpochs := h.K.NumSkippedEpochs.Peek(ctx)
+	if int64(epochNumber)-
+		int64(epochsPerPeriod*period)-
+		int64(numSkippedEpochs) >= int64(epochsPerPeriod) {
+		periodBeforeIncrement := h.K.CurrentPeriod.Next(ctx)
+
+		h.K.Logger(ctx).Info(fmt.Sprintf("setting new period: %d", periodBeforeIncrement+1))
+	}
+
+	recordMintTelemetry(mintedCoin, staking, strategic, communityPool)
+	emitInflationEvent(ctx, epochNumber-numSkippedEpochs, epochMintProvision, mintedCoin)
 }

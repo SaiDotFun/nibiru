@@ -18,7 +18,11 @@ import (
 )
 
 func setupStore(t *testing.T) *snapshots.Store {
-	store, err := snapshots.NewStore(db.NewMemDB(), testutil.GetTempDir(t))
+	return setupStoreAt(t, testutil.GetTempDir(t))
+}
+
+func setupStoreAt(t *testing.T, dir string) *snapshots.Store {
+	store, err := snapshots.NewStore(db.NewMemDB(), dir)
 	require.NoError(t, err)
 
 	_, err = store.Save(1, 1, makeChunks([][]byte{

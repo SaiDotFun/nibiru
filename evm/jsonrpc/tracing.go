@@ -47,27 +47,17 @@ func (b *Backend) TraceTransaction(
 		return nil, fmt.Errorf("tx count %d is overflowing", len(blk.Block.Txs))
 	}
 	txsLen := uint32(len(blk.Block.Txs)) // #nosec G701 -- checked for int overflow already
-	if txsLen < transaction.TxIndex {
+	if txsLen <= transaction.TxIndex {
 		b.logger.Debug("tx index out of bounds", "index", transaction.TxIndex, "hash", hash.String(), "height", blk.Block.Height)
 		return nil, fmt.Errorf("transaction not included in block %v", blk.Block.Height)
 	}
 
-	var predecessors []*evm.MsgEthereumTx
-	for _, txBz := range blk.Block.Txs[:transaction.TxIndex] {
-		tx, err := b.clientCtx.TxConfig.TxDecoder()(txBz)
-		if err != nil {
-			b.logger.Debug("failed to decode transaction in block", "height", blk.Block.Height, "error", err.Error())
-			continue
-		}
-		for _, msg := range tx.GetMsgs() {
-			ethMsg, ok := msg.(*evm.MsgEthereumTx)
-			if !ok {
-				continue
-			}
-
-			predecessors = append(predecessors, ethMsg)
-		}
+	blockRes, err := b.TendermintBlockResultByNumber(&blk.Block.Height)
+	if err != nil {
+		return nil, err
 	}
+	// Transactions that failed before execution changed no EVM state.
+	predecessors := b.ethMsgsBeforeTx(blk, blockRes, int(transaction.TxIndex))
 
 	tx, err := b.clientCtx.TxConfig.TxDecoder()(blk.Block.Txs[transaction.TxIndex])
 	if err != nil {
@@ -144,32 +134,19 @@ func (b *Backend) TraceBlock(height rpc.BlockNumber,
 	config *evm.TraceConfig,
 	block *tmrpctypes.ResultBlock,
 ) ([]*evm.TxTraceResult, error) {
-	blockTxs := block.Block.Txs
-	txsLength := len(blockTxs)
-
-	if txsLength == 0 {
+	if len(block.Block.Txs) == 0 {
 		// If there are no transactions return empty array
 		return []*evm.TxTraceResult{}, nil
 	}
 
-	txDecoder := b.clientCtx.TxConfig.TxDecoder()
-
-	var txsMessages []*evm.MsgEthereumTx
-	for i, blockTx := range blockTxs {
-		decodedTx, err := txDecoder(blockTx)
-		if err != nil {
-			b.logger.Error("failed to decode transaction", "hash", blockTxs[i].Hash(), "error", err.Error())
-			continue
-		}
-
-		for _, msg := range decodedTx.GetMsgs() {
-			ethMessage, ok := msg.(*evm.MsgEthereumTx)
-			if !ok {
-				// Just considers Ethereum transactions
-				continue
-			}
-			txsMessages = append(txsMessages, ethMessage)
-		}
+	blockRes, err := b.TendermintBlockResultByNumber(&block.Block.Height)
+	if err != nil {
+		return nil, err
+	}
+	// The same transactions, in the same order, as in the block's own list.
+	txsMessages := b.EthMsgsFromTendermintBlock(block, blockRes)
+	if len(txsMessages) == 0 {
+		return []*evm.TxTraceResult{}, nil
 	}
 
 	// minus one to get the context at the beginning of the block
@@ -202,7 +179,7 @@ func (b *Backend) TraceBlock(height rpc.BlockNumber,
 		return nil, err
 	}
 
-	decodedResults := make([]*evm.TxTraceResult, txsLength)
+	decodedResults := make([]*evm.TxTraceResult, len(txsMessages))
 	if err := json.Unmarshal(res.Data, &decodedResults); err != nil {
 		return nil, err
 	}

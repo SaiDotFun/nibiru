@@ -5,24 +5,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
 
-	"cosmossdk.io/depinject"
+	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/kv"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/simulation"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 )
 
 func TestDecodeStore(t *testing.T) {
-	var evidenceKeeper keeper.Keeper
-
-	err := depinject.Inject(testutil.AppConfig, &evidenceKeeper)
-	require.NoError(t, err)
+	cdc := moduletestutil.MakeTestEncodingConfig(evidence.AppModuleBasic{}).Codec
+	evidenceKeeper := keeper.NewKeeper(cdc, storetypes.NewKVStoreKey(types.StoreKey), nil, nil)
 
 	dec := simulation.NewDecodeStore(evidenceKeeper)
 
