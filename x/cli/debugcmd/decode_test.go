@@ -190,6 +190,55 @@ func TestDecodeAmbiguous32Bytes(t *testing.T) {
 	require.Equal(t, "wasm-contract", res.Data.(debugcmd.AddrInfo).Role)
 }
 
+func TestDecodeTxHash(t *testing.T) {
+	env, _ := testEnv()
+	body := strings.Repeat("aB", 32)
+	evm := "0x" + strings.ToLower(body)
+	// These bytes encode to base64 starting with "0x".
+	bz := append([]byte{0xd3, 0x10}, make([]byte, 30)...)
+
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"EVM", "0x" + body, evm},
+		{"uppercase prefix", "  0X" + body + "\n", evm},
+		{"CometBFT", body, strings.ToUpper(body)},
+		{"base64", base64.StdEncoding.EncodeToString(bz), strings.ToUpper(hex.EncodeToString(bz))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := debugcmd.Decode(env, []byte(tc.input), debugcmd.Options{})
+			require.NoError(t, err)
+			require.Equal(t, debugcmd.KindAmbiguous, res.Detected)
+			require.Contains(t, res.Readings, debugcmd.Reading{
+				Name: "tx_hash",
+				Value: map[string]any{
+					"hash":  tc.want,
+					"query": "nibiru query tx " + tc.want,
+				},
+			})
+
+			res, err = debugcmd.Decode(env, []byte(tc.input), debugcmd.Options{As: debugcmd.KindTxHash})
+			require.NoError(t, err)
+			require.Equal(t, debugcmd.KindTxHash, res.Detected)
+			require.Equal(t, map[string]any{"hash": tc.want}, res.Data)
+		})
+	}
+}
+
+func TestDecodeTxHashRejectsInvalidInput(t *testing.T) {
+	env, _ := testEnv()
+	for _, in := range []string{
+		"0102", "0x0102", "AQI=", "not@hex",
+		"0x" + strings.Repeat("ab", 31),
+		"0x" + strings.Repeat("ab", 33),
+	} {
+		t.Run(in, func(t *testing.T) {
+			_, err := debugcmd.Decode(env, []byte(in), debugcmd.Options{As: debugcmd.KindTxHash})
+			require.ErrorContains(t, err, "tx-hash")
+		})
+	}
+}
+
 func TestDecodePubkeyAndRawBytes(t *testing.T) {
 	env, _ := testEnv()
 	res, err := debugcmd.Decode(env, []byte(

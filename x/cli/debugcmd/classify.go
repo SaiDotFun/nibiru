@@ -62,8 +62,14 @@ var (
 	rawBytesRe = regexp.MustCompile(`^\[\s*\d+(?:[\s,]+\d+)*\s*\]$`)
 	bech32Re   = regexp.MustCompile(
 		`^[a-z0-9]{1,83}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{6,}$`)
-	hexRe = regexp.MustCompile(`^(?:0x)?(?:[0-9a-fA-F]{2})+$`)
+	bareHexRe = regexp.MustCompile(`^(?:[0-9a-fA-F]{2})+$`)
 )
+
+// query tx accepts 0X for EVM hashes. Other 0X inputs can be base64.
+func hasHexPrefix(s string) bool {
+	return strings.HasPrefix(s, "0x") ||
+		(len(s) == 2+hex.EncodedLen(32) && strings.HasPrefix(s, "0X"))
+}
 
 // Classify inspects the shape of input and reports what it most likely is. It
 // does no I/O and never decodes protobuf, so binary data that is not a known
@@ -97,10 +103,15 @@ func Classify(input []byte) Classification {
 		}
 	}
 
-	if hexRe.MatchString(s) {
-		bz, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
+	hexText := s
+	prefixed := hasHexPrefix(s)
+	if prefixed {
+		hexText = s[2:]
+	}
+	if bareHexRe.MatchString(hexText) {
+		bz, err := hex.DecodeString(hexText)
 		if err == nil {
-			if strings.HasPrefix(s, "0x") && len(bz) == 20 {
+			if prefixed && len(bz) == 20 {
 				return Classification{
 					Kind: KindAddr, Payload: bz, Encoding: "evm",
 				}

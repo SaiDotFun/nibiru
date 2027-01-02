@@ -57,6 +57,7 @@ func TestClassify(t *testing.T) {
 		{"hex 33 byte key", hex33, debugcmd.KindPubkey, nil, "hex"},
 		{"hex protobuf", "0a03616263", debugcmd.KindProtobuf, nil, "hex"},
 		{"base64 protobuf", b64pb, debugcmd.KindProtobuf, nil, "base64"},
+		{"base64 starting with 0X", "0XAA", debugcmd.KindProtobuf, nil, "base64"},
 		{"raw bytes", "[10 21 13 255]", debugcmd.KindRawBytes, nil, "list"},
 		{"raw bytes commas", "[1, 2, 3]", debugcmd.KindRawBytes, nil, "list"},
 		{"padded whitespace", "  " + acct + "\n", debugcmd.KindAddr, nil, "bech32"},
