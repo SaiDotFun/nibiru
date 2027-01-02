@@ -38,6 +38,7 @@ RUN apk add --no-cache bash build-base git jq linux-headers perl \
 WORKDIR /nibiru
 
 COPY ["go.mod", "go.sum", "./"]
+COPY ["lib/third_party", "./lib/third_party"]
 RUN go mod download
 
 COPY . .
