@@ -393,8 +393,9 @@ func (c *cleanup) waitForHistorySpace(ctx context.Context, dir string, retry tim
 		} else if !paused {
 			c.logger.Error("pausing flat history indexing to preserve space for blocks", "err", err)
 			paused = true
-		} else {
-			c.logger.Error("flat history still needs more free space", "err", err)
+		}
+		if c.expiring && c.err == nil {
+			continue
 		}
 		select {
 		case <-ctx.Done():

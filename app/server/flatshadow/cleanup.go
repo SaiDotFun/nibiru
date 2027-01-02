@@ -49,6 +49,7 @@ type cleanup struct {
 	raw      *pebble.DB
 	source   *oldDB
 	releaser iavlprune.Releaser
+	expiry   iavlprune.Expiry
 	logger   log.Logger
 
 	last int64
@@ -56,6 +57,7 @@ type cleanup struct {
 
 	from      int64 // every height from here up has been released
 	cutoff    int64 // every height below has been released
+	expiring  bool  // more batches are ready after this turn
 	writable  bool
 	withdrawn bool
 	started   bool
@@ -124,6 +126,7 @@ func (c *cleanup) step(ctx context.Context, oldest int64) {
 }
 
 func (c *cleanup) expire(ctx context.Context, oldest int64) error {
+	c.expiring = false
 	// run has checked the durable activation. A restart need not wait for
 	// another block to configure public snapshots before expiring history.
 	if c.linked || c.worker == nil || c.worker.blocked.Load() {
@@ -139,8 +142,9 @@ func (c *cleanup) expire(ctx context.Context, oldest int64) error {
 		if err := c.openWritable(ctx); err != nil {
 			return err
 		}
-		c.logger.Info("releasing expired IAVL heights", "oldest", bound)
-		if err := c.releaser.Below(ctx, bound); err != nil {
+		done, err := c.expiry.Step(ctx, c.releaser, bound)
+		c.expiring = err == nil && !done
+		if err != nil || !done {
 			return err
 		}
 		c.cutoff = bound
@@ -292,6 +296,11 @@ func (c *cleanup) finish(ctx context.Context) error {
 				c.logger.Info("removed the old application.db", "last_iavl", c.last, "oldest", oldest)
 				return nil
 			}
+		}
+		// With no backfill left, only the batch rest needs to pace expiry.
+		// Check for whole-directory removal between batches.
+		if c.expiring {
+			continue
 		}
 		select {
 		case <-ctx.Done():
