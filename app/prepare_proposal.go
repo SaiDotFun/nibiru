@@ -79,7 +79,8 @@ func (h *proposalHeap) Pop() any {
 // small, so a quarter of the block leaves ample room for every price write
 // and routine keeper action while guaranteeing the EVM and default lanes at
 // least 3/4 of the block, even if an allowlisted key floods the mempool with
-// zero-fee transactions. The cap is proposer-local and not a consensus rule.
+// zero-fee transactions. With lane rules active, ProcessProposal enforces the
+// same fraction of the consensus parameter Block.MaxBytes.
 const priorityLanesMaxBytesDivisor = 4
 
 // NewEVMPrepareProposalHandler returns Nibiru's EVM-aware proposal builder.
@@ -123,11 +124,8 @@ const priorityLanesMaxBytesDivisor = 4
 //     byte limit, and EVM transactions also occupy the CometBFT mempool, so
 //     under a large backlog the write may be absent while the EVM lane still
 //     fills from the app mempool.
-//   - The proposer runs this handler. ProcessProposal does not check lane
-//     order, so another proposer may order the block differently.
-//
-// Closing the reap gap and enforcing lane order in ProcessProposal are scope
-// for the lane-enforcement follow-up; this handler is proposer-local.
+//   - The proposer runs this handler, or lane rules are active, in which case
+//     [NewLaneProcessProposalHandler] rejects a block that breaks the order.
 //
 // A signer's non-EVM transactions are never reordered across lanes. Earlier
 // candidates are promoted to the lane of a later candidate sharing a signer,
@@ -186,7 +184,7 @@ func NewEVMPrepareProposalHandler(
 		// selectNonEVM charges declared gas, not executed gas, to match
 		// ProcessProposal; see the max_gas note on this handler.
 		// It reports whether the candidate was selected.
-		selectNonEVM := func(candidate nonEVMProposalTx) bool {
+		selectNonEVM := func(candidate proposalTx) bool {
 			if !proposalCapacityAllows(usedBytes, proposalTxSize(candidate.txBytes), maxBytes) ||
 				!proposalCapacityAllows(usedGas, candidate.gasWanted, maxGas) {
 				return false
@@ -211,6 +209,14 @@ func NewEVMPrepareProposalHandler(
 		)
 		// Oracle and zero-gas lanes share the priority byte cap.
 		priorityMaxBytes := maxBytes / priorityLanesMaxBytesDivisor
+		enforceLanes := laneRulesActive(ctx, app.UpgradeKeeper, req.Height)
+		if enforceLanes {
+			priorityMaxBytes = min(priorityMaxBytes, priorityLanesMaxBytes(ctx))
+			lanes[proposalLaneOracle] = orderOracleLane(lanes[proposalLaneOracle])
+		}
+		// unjustified holds the promoted transactions selected since the last
+		// selected oracle call. An oracle call must justify all of them.
+		var unjustified []proposalTx
 		var priorityBytes uint64
 		for _, lane := range []proposalLane{proposalLaneOracle, proposalLaneZeroGas} {
 			for _, candidate := range lanes[lane] {
@@ -218,8 +224,19 @@ func NewEVMPrepareProposalHandler(
 				if !proposalCapacityAllows(priorityBytes, size, priorityMaxBytes) {
 					continue
 				}
-				if selectNonEVM(candidate) {
-					priorityBytes += size
+				if enforceLanes && candidate.oracleCall && !justifiesAll(candidate, unjustified) {
+					// The call would follow a transaction with no reason to
+					// precede it. It waits for the next block.
+					continue
+				}
+				if !selectNonEVM(candidate) {
+					continue
+				}
+				priorityBytes += size
+				if candidate.oracleCall {
+					unjustified = nil
+				} else if lane == proposalLaneOracle {
+					unjustified = append(unjustified, candidate)
 				}
 			}
 		}
