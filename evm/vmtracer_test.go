@@ -17,7 +17,11 @@ func TestNewTracerWithAndWithoutTo(t *testing.T) {
 		"", evm.TracerAccessList, evm.TracerJSON, evm.TracerMarkdown, evm.TracerStruct,
 	} {
 		for _, to := range []*gethcommon.Address{nil, {1}} {
-			require.NotNil(t, evm.NewTracer(name, core.Message{To: to}, nil, 1), "%q to %v", name, to)
+			hooks := evm.NewTracer(name, core.Message{To: to}, nil, 1)
+			require.NotNil(t, hooks, "%q to %v", name, to)
+			if name == evm.TracerAccessList {
+				require.NotNil(t, hooks.OnOpcode, "%q to %v", name, to)
+			}
 		}
 	}
 }
