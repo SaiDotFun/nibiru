@@ -1,0 +1,13 @@
+[package]
+name = "cutover-reader"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.21"
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+sha2 = "0.10"
