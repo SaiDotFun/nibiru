@@ -30,24 +30,64 @@ func (c *readCounter) Get(key []byte) ([]byte, error) {
 	return c.DB.Get(key)
 }
 
-// A search reads each match once to check its position, and reads it again to
-// decode the receipt. Only receipts on the page may be read twice.
+// A search reads each match once to check its position (and raw attributes when
+// event predicates are present), and reads it again only to decode receipts on
+// the requested page. Only receipts on the page may be read twice.
 func TestSearchLoadsOnlyPageReceipts(t *testing.T) {
-	const matches, pageSize = 200, 10
+	const (
+		matches   = 500
+		pageSize  = 10
+		msgSend   = "/cosmos.bank.v1beta1.MsgSend"
+		ibcAmount = "100ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
+		tfAmount  = "500tf/nibi1contract/uusd"
+	)
 	store := &readCounter{DB: db.NewMemDB()}
 	idx := NewTxIndex(store)
 	for height := int64(1); height <= matches; height++ {
 		require.NoError(t, idx.Index(&abci.TxResult{
 			Height: height,
 			Tx:     types.Tx(fmt.Sprintf("tx-%d", height)),
-			Result: abci.ExecTxResult{Events: []abci.Event{{
-				Type: "message", Attributes: []abci.EventAttribute{{Key: "action", Value: "send", Index: true}},
-			}}},
+			Result: abci.ExecTxResult{Events: []abci.Event{
+				{
+					Type: "message",
+					Attributes: []abci.EventAttribute{
+						{Key: "action", Value: msgSend, Index: true},
+					},
+				},
+				{
+					Type: "transfer",
+					Attributes: []abci.EventAttribute{
+						{Key: "amount", Value: ibcAmount, Index: true},
+						{Key: "amount", Value: tfAmount, Index: true},
+					},
+				},
+				{
+					Type: "memo",
+					Attributes: []abci.EventAttribute{
+						{Key: "label/desk", Value: "9", Index: true},
+					},
+				},
+			}},
 		}))
 	}
 	for name, search := range map[string]func(Page) ([]*abci.TxResult, int, error){
-		"equality": func(page Page) ([]*abci.TxResult, int, error) {
-			return idx.SearchPage(t.Context(), query.MustParse("message.action = 'send'"), page)
+		"cosmos type url equality": func(page Page) ([]*abci.TxResult, int, error) {
+			return idx.SearchPage(t.Context(), query.MustParse(fmt.Sprintf("message.action = '%s'", msgSend)), page)
+		},
+		"ibc denom equality": func(page Page) ([]*abci.TxResult, int, error) {
+			return idx.SearchPage(t.Context(), query.MustParse(fmt.Sprintf("transfer.amount = '%s'", ibcAmount)), page)
+		},
+		"token factory denom equality": func(page Page) ([]*abci.TxResult, int, error) {
+			return idx.SearchPage(t.Context(), query.MustParse(fmt.Sprintf("transfer.amount = '%s'", tfAmount)), page)
+		},
+		"slash key equality": func(page Page) ([]*abci.TxResult, int, error) {
+			return idx.SearchPage(t.Context(), query.MustParse("memo.label/desk = 9"), page)
+		},
+		"slash key range": func(page Page) ([]*abci.TxResult, int, error) {
+			return idx.SearchPage(t.Context(), query.MustParse("memo.label/desk > 8"), page)
+		},
+		"slash multi condition": func(page Page) ([]*abci.TxResult, int, error) {
+			return idx.SearchPage(t.Context(), query.MustParse(fmt.Sprintf("message.action = '%s' AND transfer.amount CONTAINS 'tf/'", msgSend)), page)
 		},
 		"exists": func(page Page) ([]*abci.TxResult, int, error) {
 			return idx.SearchPage(t.Context(), query.MustParse("message.action EXISTS"), page)

@@ -317,6 +317,10 @@ func (txi *TxIndex) visitMatches(ctx context.Context, conditions []query.Conditi
 		}
 	}
 
+	// Build exact attribute predicates before adding any synthetic height-only
+	// scan. A height-only query has no event predicates to check against receipts.
+	predicates := buildAttrPredicates(conditions, ranges, rangeIndexes)
+
 	// Height bounds narrow event matches. A height-only query uses the height index.
 	if len(conditions) == 0 && heightRange.Key != "" {
 		if exactHeight {
@@ -328,11 +332,6 @@ func (txi *TxIndex) visitMatches(ctx context.Context, conditions []query.Conditi
 
 	scans := make([]keyScan, 0, len(ranges)+len(conditions))
 	for attribute, qr := range ranges {
-		// A slash can be part of either the composite key or the indexed value.
-		// Preserve legacy range behavior until the index can distinguish them.
-		if strings.Contains(attribute, tagKeySeparator) {
-			return nil
-		}
 		scans = append(scans, rangeScan(attribute, qr))
 	}
 	for i, c := range conditions {
@@ -345,16 +344,21 @@ func (txi *TxIndex) visitMatches(ctx context.Context, conditions []query.Conditi
 	}
 
 	visitCurrent := func(match eventMatch) error {
-		receipt := hashResult
-		if hashResult == nil {
-			receipt, err = txi.receiptPosition([]byte(match.hash))
-			if err != nil {
-				return fmt.Errorf("failed to get Tx{%X}: %w", match.hash, err)
+		if hashResult != nil {
+			if match.hash != string(hash) || !match.matchesReceipt(hashResult) {
+				return nil
 			}
-		} else if match.hash != string(hash) {
+			if len(predicates) > 0 && !receiptEventsMatch(hashResult.Result.Events, predicates, byTransaction) {
+				return nil
+			}
+			visit(match)
 			return nil
 		}
-		if match.matchesReceipt(receipt) {
+		matched, err := txi.matchStoredReceipt(match, predicates, byTransaction)
+		if err != nil {
+			return fmt.Errorf("failed to get Tx{%X}: %w", match.hash, err)
+		}
+		if matched {
 			visit(match)
 		}
 		return nil
