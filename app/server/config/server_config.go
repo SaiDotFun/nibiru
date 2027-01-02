@@ -33,9 +33,6 @@ const (
 	// DefaultJSONRPCEnable is the default value for the parameter that defines if the JSON-RPC server is enabled
 	DefaultJSONRPCEnable = false
 
-	// DefaultRosettaEnable is the default value for the parameter that defines if the Rosetta API server is enabled
-	DefaultRosettaEnable = false
-
 	// DefaultTelemetryEnable is the default value for the parameter that defines if the telemetry is enabled
 	DefaultTelemetryEnable = false
 
@@ -222,7 +219,6 @@ func DefaultConfig() *Config {
 	defaultSDKConfig.API.Enable = DefaultAPIEnable
 	defaultSDKConfig.GRPC.Enable = DefaultGRPCEnable
 	defaultSDKConfig.GRPCWeb.Enable = DefaultGRPCWebEnable
-	defaultSDKConfig.Rosetta.Enable = DefaultRosettaEnable
 	defaultSDKConfig.Telemetry.Enabled = DefaultTelemetryEnable
 
 	return &Config{
@@ -262,11 +258,6 @@ func (c EVMConfig) Validate() error {
 // GetDefaultAPINamespaces returns the default list of JSON-RPC namespaces that should be enabled
 func GetDefaultAPINamespaces() []string {
 	return []string{"eth", "net", "web3"}
-}
-
-// GetAPINamespaces returns the all the available JSON-RPC API namespaces.
-func GetAPINamespaces() []string {
-	return []string{"web3", "eth", "net", "txpool", "debug"}
 }
 
 // DefaultJSONRPCConfig returns an EVM config with the JSON-RPC API enabled by default

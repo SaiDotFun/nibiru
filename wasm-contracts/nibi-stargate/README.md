@@ -2,6 +2,12 @@
 
 This smart contract showcases usage examples for creating and managing fungible tokens native to Nibiru.
 
+> **Example only.** This contract has no access control. Anyone can call its
+> `execute` messages, including the ones that mint tokens or change a token's
+> admin, and the contract itself is the sender. Do not deploy it with funds or
+> with the admin role of a real token. Add your own checks on `info.sender`
+> before you reuse this code. Nibiru does not run it in production.
+
 Table of Contents
 
 - [Guide: Using the Smart Contract](#guide-using-the-smart-contract)

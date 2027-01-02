@@ -23,6 +23,14 @@ pub struct Querier_vtable {
         *mut UnmanagedVector, // result output
         *mut UnmanagedVector, // error message output
     ) -> i32,
+    pub module_kv_read: extern "C" fn(
+        *const querier_t,
+        u64,
+        *mut u64,
+        U8SliceView,
+        *mut UnmanagedVector, // result output
+        *mut UnmanagedVector, // error message output
+    ) -> i32,
 }
 
 #[repr(C)]
@@ -36,6 +44,31 @@ pub struct GoQuerier {
 unsafe impl Send for GoQuerier {}
 
 impl Querier for GoQuerier {
+    fn module_kv_read(
+        &self,
+        request: &[u8],
+        gas_limit: u64,
+    ) -> BackendResult<Vec<u8>> {
+        let mut output = UnmanagedVector::default();
+        let mut error = UnmanagedVector::default();
+        let mut used = 0;
+        let status: GoError = (self.vtable.module_kv_read)(
+            self.state,
+            gas_limit,
+            &mut used,
+            U8SliceView::new(Some(request)),
+            &mut output,
+            &mut error,
+        )
+        .into();
+        let bytes = output.consume();
+        let result = unsafe {
+            status.into_result(error, || "module KV read failed".into())
+        }
+        .map(|_| bytes.unwrap_or_default());
+        (result, GasInfo::with_externally_used(used))
+    }
+
     fn query_raw(
         &self,
         request: &[u8],
@@ -79,5 +112,56 @@ impl Querier for GoQuerier {
             }))
         });
         (result, gas_info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmwasm_vm::BackendError;
+
+    extern "C" fn read(
+        _: *const querier_t,
+        limit: u64,
+        used: *mut u64,
+        _: U8SliceView,
+        result: *mut UnmanagedVector,
+        error: *mut UnmanagedVector,
+    ) -> i32 {
+        // The test querier always supplies live, distinct output pointers.
+        unsafe {
+            *used = 42;
+            match limit {
+                0..=41 => GoError::OutOfGas as i32,
+                42 => {
+                    *error = UnmanagedVector::some(b"invalid key".to_vec());
+                    GoError::User as i32
+                }
+                _ => {
+                    *result = UnmanagedVector::some(vec![0, 255, 128]);
+                    GoError::None as i32
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn module_kv_read_preserves_binary_results_errors_and_gas() {
+        let querier = GoQuerier {
+            state: std::ptr::null(),
+            vtable: Querier_vtable {
+                query_external: read,
+                module_kv_read: read,
+            },
+        };
+        for (limit, expected) in [
+            (41, Err(BackendError::out_of_gas())),
+            (42, Err(BackendError::user_err("invalid key"))),
+            (43, Ok(vec![0, 255, 128])),
+        ] {
+            let (result, gas) = querier.module_kv_read(&[1], limit);
+            assert_eq!(result, expected);
+            assert_eq!(gas.externally_used, 42);
+        }
     }
 }

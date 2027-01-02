@@ -77,6 +77,7 @@ type SDB struct {
 	// SDK events, which are not part of the MultiStore cache.
 	savedEventLens []int
 	flat           flatSnapshots // see sdb_flat.go
+	access         accessState
 
 	txConfig    TxConfig
 	limitLogs   bool
@@ -95,6 +96,7 @@ func NewSDB(ctx sdk.Context, k *Keeper, txConfig TxConfig) *SDB {
 		localState: NewLocalState(),
 		savedCtxs:  []sdk.Context{},
 		txConfig:   txConfig,
+		access:     accessState{list: make(accessList)},
 	}
 	if k.logLimitActive != nil {
 		sdb.limitLogs = k.logLimitActive(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()))
@@ -552,6 +554,7 @@ func (s *SDB) Snapshot() int {
 	s.savedEventLens = append(s.savedEventLens, s.evmTxCtx.EventManager().Len())
 	s.evmTxCtx = branchedCtx
 	s.savedStates = append(s.savedStates, s.localState)
+	s.access.snapshot()
 	logCount, logDataBytes := s.localState.logCount, s.localState.logDataBytes
 	s.localState = NewLocalState()
 	s.localState.logCount = logCount
@@ -581,6 +584,7 @@ func (s *SDB) RevertToSnapshot(revid int) {
 
 	s.localState = s.savedStates[revid]
 	s.savedStates = s.savedStates[:revid]
+	s.access.revert(revid)
 
 	s.Snapshot()
 }
@@ -754,8 +758,6 @@ type LocalState struct {
 	// gasRefund is the gas refund counter for the state transition, encoded as
 	// uint64 in big-endian format. It is valid for this field to be empty.
 	gasRefund []byte
-	// accessList is the EIP-2930 access list, JSON-encoded for persistence
-	accessList []byte
 }
 
 func NewLocalState() *LocalState {
@@ -764,7 +766,6 @@ func NewLocalState() *LocalState {
 		AccountChangeMap: make(map[gethcommon.Address]SnapshotAccChange),
 		ContractStorage:  make(transientStorage),
 		gasRefund:        nil,
-		accessList:       nil,
 	}
 }
 

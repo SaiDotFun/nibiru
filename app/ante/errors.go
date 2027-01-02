@@ -14,7 +14,7 @@ func registerError(errMsg string) *sdkioerrors.Error {
 
 // app/ante "sentinel" errors
 var (
-	ErrOracleAnte             = registerError("oracle ante error")
+	_                         = registerError("oracle ante error") // retired; keeps later codes
 	ErrMaxValidatorCommission = registerError("validator commission rate is above max")
 )
 

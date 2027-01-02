@@ -1,6 +1,9 @@
 package cachekv
 
-import "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/internal/conv"
+import (
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/internal/conv"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/cachekv/internal"
+)
 
 // UndoLog records writes to one or more stores so they can be taken back. It
 // replaces a stack of cache layers, where every read walks through the stack.
@@ -86,5 +89,7 @@ func (e undoEntry) undo() {
 		delete(s.cache, e.key)
 	}
 	delete(s.unsortedCache, e.key)
-	s.sortedCache.Delete([]byte(e.key))
+	if s.sortedCache != (internal.BTree{}) {
+		s.sortedCache.Delete([]byte(e.key))
+	}
 }

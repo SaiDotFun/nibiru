@@ -12,6 +12,7 @@ license-file = "LICENSE"
 
 [features]
 default = ["contract"]
+ext-raw = ["contract"]
 contract = ["iterator", "abort", "stargate", "staking", "dep:prost", "dep:prost-types", "dep:anyhow", "dep:serde_json", "dep:tiny-keccak", "dep:semver"]
 iterator = []
 abort = []

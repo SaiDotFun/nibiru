@@ -4,16 +4,12 @@ import (
 	"testing"
 	"time"
 
-	"cosmossdk.io/depinject"
-	"cosmossdk.io/log"
 	sdkmath "cosmossdk.io/math"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	banktestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/testutil"
-	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/testutil"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 
@@ -24,27 +20,16 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 )
 
 func TestSlashRedelegation(t *testing.T) {
-	// setting up
-	var stakingKeeper *stakingkeeper.Keeper
-	var bankKeeper bankkeeper.Keeper
-	var slashKeeper slashingkeeper.Keeper
-	var distrKeeper distributionkeeper.Keeper
-
-	app, err := simtestutil.Setup(depinject.Configs(
-		depinject.Supply(log.NewNopLogger()),
-		testutil.AppConfig,
-	), &stakingKeeper, &bankKeeper, &slashKeeper, &distrKeeper)
-	require.NoError(t, err)
-
-	// get sdk context, staking msg server and bond denom
+	app := sdkapp.New(t)
+	stakingKeeper, bankKeeper := app.StakingKeeper, app.BankKeeper
+	slashKeeper, distrKeeper := app.SlashingKeeper, app.DistrKeeper
 	ctx := app.NewContext(false, tmproto.Header{Height: app.LastBlockHeight() + 1})
 	stakingMsgServer := stakingkeeper.NewMsgServerImpl(stakingKeeper)
 	bondDenom := stakingKeeper.BondDenom(ctx)
-	require.NoError(t, err)
 
 	// evilVal will be slashed, goodVal won't be slashed
 	evilValPubKey := secp256k1.GenPrivKey().PubKey()
@@ -76,7 +61,7 @@ func TestSlashRedelegation(t *testing.T) {
 	banktestutil.FundAccount(bankKeeper, ctx, sdk.AccAddress(evilValAddr), testCoins)
 	createValMsg1, _ := stakingtypes.NewMsgCreateValidator(
 		evilValAddr, evilValPubKey, testCoins[0], stakingtypes.Description{Details: "test"}, stakingtypes.NewCommissionRates(sdkmath.LegacyNewDecWithPrec(5, 1), sdkmath.LegacyNewDecWithPrec(5, 1), sdkmath.LegacyNewDec(0)), sdkmath.OneInt())
-	_, err = stakingMsgServer.CreateValidator(ctx, createValMsg1)
+	_, err := stakingMsgServer.CreateValidator(ctx, createValMsg1)
 	require.NoError(t, err)
 
 	// creating good val //nolint:errcheck
@@ -90,7 +75,7 @@ func TestSlashRedelegation(t *testing.T) {
 
 	// next block, commit height 2, move to height 3
 	// acc 1 and acc 2 delegate to evil val
-	ctx = simtestutil.NextBlock(app, ctx, time.Duration(1))
+	ctx = sdkapp.NextBlock(app, ctx, time.Duration(1))
 	require.NoError(t, err)
 
 	// Acc 2 delegate
@@ -106,7 +91,7 @@ func TestSlashRedelegation(t *testing.T) {
 	// next block, commit height 3, move to height 4
 	// with the new delegations, evil val increases in voting power and commit byzantine behaviour at height 4 consensus
 	// at the same time, acc 1 and acc 2 withdraw delegation from evil val
-	ctx = simtestutil.NextBlock(app, ctx, time.Duration(1))
+	ctx = sdkapp.NextBlock(app, ctx, time.Duration(1))
 	require.NoError(t, err)
 
 	evilVal, found := stakingKeeper.GetValidator(ctx, evilValAddr)
@@ -133,7 +118,7 @@ func TestSlashRedelegation(t *testing.T) {
 	// Slash evil val for byzantine behaviour at height 4 consensus,
 	// at which acc 1 and acc 2 still contributed to evil val voting power
 	// even tho they undelegate at block 4, the valset update is applied after commited block 4 when height 4 consensus already passes
-	ctx = simtestutil.NextBlock(app, ctx, time.Duration(1))
+	ctx = sdkapp.NextBlock(app, ctx, time.Duration(1))
 	require.NoError(t, err)
 
 	// slash evil val with slash factor = 0.9, leaving only 10% of stake after slashing
@@ -154,8 +139,8 @@ func TestSlashRedelegation(t *testing.T) {
 	require.False(t, stop)
 
 	// one eternity later
-	ctx = simtestutil.NextBlock(app, ctx, time.Duration(1000000000000000000))
-	ctx = simtestutil.NextBlock(app, ctx, time.Duration(1))
+	ctx = sdkapp.NextBlock(app, ctx, time.Duration(1000000000000000000))
+	ctx = sdkapp.NextBlock(app, ctx, time.Duration(1))
 
 	// confirm that account 1 and account 2 has been slashed, and the slash amount is correct
 	balance1AfterSlashing := bankKeeper.GetBalance(ctx, testAcc1, bondDenom)

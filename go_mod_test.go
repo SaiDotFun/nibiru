@@ -19,6 +19,10 @@ var bannedUpstream = []string{
 	"github.com/cosmos/cosmos-sdk",
 	"github.com/cosmos/ibc-go",
 	"github.com/cometbft/cometbft",
+	// The depinject runtime and its module config API were removed.
+	"cosmossdk.io/api",
+	"cosmossdk.io/core",
+	"cosmossdk.io/depinject",
 }
 
 func isBannedModule(modPath string) (banned string, ok bool) {

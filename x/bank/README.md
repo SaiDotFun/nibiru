@@ -193,7 +193,7 @@ Start `unibi = 2`, `wei = 500`. `SubWei(1e12 + 200)` → `unibi = 1`, `wei = 300
 
 * EVM modules use the wei APIs; other modules can continue with standard `SendCoins`.
 * Listeners can track `EventWeiChange` to compute full 18-decimal balances.
-* Heavy operations (`SumWeiStoreBals`) should be limited to invariants and crisis checks.
+* Heavy operations (`SumWeiStoreBals`) should be limited to invariant checks in tests and simulations.
 
 ---
 
@@ -234,7 +234,7 @@ Nibiru's implementation follows the Cosmos SDK model but adds additional safegua
 - The `TotalSupply` invariant ensures total balances equal declared supply for all coins other than NIBI.  
 - NIBI is treated specially due to its dual-balance model (`unibi + wei_store`).  
 - Use invariants to catch silent corruption or bypassed mint/burn paths early.  
-- Heavy supply audits using `SumWeiStoreBals` should be limited to the crisis module.
+- Heavy supply audits using `SumWeiStoreBals` should be limited to tests and simulations.
 
 ### 4. Governance and Authority
 
@@ -251,7 +251,7 @@ Nibiru's implementation follows the Cosmos SDK model but adds additional safegua
 
 - **Avoid custom mint/burn logic** in downstream modules—use `x/bank` keepers to preserve invariants.  
 - **Audit all send paths** to ensure module accounts cannot receive tokens unintentionally.  
-- **Enable crisis invariants** in production configurations to catch unexpected supply deltas.
+- **Run the bank invariants** in tests and simulations to catch unexpected supply deltas. A zero-height export still checks them after `x/crisis` retires.
 
 ## Keepers
 
@@ -571,16 +571,16 @@ pagination:
 
 ##### denom-metadata
 
-The `denom-metadata` command allows users to query metadata for coin denominations. A user can query metadata for a single denomination using the `--denom` flag or all denominations without it.
+The `denom-metadata` command queries the metadata of one coin denomination.
 
 ```bash
-nibid query bank denom-metadata [flags]
+nibid query bank denom-metadata [denom] [flags]
 ```
 
 Example:
 
 ```bash
-nibid query bank denom-metadata --denom unibi
+nibid query bank denom-metadata unibi
 ```
 
 Example Output:
@@ -596,6 +596,20 @@ metadata:
   display: unibi
   name: SimApp Token
   symbol: STK
+```
+
+##### denoms-metadata
+
+The `denoms-metadata` command lists the metadata of all coin denominations, 100 per page by default. Pass `next_key` from a response as `--page-key` to get the next page.
+
+```bash
+nibid query bank denoms-metadata [flags]
+```
+
+Example:
+
+```bash
+nibid query bank denoms-metadata --limit 20
 ```
 
 ##### total

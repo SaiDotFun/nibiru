@@ -279,34 +279,21 @@ func TestABCI_GRPCQuery(t *testing.T) {
 	require.Equal(t, "Hello foo!", res.Greeting)
 }
 
+// CometBFT asks the app to filter peers when filter_peers is on. Nibiru sets
+// no filter, so every peer is accepted and other p2p paths are rejected.
 func TestABCI_P2PQuery(t *testing.T) {
-	addrPeerFilterOpt := func(bapp *baseapp.BaseApp) {
-		bapp.SetAddrPeerFilter(func(addrport string) abci.ResponseQuery {
-			require.Equal(t, "1.1.1.1:8000", addrport)
-			return abci.ResponseQuery{Code: uint32(3)}
-		})
+	suite := NewBaseAppSuite(t)
+
+	for _, path := range []string{
+		"/p2p/filter/addr/1.1.1.1:8000",
+		"/p2p/filter/id/testid",
+	} {
+		res := suite.baseApp.Query(abci.RequestQuery{Path: path})
+		require.Equal(t, abci.CodeTypeOK, res.Code, path)
 	}
 
-	idPeerFilterOpt := func(bapp *baseapp.BaseApp) {
-		bapp.SetIDPeerFilter(func(id string) abci.ResponseQuery {
-			require.Equal(t, "testid", id)
-			return abci.ResponseQuery{Code: uint32(4)}
-		})
-	}
-
-	suite := NewBaseAppSuite(t, addrPeerFilterOpt, idPeerFilterOpt)
-
-	addrQuery := abci.RequestQuery{
-		Path: "/p2p/filter/addr/1.1.1.1:8000",
-	}
-	res := suite.baseApp.Query(addrQuery)
-	require.Equal(t, uint32(3), res.Code)
-
-	idQuery := abci.RequestQuery{
-		Path: "/p2p/filter/id/testid",
-	}
-	res = suite.baseApp.Query(idQuery)
-	require.Equal(t, uint32(4), res.Code)
+	res := suite.baseApp.Query(abci.RequestQuery{Path: "/p2p/other/addr/x"})
+	require.NotEqual(t, abci.CodeTypeOK, res.Code)
 }
 
 func TestABCI_ListSnapshots(t *testing.T) {
@@ -596,6 +583,13 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 	respOffer := targetSuite.baseApp.OfferSnapshot(abci.RequestOfferSnapshot{Snapshot: snapshot})
 	require.Equal(t, abci.ResponseOfferSnapshot{Result: abci.ResponseOfferSnapshot_ACCEPT}, respOffer)
 
+	restored := func() []byte {
+		res := targetSuite.baseApp.Query(abci.RequestQuery{Path: "/app/restored"})
+		require.True(t, res.IsOK(), res.Log)
+		return res.Value
+	}
+	require.Equal(t, make([]byte, 8), restored())
+
 	// We should be able to pass an invalid chunk and get a verify failure, before
 	// reapplying it.
 	respApply := targetSuite.baseApp.ApplySnapshotChunk(abci.RequestApplySnapshotChunk{
@@ -625,10 +619,17 @@ func TestABCI_ApplySnapshotChunk(t *testing.T) {
 		require.Equal(t, abci.ResponseApplySnapshotChunk{
 			Result: abci.ResponseApplySnapshotChunk_ACCEPT,
 		}, respApply)
+		if index+1 < snapshot.Chunks {
+			require.Zero(t, getCheckStateCtx(targetSuite.baseApp).BlockHeight())
+		}
 	}
+	id := targetSuite.baseApp.LastCommitID()
+	require.Equal(t, append(sdk.Uint64ToBigEndian(uint64(id.Version)), id.Hash...), restored())
 
 	// the target should now have the same hash as the source
 	require.Equal(t, srcSuite.baseApp.LastCommitID(), targetSuite.baseApp.LastCommitID())
+	require.Equal(t, int64(snapshot.Height), getCheckStateCtx(targetSuite.baseApp).BlockHeight())
+	require.Equal(t, int64(snapshot.Height), getCheckStateCtx(targetSuite.baseApp).LastCommittedHeight())
 }
 
 func TestABCI_EndBlock(t *testing.T) {
@@ -1762,4 +1763,23 @@ func TestABCI_Proposal_Reset_State_Between_Calls(t *testing.T) {
 	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{
 		Header: tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1},
 	})
+}
+
+type replayStore struct {
+	sdk.CommitMultiStore
+	base int64
+}
+
+func (s *replayStore) ReplayBaseHeight() int64 { return s.base }
+
+func TestReplayBlockRetention(t *testing.T) {
+	app := baseapp.NewBaseApp(t.Name(), defaultLogger(), dbm.NewMemDB(), nil, baseapp.SetMinRetainBlocks(10))
+	store := &replayStore{CommitMultiStore: app.CommitMultiStore(), base: 100}
+	app.SetCMS(store)
+	app.InitChain(abci.RequestInitChain{})
+	require.EqualValues(t, 0, app.GetBlockRetentionHeight(9))
+	require.EqualValues(t, 95, app.GetBlockRetentionHeight(105))
+	require.EqualValues(t, 100, app.GetBlockRetentionHeight(200))
+	store.base = 0
+	require.EqualValues(t, 190, app.GetBlockRetentionHeight(200))
 }

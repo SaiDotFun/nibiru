@@ -539,6 +539,7 @@ jobs:
           name: libwasmvm-muslc
           path: artifacts/static-musl/
           if-no-files-found: error
+          retention-days: 3
 
   # test-go-alpine-musl (job): Tests Go packages against the musl static
   # `libwasmvm` artifacts in Alpine.
@@ -634,6 +635,7 @@ jobs:
           name: libwasmvm-glibc
           path: artifacts/linux-shared/
           if-no-files-found: error
+          retention-days: 3
 
   build-libwasmvm-cranelift:
     needs: [changes-wasmvm, cranelift-tests]
@@ -658,6 +660,7 @@ jobs:
           name: cranelift-libwasmvm-${{ matrix.builder }}
           path: lib/wasmvm/build/cranelift-artifacts/
           if-no-files-found: error
+          retention-days: 3
 
   # build-libwasmvm-darwin (job): Builds Darwin shared and static library
   # artifacts for `libwasmvm`.
@@ -733,6 +736,7 @@ jobs:
             artifacts/darwin/libwasmvmstatic_darwin.a
             artifacts/darwin/checksums.txt
           if-no-files-found: error
+          retention-days: 3
 
   # publish-libwasmvm-release (job): Publishes tested `libwasmvm` artifacts to a
   # GitHub Release.

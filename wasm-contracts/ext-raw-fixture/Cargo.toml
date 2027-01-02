@@ -1,0 +1,13 @@
+[package]
+name = "ext-raw-fixture"
+version = "0.1.0"
+edition.workspace = true
+description = "Contract fixture for module read tests"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nibiru-std = { workspace = true, features = ["ext-raw"] }
+serde.workspace = true

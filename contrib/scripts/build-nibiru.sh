@@ -9,7 +9,7 @@
 #   VERSION   Release version string (default: latest git tag, or branch-commit)
 #   BUILDDIR  Output directory (default: $REPO_ROOT/build)
 #   TEMPDIR   WasmVM artifact cache (default: $REPO_ROOT/temp)
-#   NIBIRU_WASMVM_BUILD_FROM_SOURCE  Build the vendored runtime on macOS (default: false). Linux always builds from source.
+#   NIBIRU_WASMVM_BUILD_FROM_SOURCE  Build the vendored runtime (required until the next ABI release).
 #   NIBIRU_WASMVM_CRANELIFT  Build with Cranelift (default: true on Linux, false on macOS).
 #   GOARCH    Target GOARCH for cross-compilation
 #   GOOS      Target GOOS for cross-compilation
@@ -438,15 +438,14 @@ main() {
   arch_name="$(detect_arch_name "$os_name")"
   version="$(compute_version)"
   commit="$(compute_commit)"
-  wasmvm_version="v1.13.2"
-  case "${NIBIRU_WASMVM_BUILD_FROM_SOURCE:-false}" in
-    true) wasmvm_version="source" ;;
-    false) ;;
+  wasmvm_version="source"
+  case "${NIBIRU_WASMVM_BUILD_FROM_SOURCE:-true}" in
+    true) ;;
+    false) log_error "Binary module reads require the in-tree WasmVM ABI. Unset NIBIRU_WASMVM_BUILD_FROM_SOURCE."; exit 1 ;;
     *) log_error "NIBIRU_WASMVM_BUILD_FROM_SOURCE must be true or false"; exit 1 ;;
   esac
   local cranelift_default=false
   if [[ "$os_name" == linux ]]; then
-    wasmvm_version="source"
     cranelift_default=true
   fi
   export NIBIRU_WASMVM_CRANELIFT="${NIBIRU_WASMVM_CRANELIFT:-$cranelift_default}"

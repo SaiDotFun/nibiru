@@ -87,7 +87,34 @@ func New(clientCtx client.Context, logger log.Logger) *Server {
 // and are delegated to the Tendermint JSON RPC server. The process is
 // non-blocking, so an external signal handler must be used.
 func (s *Server) Start(cfg config.Config) error {
+	if err := s.Listen(cfg); err != nil {
+		return err
+	}
+	return s.Serve(cfg)
+}
+
+// Listen binds the API address. Clients can connect once it returns, and get
+// answers once Serve runs.
+func (s *Server) Listen(cfg config.Config) error {
 	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
+	listener, err := tmrpcserver.Listen(cfg.API.Address, int(cfg.API.MaxOpenConnections))
+	if err != nil {
+		return err
+	}
+
+	s.registerGRPCGatewayRoutes()
+	s.listener = listener
+	return nil
+}
+
+// Serve answers requests on the listener bound by Listen. It blocks until the
+// listener is closed and always returns an error.
+func (s *Server) Serve(cfg config.Config) error {
+	s.mtx.Lock()
+	listener := s.listener
+	s.mtx.Unlock()
 
 	tmCfg := tmrpcserver.DefaultConfig()
 	tmCfg.MaxOpenConnections = int(cfg.API.MaxOpenConnections)
@@ -95,25 +122,13 @@ func (s *Server) Start(cfg config.Config) error {
 	tmCfg.WriteTimeout = time.Duration(cfg.API.RPCWriteTimeout) * time.Second
 	tmCfg.MaxBodyBytes = int64(cfg.API.RPCMaxBodyBytes)
 
-	listener, err := tmrpcserver.Listen(cfg.API.Address, tmCfg.MaxOpenConnections)
-	if err != nil {
-		s.mtx.Unlock()
-		return err
-	}
-
-	s.registerGRPCGatewayRoutes()
-	s.listener = listener
-	var h http.Handler = s.Router
-
-	s.mtx.Unlock()
-
 	if cfg.API.EnableUnsafeCORS {
 		allowAllCORS := handlers.CORS(handlers.AllowedHeaders([]string{"Content-Type"}))
-		return tmrpcserver.Serve(s.listener, allowAllCORS(h), s.logger, tmCfg)
+		return tmrpcserver.Serve(listener, allowAllCORS(s.Router), s.logger, tmCfg)
 	}
 
 	s.logger.Info("starting API server...")
-	return tmrpcserver.Serve(s.listener, s.Router, s.logger, tmCfg)
+	return tmrpcserver.Serve(listener, s.Router, s.logger, tmCfg)
 }
 
 // Close closes the API server.

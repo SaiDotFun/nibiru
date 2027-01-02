@@ -92,10 +92,6 @@ func newFilter(
 	}
 }
 
-const (
-	maxToOverhang = 600
-)
-
 // Logs searches the blockchain for matching log entries, returning all from the
 // first block that contains matches, updating the start of the filter accordingly.
 func (f *Filter) Logs(ctx context.Context, logLimit int, blockLimit int64) ([]*gethcore.Log, error) {
@@ -164,8 +160,9 @@ func (f *Filter) Logs(ctx context.Context, logLimit int, blockLimit int64) ([]*g
 	// check bounds
 	if f.criteria.FromBlock.Int64() > head {
 		return []*gethcore.Log{}, nil
-	} else if f.criteria.ToBlock.Int64() > head+maxToOverhang {
-		f.criteria.ToBlock = big.NewInt(head + maxToOverhang)
+	} else if f.criteria.ToBlock.Int64() > head {
+		// Later blocks do not exist yet.
+		f.criteria.ToBlock = big.NewInt(head)
 	}
 
 	from := f.criteria.FromBlock.Int64()

@@ -309,7 +309,7 @@ Getting all entries:
 			),
 		),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			reqPag, err := client.ReadPageRequest(client.MustFlagSetWithPageKeyDecoded(cmd.Flags()))
+			reqPag, err := client.ReadPageRequest(cmd.Flags())
 			if err != nil {
 				return err
 			}
