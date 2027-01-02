@@ -1,6 +1,7 @@
 package types
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -249,6 +250,34 @@ func TestMsgMultiSendValidation(t *testing.T) {
 			require.Contains(t, err.Error(), tc.expErrMsg)
 		}
 	}
+}
+
+// Each output adds a new denom, so the running total grows with every output.
+// Validation must cost about twice as much for twice the outputs.
+func TestValidateInputsOutputsCostIsLinear(t *testing.T) {
+	addr := sdk.AccAddress([]byte("_______alice________"))
+	message := func(numOutputs int) ([]Input, []Output) {
+		coins := make([]sdk.Coin, numOutputs)
+		outputs := make([]Output, numOutputs)
+		for i := range outputs {
+			coins[i] = sdk.NewInt64Coin(fmt.Sprintf("denom%05d", i), int64(i+1))
+			outputs[i] = NewOutput(addr, sdk.NewCoins(coins[i]))
+		}
+		return []Input{NewInput(addr, sdk.NewCoins(coins...))}, outputs
+	}
+	allocs := func(numOutputs int) float64 {
+		inputs, outputs := message(numOutputs)
+		return testing.AllocsPerRun(1, func() {
+			require.NoError(t, ValidateInputsOutputs(inputs, outputs))
+		})
+	}
+	small, large := allocs(200), allocs(400)
+	require.Less(t, large, 2.5*small, "200 outputs: %v allocations, 400 outputs: %v", small, large)
+
+	// Sums still have to match in every denom.
+	inputs, outputs := message(50)
+	outputs[7].Coins = sdk.NewCoins(sdk.NewInt64Coin("denom00007", 9))
+	require.ErrorIs(t, ValidateInputsOutputs(inputs, outputs), ErrInputOutputMismatch)
 }
 
 func TestMsgMultiSendGetSignBytes(t *testing.T) {

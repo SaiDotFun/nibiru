@@ -2,18 +2,19 @@ package grpc
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
 	"github.com/improbable-eng/grpc-web/go/grpcweb"
 	"google.golang.org/grpc"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 )
 
 // StartGRPCWeb starts a gRPC-Web server on the given address.
-func StartGRPCWeb(grpcSrv *grpc.Server, config config.Config) (*http.Server, error) {
+func StartGRPCWeb(logger log.Logger, grpcSrv *grpc.Server, config config.Config) (*http.Server, error) {
 	var options []grpcweb.Option
 	if config.GRPCWeb.EnableUnsafeCORS {
 		options = append(options,
@@ -23,24 +24,23 @@ func StartGRPCWeb(grpcSrv *grpc.Server, config config.Config) (*http.Server, err
 		)
 	}
 
+	// Bind before returning, so a port in use fails the start and clients can
+	// connect from here on.
+	addr := config.GRPCWeb.Address
+	if addr == "" {
+		addr = ":http" // as http.Server.ListenAndServe does
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("[grpc] failed to serve: %w", err)
+	}
+
 	wrappedServer := grpcweb.WrapServer(grpcSrv, options...)
 	grpcWebSrv := &http.Server{
-		Addr:              config.GRPCWeb.Address,
+		Addr:              listener.Addr().String(),
 		Handler:           wrappedServer,
 		ReadHeaderTimeout: 500 * time.Millisecond,
 	}
-
-	errCh := make(chan error)
-	go func() {
-		if err := grpcWebSrv.ListenAndServe(); err != nil {
-			errCh <- fmt.Errorf("[grpc] failed to serve: %w", err)
-		}
-	}()
-
-	select {
-	case err := <-errCh:
-		return nil, err
-	case <-time.After(types.ServerStartTime): // assume server started successfully
-		return grpcWebSrv, nil
-	}
+	go serve(logger, "gRPC-Web", grpcWebSrv.Serve, listener)
+	return grpcWebSrv, nil
 }

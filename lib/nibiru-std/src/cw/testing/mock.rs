@@ -505,6 +505,8 @@ pub type MockQuerierCustomHandlerResult = SystemResult<ContractResult<Binary>>;
 /// and configurable handlers for Wasm queries and custom queries.
 pub struct MockQuerier<C: DeserializeOwned = Empty> {
     bank: BankQuerier,
+    #[cfg(feature = "ext-raw")]
+    ext_raw: Option<Box<crate::ext_raw::Handler>>,
     #[cfg(feature = "staking")]
     staking: StakingQuerier,
     #[cfg(feature = "cosmwasm_1_3")]
@@ -520,9 +522,19 @@ pub struct MockQuerier<C: DeserializeOwned = Empty> {
 }
 
 impl<C: DeserializeOwned> MockQuerier<C> {
+    #[cfg(feature = "ext-raw")]
+    pub fn update_ext_raw(
+        &mut self,
+        handler: impl Fn(crate::ext_raw::Module, &[u8]) -> StdResult<Option<Binary>> + 'static,
+    ) {
+        self.ext_raw = Some(Box::new(handler));
+    }
+
     pub fn new(balances: &[(&str, &[Coin])]) -> Self {
         MockQuerier {
             bank: BankQuerier::new(balances),
+            #[cfg(feature = "ext-raw")]
+            ext_raw: None,
             #[cfg(feature = "cosmwasm_1_3")]
             distribution: DistributionQuerier::default(),
             #[cfg(feature = "staking")]
@@ -617,6 +629,13 @@ impl Default for MockQuerier {
 }
 
 impl<C: CustomQuery + DeserializeOwned> Querier for MockQuerier<C> {
+    #[cfg(feature = "ext-raw")]
+    fn module_kv_read(&self, request: &[u8]) -> StdResult<Vec<u8>> {
+        let handler = self.ext_raw.as_deref()
+            .ok_or_else(|| StdError::generic_err("module KV reads unavailable"))?;
+        crate::ext_raw::mock_read(request, handler)
+    }
+
     fn raw_query(&self, bin_request: &[u8]) -> QuerierResult {
         let request: QueryRequest<C> = match from_json(bin_request) {
             Ok(v) => v,

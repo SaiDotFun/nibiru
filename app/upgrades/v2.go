@@ -2,15 +2,12 @@ package upgrades
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
-
-	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/app/keepers"
@@ -28,9 +25,9 @@ var (
 
 	Upgrade2_1_0 = Upgrade{
 		UpgradeName: "v2.1.0",
-		Handler:     Handler_v2_1{},
+		Handler:     DefaultUpgradeHandler{},
 		StoreUpgrades: store.StoreUpgrades{
-			Added: []string{ibcwasmtypes.ModuleName},
+			Added: []string{"08-wasm"},
 		},
 	}
 
@@ -62,11 +59,7 @@ var (
 
 	Upgrade2_11_0 = NewVanillaUpgrade("v2.11.0")
 
-	Upgrade2_12_0 = Upgrade{
-		UpgradeName:   "v2.12.0",
-		Handler:       Handler_v2_12{},
-		StoreUpgrades: store.StoreUpgrades{},
-	}
+	Upgrade2_12_0 = NewVanillaUpgrade("v2.12.0")
 	Upgrade2_13_0 = NewVanillaUpgrade("v2.13.0")
 
 	// FIXME: Add v2.14.0 to all_upgrades.go before actual release.
@@ -135,31 +128,6 @@ func (h Handler_v2_16) Handler(
 	}
 }
 
-var _ HandlerImpl = (*Handler_v2_1)(nil)
-
-type Handler_v2_1 struct{}
-
-func (h Handler_v2_1) Handler(
-	mm *module.Manager,
-	cfg module.Configurator,
-	nibiru *keepers.PublicKeepers,
-) upgradetypes.UpgradeHandler {
-	return func(ctx sdk.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
-		clientKeeper := nibiru.IbcKeeper.ClientKeeper
-		// explicitly update the IBC 02-client params, adding the wasm client type if it is not there
-		params := clientKeeper.GetParams(ctx)
-
-		hasWasmClient := slices.Contains(params.AllowedClients, ibcwasmtypes.Wasm)
-
-		if !hasWasmClient {
-			params.AllowedClients = append(params.AllowedClients, ibcwasmtypes.Wasm)
-			clientKeeper.SetParams(ctx, params)
-		}
-
-		return mm.RunMigrations(ctx, cfg, fromVM)
-	}
-}
-
 var _ HandlerImpl = (*Handler_v2_5)(nil)
 
 type Handler_v2_5 struct{}
@@ -200,29 +168,6 @@ func (h Handler_v2_7) Handler(
 		err := runUpgrade2_7_0(nibiru, ctx)
 		if err != nil {
 			return fromVM, fmt.Errorf("v2.7.0 upgrade failure: %w", err)
-		}
-
-		return mm.RunMigrations(ctx, cfg, fromVM)
-	}
-}
-
-var _ HandlerImpl = (*Handler_v2_12)(nil)
-
-type Handler_v2_12 struct{}
-
-func (h Handler_v2_12) Handler(
-	mm *module.Manager,
-	cfg module.Configurator,
-	nibiru *keepers.PublicKeepers,
-) upgradetypes.UpgradeHandler {
-	return func(
-		ctx sdk.Context,
-		plan upgradetypes.Plan,
-		fromVM module.VersionMap,
-	) (module.VersionMap, error) {
-		err := runUpgrade2_12_0(nibiru, ctx)
-		if err != nil {
-			return fromVM, fmt.Errorf("v2.12.0 upgrade failure: %w", err)
 		}
 
 		return mm.RunMigrations(ctx, cfg, fromVM)

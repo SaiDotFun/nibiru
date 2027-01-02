@@ -6,33 +6,23 @@ import (
 	"math"
 	"testing"
 
-	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
-	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-
-	"cosmossdk.io/depinject"
 
 	baseapptestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
 	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
-	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	xauthsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
-	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 )
@@ -71,48 +61,15 @@ func TestBaseApp_BlockGas(t *testing.T) {
 	}
 
 	for _, tc := range testcases {
-		var (
-			bankKeeper        bankkeeper.Keeper
-			accountKeeper     authkeeper.AccountKeeper
-			appBuilder        *runtime.AppBuilder
-			txConfig          client.TxConfig
-			cdc               codec.Codec
-			pcdc              codec.ProtoCodecMarshaler
-			interfaceRegistry codectypes.InterfaceRegistry
-			err               error
-		)
-
-		appConfig := depinject.Configs(makeTestConfig())
-
-		err = depinject.Inject(appConfig,
-			&bankKeeper,
-			&accountKeeper,
-			&interfaceRegistry,
-			&txConfig,
-			&cdc,
-			&pcdc,
-			&appBuilder)
-		require.NoError(t, err)
-
-		bapp := appBuilder.Build(log.NewNopLogger(), dbm.NewMemDB(), nil)
-		err = bapp.Load(true)
-		require.NoError(t, err)
-
 		t.Run(tc.name, func(t *testing.T) {
-			baseapptestutil.RegisterInterfaces(interfaceRegistry)
+			bapp := sdkapp.NewWithConfig(t, sdkapp.Config{AtGenesis: true})
+			bankKeeper, accountKeeper := bapp.BankKeeper, bapp.AccountKeeper
+			txConfig := bapp.TxConfig
+			baseapptestutil.RegisterInterfaces(bapp.InterfaceRegistry)
 			baseapptestutil.RegisterKeyValueServer(bapp.MsgServiceRouter(), BlockGasImpl{
 				panicTx:      tc.panicTx,
 				gasToConsume: tc.gasToConsume,
-				key:          bapp.UnsafeFindStoreKey(banktypes.ModuleName),
-			})
-
-			genState := GenesisStateWithSingleValidator(t, cdc, appBuilder)
-			stateBytes, err := tmjson.MarshalIndent(genState, "", " ")
-			require.NoError(t, err)
-			bapp.InitChain(abci.RequestInitChain{
-				Validators:      []abci.ValidatorUpdate{},
-				ConsensusParams: simtestutil.DefaultConsensusParams,
-				AppStateBytes:   stateBytes,
+				key:          bapp.Keys[banktypes.ModuleName],
 			})
 
 			ctx := bapp.NewContext(false, tmproto.Header{})
@@ -123,7 +80,7 @@ func TestBaseApp_BlockGas(t *testing.T) {
 
 			// test account and fund
 			priv1, _, addr1 := testdata.KeyTestPubAddr()
-			err = bankKeeper.MintCoins(ctx, mint.ModuleName, feeAmount)
+			err := bankKeeper.MintCoins(ctx, mint.ModuleName, feeAmount)
 			require.NoError(t, err)
 			err = bankKeeper.SendCoinsFromModuleToAccount(ctx, mint.ModuleName, addr1, feeAmount)
 			require.NoError(t, err)
@@ -154,7 +111,7 @@ func TestBaseApp_BlockGas(t *testing.T) {
 
 			// check result
 			ctx = bapp.GetContextForDeliverTx(txBytes)
-			okValue := ctx.KVStore(bapp.UnsafeFindStoreKey(banktypes.ModuleName)).Get([]byte("ok"))
+			okValue := ctx.KVStore(bapp.Keys[banktypes.ModuleName]).Get([]byte("ok"))
 
 			if tc.expErr {
 				if tc.panicTx {

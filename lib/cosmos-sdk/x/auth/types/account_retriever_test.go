@@ -6,13 +6,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/network"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/testutil"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 )
 
 func TestAccountRetriever(t *testing.T) {
-	cfg, err := network.DefaultConfigWithAppConfig(testutil.AppConfig)
-	require.NoError(t, err)
+	cfg := sdkapp.NetworkConfig()
 	cfg.NumValidators = 1
 	cfg.TimeoutCommit = 0
 	cfg.SkipREST = true

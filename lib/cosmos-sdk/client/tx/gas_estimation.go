@@ -31,24 +31,9 @@ func TransactionCounterGasAllowance() uint64 {
 		config.WriteCostFlat + config.WriteCostPerByte*counterBytes
 }
 
-func estimationAllowance(res *txtypes.SimulateResponse, msgs ...sdk.Msg) uint64 {
+func estimationAllowance(res *txtypes.SimulateResponse) uint64 {
 	if res.GasInfo.GasUsed == 0 {
 		return 0
-	}
-	// Oracle vote/prevote transactions reset the meter to a fixed charge after
-	// the counter runs. Do not add ordinary SDK overhead to that charge.
-	if len(msgs) > 0 {
-		oracle := true
-		for _, msg := range msgs {
-			switch sdk.MsgTypeURL(msg) {
-			case "/nibiru.oracle.v1.MsgAggregateExchangeRateVote", "/nibiru.oracle.v1.MsgAggregateExchangeRatePrevote":
-			default:
-				oracle = false
-			}
-		}
-		if oracle {
-			return 0
-		}
 	}
 	return TransactionCounterGasAllowance()
 }
@@ -80,8 +65,8 @@ func feeCollectorGasAllowance(f Factory) uint64 {
 	return allowance
 }
 
-func totalEstimationAllowance(res *txtypes.SimulateResponse, f Factory, msgs ...sdk.Msg) uint64 {
-	counter := estimationAllowance(res, msgs...)
+func totalEstimationAllowance(res *txtypes.SimulateResponse, f Factory) uint64 {
+	counter := estimationAllowance(res)
 	if counter == 0 {
 		return 0
 	}
@@ -152,7 +137,7 @@ func calculateGas(conn gogogrpc.ClientConn, f Factory, msgs ...sdk.Msg) (*txtype
 		if err != nil {
 			return nil, 0, err
 		}
-		required, err := adjustedGas(res.GasInfo.GasUsed, totalEstimationAllowance(res, f, msgs...), f.GasAdjustment())
+		required, err := adjustedGas(res.GasInfo.GasUsed, totalEstimationAllowance(res, f), f.GasAdjustment())
 		if err != nil {
 			return nil, 0, err
 		}
@@ -166,9 +151,9 @@ func calculateGas(conn gogogrpc.ClientConn, f Factory, msgs ...sdk.Msg) (*txtype
 	return nil, 0, fmt.Errorf("automatic gas estimate did not stabilize after 4 simulations; retry with an explicit --gas limit or a larger --gas-adjustment")
 }
 
-func gasEstimateResponse(res *txtypes.SimulateResponse, f Factory, msgs ...sdk.Msg) GasEstimateResponse {
+func gasEstimateResponse(res *txtypes.SimulateResponse, f Factory) GasEstimateResponse {
 	return GasEstimateResponse{
 		GasEstimate: f.Gas(), GasUsed: res.GasInfo.GasUsed,
-		EstimationAllowance: totalEstimationAllowance(res, f, msgs...), GasAdjustment: f.GasAdjustment(),
+		EstimationAllowance: totalEstimationAllowance(res, f), GasAdjustment: f.GasAdjustment(),
 	}
 }

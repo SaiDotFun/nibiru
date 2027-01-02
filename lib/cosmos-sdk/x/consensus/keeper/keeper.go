@@ -5,9 +5,7 @@
 // store, serves the Params query, and rejects MsgUpdateParams, because the
 // x-consensus contract owns the consensus params. The types moved to
 // github.com/NibiruChain/nibiru/v2/x/consensus/types, which this package
-// imports. It is kept only for lib's own depinject test apps (the
-// testutil/app_config.go files and testutil/configurator) and the ibc-go
-// simapps, and will be removed together with that test wiring.
+// imports. Only the SDK test app uses this module.
 package keeper
 
 import (

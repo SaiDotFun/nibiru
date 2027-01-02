@@ -27,6 +27,10 @@ is not part of the Nibiru website documentation.
 - [10. Indexed event search and live event filters](./10-indexed-event-search-and-live-filters.md)
 - [11. CW3 Flex Multisig 3.0](./11-cw3-flex-multisig-v3.md)
 
+## Accepted Decisions
+
+- [16. Keep machine failures out of transaction results](./16-machine-failures.md)
+
 ## Proposed Decisions
 
 - [12. When is a module retired?](./12-module-retirement.md)

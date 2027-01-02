@@ -1,24 +1,17 @@
 package baseapp_test
 
 import (
-	"os"
 	"testing"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-
-	"cosmossdk.io/depinject"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
@@ -27,13 +20,8 @@ import (
 
 func TestRegisterMsgService(t *testing.T) {
 	// Setup baseapp.
-	var (
-		appBuilder *runtime.AppBuilder
-		registry   codectypes.InterfaceRegistry
-	)
-	err := depinject.Inject(makeMinimalConfig(), &appBuilder, &registry)
-	require.NoError(t, err)
-	app := appBuilder.Build(log.NewTMLogger(log.NewSyncWriter(os.Stdout)), dbm.NewMemDB(), nil)
+	app, encCfg := newMinimalApp(t)
+	registry := encCfg.InterfaceRegistry
 
 	require.Panics(t, func() {
 		testdata.RegisterMsgServer(
@@ -55,14 +43,8 @@ func TestRegisterMsgService(t *testing.T) {
 
 func TestRegisterMsgServiceTwice(t *testing.T) {
 	// Setup baseapp.
-	var (
-		appBuilder *runtime.AppBuilder
-		registry   codectypes.InterfaceRegistry
-	)
-	err := depinject.Inject(makeMinimalConfig(), &appBuilder, &registry)
-	require.NoError(t, err)
-	db := dbm.NewMemDB()
-	app := appBuilder.Build(log.NewTMLogger(log.NewSyncWriter(os.Stdout)), db, nil)
+	app, encCfg := newMinimalApp(t)
+	registry := encCfg.InterfaceRegistry
 	testdata.RegisterInterfaces(registry)
 
 	// First time registering service shouldn't panic.
@@ -85,14 +67,9 @@ func TestRegisterMsgServiceTwice(t *testing.T) {
 func TestMsgService(t *testing.T) {
 	priv, _, _ := testdata.KeyTestPubAddr()
 
-	var (
-		appBuilder        *runtime.AppBuilder
-		cdc               codec.ProtoCodecMarshaler
-		interfaceRegistry codectypes.InterfaceRegistry
-	)
-	err := depinject.Inject(makeMinimalConfig(), &appBuilder, &cdc, &interfaceRegistry)
-	require.NoError(t, err)
-	app := appBuilder.Build(log.NewNopLogger(), dbm.NewMemDB(), nil)
+	app, encCfg := newMinimalApp(t)
+	interfaceRegistry := encCfg.InterfaceRegistry
+	cdc := codec.NewProtoCodec(interfaceRegistry)
 
 	// patch in TxConfig instead of using an output from x/auth/tx
 	txConfig := authtx.NewTxConfig(cdc, authtx.DefaultSignModes)
@@ -111,7 +88,7 @@ func TestMsgService(t *testing.T) {
 	txBuilder := txConfig.NewTxBuilder()
 	txBuilder.SetFeeAmount(testdata.NewTestFeeAmount())
 	txBuilder.SetGasLimit(testdata.NewTestGasLimit())
-	err = txBuilder.SetMsgs(&msg)
+	err := txBuilder.SetMsgs(&msg)
 	require.NoError(t, err)
 
 	// First round: we gather all the signer infos. We use the "set empty

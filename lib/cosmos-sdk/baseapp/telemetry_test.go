@@ -59,7 +59,7 @@ func executionMetric(t *testing.T, reg *prometheus.Registry, name string, labels
 }
 
 func TestExecutionTelemetryDelivery(t *testing.T) {
-	for _, failure := range []string{"", "ante", "post", "handler", "gas", "malformed", "validation"} {
+	for _, failure := range []string{"", "ante", "handler", "gas", "malformed", "validation"} {
 		t.Run("failure="+failure, func(t *testing.T) {
 			var baselineResponse abci.ExecTxResult
 			var baselineHash []byte
@@ -77,11 +77,6 @@ func TestExecutionTelemetryDelivery(t *testing.T) {
 							}
 							return ctx, nil
 						})
-						if failure == "post" {
-							app.SetPostHandler(func(ctx sdk.Context, _ sdk.Tx, _, _ bool) (sdk.Context, error) {
-								return ctx, errors.New("post rejected")
-							})
-						}
 					})
 					baseapptestutil.RegisterCounterServer(suite.baseApp.MsgServiceRouter(), CounterServerImpl{t, capKey1, []byte("counter")})
 					suite.baseApp.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})

@@ -193,6 +193,20 @@ func OnReconnect(cb func()) func(*WSClient) {
 	}
 }
 
+// AddOnReconnect adds a callback to the one from OnReconnect. It is safe to use
+// on a running client.
+func (c *WSClient) AddOnReconnect(cb func()) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	previous := c.onReconnect
+	c.onReconnect = func() {
+		if previous != nil {
+			previous()
+		}
+		cb()
+	}
+}
+
 // String returns WS client full address.
 func (c *WSClient) String() string {
 	return fmt.Sprintf("WSClient{%s (%s)}", c.Address, c.Endpoint)
@@ -226,7 +240,11 @@ func (c *WSClient) OnStart() error {
 // Stop overrides service.Service#Stop. There is no other way to wait until Quit
 // channel is closed.
 func (c *WSClient) Stop() error {
-	if err := c.BaseService.Stop(); err != nil {
+	// startReadWriteRoutines takes the same lock, so no routine starts after this.
+	c.mtx.Lock()
+	err := c.BaseService.Stop()
+	c.mtx.Unlock()
+	if err != nil {
 		return err
 	}
 	// only close user-facing channels when we can't write to them
@@ -250,12 +268,8 @@ func (c *WSClient) IsActive() bool {
 
 // Send the given RPC request to the server. Results will be available on
 // ResponsesCh, errors, if any, on ErrorsCh. Will block until send succeeds or
-// ctx.Done is closed. With reconnect disabled, it also returns when the client stops.
+// ctx.Done is closed or the client stops.
 func (c *WSClient) Send(ctx context.Context, request types.RPCRequest) error {
-	var stopped <-chan struct{}
-	if c.disableReconnect {
-		stopped = c.Quit()
-	}
 	select {
 	case c.send <- request:
 		c.Logger.Info("sent a request", "req", request)
@@ -265,7 +279,7 @@ func (c *WSClient) Send(ctx context.Context, request types.RPCRequest) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-stopped:
+	case <-c.Quit():
 		return service.ErrAlreadyStopped
 	}
 }
@@ -343,7 +357,7 @@ func (c *WSClient) dial(ctx context.Context) error {
 }
 
 // reconnect tries to redial up to maxReconnectAttempts with exponential
-// backoff.
+// backoff. It gives up when the client stops.
 func (c *WSClient) reconnect() error {
 	attempt := 0
 
@@ -361,15 +375,26 @@ func (c *WSClient) reconnect() error {
 		backoffDuration := jitter + ((1 << uint(attempt)) * time.Second)
 
 		c.Logger.Info("reconnecting", "attempt", attempt+1, "backoff_duration", backoffDuration)
-		time.Sleep(backoffDuration)
+		select {
+		case <-time.After(backoffDuration):
+		case <-c.Quit():
+			return service.ErrAlreadyStopped
+		}
 
 		err := c.dial(nil)
+		if err == nil && c.stopped() {
+			c.conn.Close()
+			return service.ErrAlreadyStopped
+		}
 		if err != nil {
 			c.Logger.Error("failed to redial", "err", err)
 		} else {
 			c.Logger.Info("reconnected")
-			if c.onReconnect != nil {
-				go c.onReconnect()
+			c.mtx.RLock()
+			onReconnect := c.onReconnect
+			c.mtx.RUnlock()
+			if onReconnect != nil {
+				go onReconnect()
 			}
 			return nil
 		}
@@ -382,7 +407,25 @@ func (c *WSClient) reconnect() error {
 	}
 }
 
+// stopped does not use IsRunning, which is false for a client that was started
+// with OnStart instead of Start, as the EVM server does.
+func (c *WSClient) stopped() bool {
+	select {
+	case <-c.Quit():
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *WSClient) startReadWriteRoutines() {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	if c.stopped() {
+		// The client stopped during a reconnect.
+		c.conn.Close()
+		return
+	}
 	c.wg.Add(2)
 	c.readRoutineQuit = make(chan struct{})
 	go c.readRoutine()
@@ -428,6 +471,9 @@ func (c *WSClient) reconnectRoutine() {
 			// wait until writeRoutine and readRoutine finish
 			c.wg.Wait()
 			if err := c.reconnect(); err != nil {
+				if c.stopped() {
+					return
+				}
 				c.Logger.Error("failed to reconnect", "err", err, "original_err", originalError)
 				if err = c.Stop(); err != nil {
 					c.Logger.Error("failed to stop conn", "error", err)
@@ -557,7 +603,11 @@ func (c *WSClient) readRoutine() {
 		}
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
-			if !c.disableReconnect && !websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure) {
+			// writeRoutine closes the connection when the client stops.
+			if c.stopped() {
+				return
+			}
+			if !c.disableReconnect && websocket.IsCloseError(err, websocket.CloseNormalClosure) {
 				return
 			}
 

@@ -26,7 +26,6 @@ Z-ante:
           - app/ante.go
           - evm/evmante/**
           - lib/cosmos-sdk/x/auth/ante/**
-          - lib/ibc-go/modules/core/ante/**
 
 Z-bft:
   - changed-files:
