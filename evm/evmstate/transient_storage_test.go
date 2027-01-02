@@ -76,7 +76,7 @@ func TestTransientStorageExplicitZeroAndAbsentSlots(t *testing.T) {
 	require.Equal(t, v1, sdb.GetTransientState(addr2, k1))
 }
 
-// TestEIP1153DisabledByDefault verifies that TLOAD and TSTORE are rejected
+// TestEIP1153DisabledByDefault verifies that TLOAD and TSTORE are each rejected
 // under Nibiru's default chain config and EVM params (CancunTime == nil,
 // ExtraEIPs == []).
 func TestEIP1153DisabledByDefault(t *testing.T) {
@@ -88,37 +88,55 @@ func TestEIP1153DisabledByDefault(t *testing.T) {
 	require.Empty(t, params.ExtraEIPs)
 	require.Nil(t, evm.EthereumConfig(k.EthChainID(ctx)).CancunTime)
 
-	// PUSH1 1, PUSH1 0, TSTORE, PUSH1 0, TLOAD, POP, STOP
-	code := []byte{
-		byte(vm.PUSH1), 1,
-		byte(vm.PUSH1), 0,
-		byte(vm.TSTORE),
-		byte(vm.PUSH1), 0,
-		byte(vm.TLOAD),
-		byte(vm.POP),
-		byte(vm.STOP),
+	cases := []struct {
+		name      string
+		addr      gethcommon.Address
+		code      []byte
+		wantError string
+	}{
+		{
+			name: "TLOAD",
+			addr: gethcommon.HexToAddress("0x0000000000000000000000000000000000002001"),
+			// PUSH1 0, TLOAD, STOP
+			code:      []byte{byte(vm.PUSH1), 0, byte(vm.TLOAD), byte(vm.STOP)},
+			wantError: "invalid opcode: TLOAD",
+		},
+		{
+			name: "TSTORE",
+			addr: gethcommon.HexToAddress("0x0000000000000000000000000000000000002003"),
+			// PUSH1 1, PUSH1 0, TSTORE, STOP
+			code:      []byte{byte(vm.PUSH1), 1, byte(vm.PUSH1), 0, byte(vm.TSTORE), byte(vm.STOP)},
+			wantError: "invalid opcode: TSTORE",
+		},
 	}
-	contractAddr := gethcommon.HexToAddress("0x0000000000000000000000000000000000002001")
+
 	sdb := deps.NewStateDB()
-	sdb.SetCode(contractAddr, code)
+	for _, tc := range cases {
+		sdb.SetCode(tc.addr, tc.code)
+	}
 	sdb.Commit()
 	deps.Commit()
 
-	msg := core.Message{
-		From:      deps.Sender.EthAddr,
-		To:        &contractAddr,
-		Nonce:     0,
-		Value:     big.NewInt(0),
-		GasLimit:  100_000,
-		GasPrice:  big.NewInt(0),
-		GasFeeCap: big.NewInt(0),
-		GasTipCap: big.NewInt(0),
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := tc.addr
+			msg := core.Message{
+				From:      deps.Sender.EthAddr,
+				To:        &addr,
+				Nonce:     uint64(i),
+				Value:     big.NewInt(0),
+				GasLimit:  100_000,
+				GasPrice:  big.NewInt(0),
+				GasFeeCap: big.NewInt(0),
+				GasTipCap: big.NewInt(0),
+			}
+			callSDB := k.NewSDB(ctx, k.TxConfig(ctx, gethcommon.Hash{byte(i + 1)}))
+			evmObj := k.NewEVM(ctx, msg, k.GetEVMConfig(ctx), nil, callSDB)
+			resp, err := k.ApplyEvmMsg(msg, evmObj, true)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantError, resp.VmError)
+		})
 	}
-	callSDB := k.NewSDB(ctx, k.TxConfig(ctx, gethcommon.Hash{1}))
-	evmObj := k.NewEVM(ctx, msg, k.GetEVMConfig(ctx), nil, callSDB)
-	resp, err := k.ApplyEvmMsg(msg, evmObj, true)
-	require.NoError(t, err)
-	require.Contains(t, resp.VmError, "invalid opcode")
 }
 
 // TestEIP1153NestedCallsWriteClearAndRevert executes real TSTORE/TLOAD
@@ -166,14 +184,15 @@ func TestEIP1153NestedCallsWriteClearAndRevert(t *testing.T) {
 	}
 
 	// Mode 5 runs the full nested write/clear/revert scenario in one tx and
-	// returns 5 32-byte words:
+	// returns 6 32-byte words:
 	//   [0] r1: TLOAD(0) right after outer TSTORE(0, 0x2a) -> 0x2a
 	//   [1] r2: TLOAD(0) after reverting inner TSTORE(0, 0) -> 0x2a
 	//   [2] r3: TLOAD(0) in deeper nested call after inner TSTORE(0, 0) -> 0
 	//   [3] r4: TLOAD(0) in inner call after reverting deeper TSTORE(0, 0x99) -> 0
 	//   [4] r5: TLOAD(0) in outer call after inner clear returned -> 0
+	//   [5] r6: TLOAD(1) nonzero sentinel left at end of tx -> 0x7b
 	ret := call(5, 0)
-	require.Len(t, ret, 5*32)
+	require.Len(t, ret, 6*32)
 	word := func(i int) *big.Int {
 		return new(big.Int).SetBytes(ret[i*32 : (i+1)*32])
 	}
@@ -182,12 +201,13 @@ func TestEIP1153NestedCallsWriteClearAndRevert(t *testing.T) {
 	require.Equal(t, int64(0), word(2).Int64(), "r3: deeper nested read after clear sees zero")
 	require.Equal(t, int64(0), word(3).Int64(), "r4: reverted deeper write preserves cleared zero")
 	require.Equal(t, int64(0), word(4).Int64(), "r5: outer frame sees committed clear as zero")
+	require.Equal(t, int64(0x7b), word(5).Int64(), "r6: nonzero sentinel present at end of tx")
 
-	// Mode 0 in a fresh transaction confirms transient storage does not persist
-	// across transactions.
-	retNextTx := call(0, 1)
+	// Mode 1 reads slot 1 (where mode 5 left nonzero sentinel 0x7b) in a fresh
+	// transaction, proving transient storage resets across transactions.
+	retNextTx := call(1, 1)
 	require.Len(t, retNextTx, 32)
-	require.Equal(t, int64(0), new(big.Int).SetBytes(retNextTx).Int64())
+	require.Equal(t, int64(0), new(big.Int).SetBytes(retNextTx).Int64(), "sentinel slot resets across transactions")
 }
 
 // tinyAsm assembles simple EVM bytecode with 2-byte PUSH2 jump labels.
@@ -277,6 +297,7 @@ func buildTransientTestContract() []byte {
 		a.jumpI(label)
 	}
 	dispatch(0, "mode0_read")
+	dispatch(1, "mode1_read_slot1")
 	dispatch(2, "mode2_clear_and_nest")
 	dispatch(3, "mode3_write_revert")
 	dispatch(4, "mode4_clear_revert")
@@ -288,6 +309,16 @@ func buildTransientTestContract() []byte {
 	// mode 0: return TLOAD(0) (32 bytes)
 	a.label("mode0_read")
 	a.push1(0)
+	a.op(vm.TLOAD)
+	a.push1(0x20)
+	a.op(vm.MSTORE)
+	a.push1(0x20)
+	a.push1(0x20)
+	a.op(vm.RETURN)
+
+	// mode 1: return TLOAD(1) (32 bytes)
+	a.label("mode1_read_slot1")
+	a.push1(1)
 	a.op(vm.TLOAD)
 	a.push1(0x20)
 	a.op(vm.MSTORE)
@@ -329,11 +360,14 @@ func buildTransientTestContract() []byte {
 	a.push1(0)
 	a.op(vm.REVERT)
 
-	// mode 5: full nested write/clear/revert driver returning 5 words at mem[0x100..0x1a0]
+	// mode 5: full nested write/clear/revert driver returning 6 words at mem[0x100..0x1c0]
 	a.label("mode5_driver")
-	// TSTORE(0, 0x2a)
+	// TSTORE(0, 0x2a) and leave nonzero sentinel TSTORE(1, 0x7b)
 	a.push1(0x2a)
 	a.push1(0)
+	a.op(vm.TSTORE)
+	a.push1(0x7b)
+	a.push1(1)
 	a.op(vm.TSTORE)
 	// r1 -> mem[0x100]
 	a.push1(0)
@@ -354,8 +388,13 @@ func buildTransientTestContract() []byte {
 	a.op(vm.TLOAD)
 	a.push2(0x180)
 	a.op(vm.MSTORE)
-	// return 5 * 32 = 0xa0 bytes from 0x100
-	a.push1(0xa0)
+	// r6 -> mem[0x1a0] (verify sentinel slot 1 is still nonzero before tx ends)
+	a.push1(1)
+	a.op(vm.TLOAD)
+	a.push2(0x1a0)
+	a.op(vm.MSTORE)
+	// return 6 * 32 = 0xc0 bytes from 0x100
+	a.push1(0xc0)
 	a.push2(0x100)
 	a.op(vm.RETURN)
 
