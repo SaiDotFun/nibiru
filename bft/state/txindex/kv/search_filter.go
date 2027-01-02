@@ -55,7 +55,7 @@ func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter, page 
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		return txi.loadPage(matches)
+		return txi.loadPage(ctx, matches, true)
 	}
 
 	seen := make(map[string]struct{})
@@ -63,7 +63,7 @@ func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter, page 
 		if err := txi.addSearchMatches(ctx, filter, prefix, seen, matches); err != nil {
 			return nil, 0, err
 		}
-		return txi.loadPage(matches)
+		return txi.loadPage(ctx, matches, true)
 	}
 
 	for height := filter.MinHeight; ; height++ {
@@ -71,7 +71,7 @@ func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter, page 
 			return nil, 0, err
 		}
 		if height == filter.MaxHeight {
-			return txi.loadPage(matches)
+			return txi.loadPage(ctx, matches, true)
 		}
 	}
 }

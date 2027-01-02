@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 
@@ -38,6 +39,9 @@ type TxIndex struct {
 	store dbm.DB
 	// Number the events in the event list
 	eventSeq int64
+	// writeGen increments before and after every Index/AddBatch store commit so
+	// searches can detect overlapping writes across iterator batches.
+	writeGen atomic.Uint64
 }
 
 // NewTxIndex creates new KV indexer.
@@ -107,7 +111,10 @@ func (txi *TxIndex) AddBatch(b *txindex.Batch) error {
 		}
 	}
 
-	return storeBatch.WriteSync()
+	txi.writeGen.Add(1)
+	err := storeBatch.WriteSync()
+	txi.writeGen.Add(1)
+	return err
 }
 
 // Index indexes a single transaction using the given list of events. Each key
@@ -160,7 +167,10 @@ func (txi *TxIndex) Index(result *abci.TxResult) error {
 		return err
 	}
 
-	return b.WriteSync()
+	txi.writeGen.Add(1)
+	err = b.WriteSync()
+	txi.writeGen.Add(1)
+	return err
 }
 
 func (txi *TxIndex) indexEvents(result *abci.TxResult, hash []byte, store dbm.Batch) error {
@@ -217,16 +227,40 @@ func (txi *TxIndex) SearchPage(ctx context.Context, q *query.Query, page Page) (
 	return txi.search(ctx, q, true, page)
 }
 
+const maxConcurrentSearchRetries = 2
+
 func (txi *TxIndex) search(ctx context.Context, q *query.Query, byTransaction bool, page Page) ([]*abci.TxResult, int, error) {
 	conditions, err := q.ConditionsWithExactDecimals()
 	if err != nil {
 		return nil, 0, fmt.Errorf("error during parsing conditions from query: %w", err)
 	}
-	collector := newPageCollector(page)
-	if err := txi.visitMatches(ctx, conditions, byTransaction, collector.add); err != nil {
-		return nil, 0, err
+	for attempt := 0; ; attempt++ {
+		startGen := txi.writeGen.Load()
+		collector := newPageCollector(page)
+		visit := collector.add
+		if attempt >= maxConcurrentSearchRetries {
+			// Bounded fallback under sustained concurrent writes: deduplicate
+			// accepted hashes so a repeated transaction cannot be counted twice.
+			seen := make(map[string]struct{})
+			visit = func(match eventMatch) {
+				if _, dup := seen[match.hash]; dup {
+					return
+				}
+				seen[match.hash] = struct{}{}
+				collector.add(match)
+			}
+		}
+		if err := txi.visitMatches(ctx, slices.Clone(conditions), byTransaction, visit); err != nil {
+			return nil, 0, err
+		}
+		if attempt < maxConcurrentSearchRetries && ctx.Err() == nil {
+			endGen := txi.writeGen.Load()
+			if startGen&1 != 0 || endGen != startGen {
+				continue
+			}
+		}
+		return txi.loadPage(ctx, collector, false)
 	}
-	return txi.loadPage(collector)
 }
 
 // visitMatches calls visit once for each matching transaction, in no particular
