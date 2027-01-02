@@ -2,7 +2,10 @@ package kv
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	db "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
@@ -10,6 +13,8 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
+	"github.com/NibiruChain/nibiru/v2/bft/state/txindex"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
@@ -155,4 +160,295 @@ func TestSearchWithUnreadableReceipt(t *testing.T) {
 	}
 	_, _, err := search(2)
 	require.ErrorContains(t, err, "failed to get Tx")
+}
+
+// queuedWriterDB triggers a concurrent MemDB write right before a targeted read
+// or iterator open. If the caller still holds an active MemDB iterator with
+// more than 64 buffered entries, Go's writer-preferring RWMutex deadlocks the
+// nested read or second iterator against the queued writer.
+type queuedWriterDB struct {
+	db.DB
+	hookOnGet  bool
+	hookOnIter int
+
+	mu        sync.Mutex
+	iterCalls int
+	triggered bool
+	writeDone chan error
+}
+
+func (d *queuedWriterDB) maybeQueueWriter() {
+	d.mu.Lock()
+	if d.triggered {
+		d.mu.Unlock()
+		return
+	}
+	d.triggered = true
+	d.mu.Unlock()
+
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		d.writeDone <- d.DB.Set([]byte("concurrent-writer-probe"), []byte("1"))
+	}()
+	<-started
+	time.Sleep(15 * time.Millisecond)
+}
+
+func (d *queuedWriterDB) Get(key []byte) ([]byte, error) {
+	if d.hookOnGet {
+		d.maybeQueueWriter()
+	}
+	return d.DB.Get(key)
+}
+
+func (d *queuedWriterDB) Iterator(start, end []byte) (db.Iterator, error) {
+	if d.hookOnIter > 0 {
+		d.mu.Lock()
+		d.iterCalls++
+		hit := d.iterCalls == d.hookOnIter
+		d.mu.Unlock()
+		if hit {
+			d.maybeQueueWriter()
+		}
+	}
+	return d.DB.Iterator(start, end)
+}
+
+func TestSearchMemDBNoDeadlockWithQueuedWriter(t *testing.T) {
+	// Exceed both MemDB's 64-entry iterator channel buffer and cursorBatchSize
+	// (256) so searches span multiple iterator batches while a writer queues.
+	const matches = 600
+	seedStore := func(t *testing.T) db.DB {
+		t.Helper()
+		mem := db.NewMemDB()
+		idx := NewTxIndex(mem)
+		for height := int64(1); height <= matches; height++ {
+			require.NoError(t, idx.Index(&abci.TxResult{
+				Height: height,
+				Tx:     types.Tx(fmt.Sprintf("tx-%d", height)),
+				Result: abci.ExecTxResult{Events: []abci.Event{{
+					Type: "message",
+					Attributes: []abci.EventAttribute{
+						{Key: "action", Value: "send", Index: true},
+						{Key: "sender", Value: "alice", Index: true},
+					},
+				}}},
+			}))
+		}
+		return mem
+	}
+
+	actionEq := "send"
+	for _, tc := range []struct {
+		name       string
+		hookOnGet  bool
+		hookOnIter int
+		search     func(idx *TxIndex) ([]*abci.TxResult, int, error)
+	}{
+		{
+			name:      "ordered single scan nested Get",
+			hookOnGet: true,
+			search: func(idx *TxIndex) ([]*abci.TxResult, int, error) {
+				return idx.SearchPage(t.Context(), query.MustParse("message.action = 'send'"), Page{Number: 1, Size: 10})
+			},
+		},
+		{
+			name:      "ordered multi scan nested Get",
+			hookOnGet: true,
+			search: func(idx *TxIndex) ([]*abci.TxResult, int, error) {
+				return idx.SearchPage(t.Context(), query.MustParse("message.action = 'send' AND message.sender = 'alice'"), Page{Number: 1, Size: 10})
+			},
+		},
+		{
+			name:       "ordered multi scan second iterator",
+			hookOnIter: 2,
+			search: func(idx *TxIndex) ([]*abci.TxResult, int, error) {
+				return idx.SearchPage(t.Context(), query.MustParse("message.action = 'send' AND message.sender = 'alice'"), Page{Number: 1, Size: 10})
+			},
+		},
+		{
+			name:      "structured filter nested Get",
+			hookOnGet: true,
+			search: func(idx *TxIndex) ([]*abci.TxResult, int, error) {
+				return idx.SearchFilter(t.Context(), SearchFilter{
+					Events: []EventGroupFilter{{
+						Type:       "message",
+						Attributes: []eventsearch.AttributeFilter{{Key: "action", Eq: &actionEq}},
+					}},
+				}, Page{Number: 1, Size: 10})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &queuedWriterDB{
+				DB:         seedStore(t),
+				hookOnGet:  tc.hookOnGet,
+				hookOnIter: tc.hookOnIter,
+				writeDone:  make(chan error, 1),
+			}
+			idx := NewTxIndex(store)
+
+			type searchResult struct {
+				txs   []*abci.TxResult
+				total int
+				err   error
+			}
+			done := make(chan searchResult, 1)
+			go func() {
+				txs, total, err := tc.search(idx)
+				done <- searchResult{txs: txs, total: total, err: err}
+			}()
+
+			select {
+			case res := <-done:
+				require.NoError(t, res.err)
+				require.Equal(t, matches, res.total)
+				require.Len(t, res.txs, 10)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("deadlock: %s blocked with a queued MemDB writer", tc.name)
+			}
+
+			select {
+			case err := <-store.writeDone:
+				require.NoError(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("deadlock: queued MemDB writer did not complete")
+			}
+		})
+	}
+}
+
+func TestSearchConcurrentWritesAndSearches(t *testing.T) {
+	idx := NewTxIndex(db.NewMemDB())
+	const initialBlocks = 150
+	for height := int64(1); height <= initialBlocks; height++ {
+		require.NoError(t, idx.Index(&abci.TxResult{
+			Height: height,
+			Tx:     types.Tx(fmt.Sprintf("seed-%d", height)),
+			Result: abci.ExecTxResult{Events: []abci.Event{{
+				Type: "message",
+				Attributes: []abci.EventAttribute{
+					{Key: "action", Value: "send", Index: true},
+					{Key: "sender", Value: "alice", Index: true},
+				},
+			}}},
+		}))
+	}
+
+	var writerDone atomic.Bool
+	errCh := make(chan error, 8)
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer writerDone.Store(true)
+		for height := int64(initialBlocks + 1); height <= initialBlocks+150; height++ {
+			batch := txindex.NewBatch(2)
+			for i := range uint32(2) {
+				tx := types.Tx(fmt.Sprintf("live-%d-%d", height, i))
+				if i == 1 && height%5 == 0 {
+					tx = types.Tx(fmt.Sprintf("seed-%d", height%initialBlocks+1))
+				}
+				if err := batch.Add(&abci.TxResult{
+					Height: height,
+					Index:  i,
+					Tx:     tx,
+					Result: abci.ExecTxResult{Events: []abci.Event{{
+						Type: "message",
+						Attributes: []abci.EventAttribute{
+							{Key: "action", Value: "send", Index: true},
+							{Key: "sender", Value: "alice", Index: true},
+						},
+					}}},
+				}); err != nil {
+					errCh <- err
+					return
+				}
+			}
+			if err := idx.AddBatch(batch); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	actionEq := "send"
+	readers := []func() error{
+		func() error {
+			_, total, err := idx.SearchPage(t.Context(), query.MustParse("message.action = 'send'"), Page{Number: 1, Size: 15, Descending: true})
+			if err != nil {
+				return err
+			}
+			if total < initialBlocks-30 {
+				return fmt.Errorf("unexpected low total %d", total)
+			}
+			return nil
+		},
+		func() error {
+			_, total, err := idx.SearchPage(t.Context(), query.MustParse("message.action = 'send' AND message.sender = 'alice'"), Page{Number: 2, Size: 20})
+			if err != nil {
+				return err
+			}
+			if total < initialBlocks-30 {
+				return fmt.Errorf("unexpected low total %d", total)
+			}
+			return nil
+		},
+		func() error {
+			_, total, err := idx.SearchPage(t.Context(), query.MustParse("message.action EXISTS AND tx.height > 10"), Page{Number: 1, Size: 10, Descending: true})
+			if err != nil {
+				return err
+			}
+			if total == 0 {
+				return fmt.Errorf("expected matches for EXISTS query")
+			}
+			return nil
+		},
+		func() error {
+			_, total, err := idx.SearchFilter(t.Context(), SearchFilter{
+				Events: []EventGroupFilter{{
+					Type:       "message",
+					Attributes: []eventsearch.AttributeFilter{{Key: "action", Eq: &actionEq}},
+				}},
+			}, Page{Number: 1, Size: 10, Descending: true})
+			if err != nil {
+				return err
+			}
+			if total < initialBlocks-30 {
+				return fmt.Errorf("unexpected low filter total %d", total)
+			}
+			return nil
+		},
+	}
+
+	for _, run := range readers {
+		wg.Add(1)
+		go func(fn func() error) {
+			defer wg.Done()
+			for !writerDone.Load() {
+				if err := fn(); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(run)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deadlock: concurrent index writes and searches timed out")
+	}
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
 }

@@ -1,6 +1,7 @@
 package kv
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -14,6 +15,28 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
+
+// cursorBatchSize caps how many entries a cursor reads per iterator open.
+// Closing the iterator between batches ensures no DB iterator stays open across
+// nested record reads or alongside another iterator, preventing RWMutex
+// deadlocks on MemDB when a writer queues.
+const cursorBatchSize = 256
+
+func prefixRange(prefix []byte) (start, end []byte) {
+	if len(prefix) == 0 {
+		return nil, nil
+	}
+	start = bytes.Clone(prefix)
+	end = bytes.Clone(prefix)
+	for i := len(end) - 1; i >= 0; i-- {
+		if end[i] < 0xff {
+			end[i]++
+			return start, end
+		}
+		end[i] = 0
+	}
+	return start, nil
+}
 
 // keyScan reads the index entries that satisfy one condition.
 type keyScan struct {
@@ -63,13 +86,20 @@ func rangeScan(attribute string, qr indexer.HistoricalRange) keyScan {
 	}
 }
 
-// matchCursor steps through the matches of one scan.
+// matchCursor steps through the matches of one scan in bounded batches,
+// closing its underlying DB iterator between batches.
 type matchCursor struct {
-	it         dbm.Iterator
+	store      dbm.DB
+	nextStart  []byte
+	end        []byte
 	scan       keyScan
 	heightInfo HeightInfo
-	event      eventMatch
-	hasEvent   bool
+
+	buf      []eventMatch
+	pos      int
+	done     bool
+	event    eventMatch
+	hasEvent bool
 
 	// The position that nextTx read. Replacing a block can leave entries for
 	// more than one hash at the same position.
@@ -78,31 +108,75 @@ type matchCursor struct {
 }
 
 func (txi *TxIndex) openCursor(scan keyScan, heightInfo HeightInfo) *matchCursor {
-	it, err := dbm.IteratePrefix(txi.store, scan.prefix)
+	start, end := prefixRange(scan.prefix)
+	return &matchCursor{
+		store:      txi.store,
+		nextStart:  start,
+		end:        end,
+		scan:       scan,
+		heightInfo: heightInfo,
+	}
+}
+
+func (c *matchCursor) refill(ctx context.Context) {
+	c.buf = c.buf[:0]
+	c.pos = 0
+	if c.done || ctx.Err() != nil {
+		c.done = true
+		return
+	}
+
+	it, err := c.store.Iterator(c.nextStart, c.end)
 	if err != nil {
 		panic(err)
 	}
-	return &matchCursor{it: it, scan: scan, heightInfo: heightInfo}
-}
+	defer it.Close()
 
-// nextEvent reads the next matching entry. Canceling the context ends the scan.
-func (c *matchCursor) nextEvent(ctx context.Context) bool {
-	c.hasEvent = false
-	for ; !c.hasEvent && ctx.Err() == nil && c.it.Valid(); c.it.Next() {
-		key := c.it.Key()
+	var lastKey []byte
+	for ; ctx.Err() == nil && it.Valid(); it.Next() {
+		key := it.Key()
 		if !c.scan.accept(key) {
 			continue
 		}
 		event, ok := eventMatchFromKey(key)
 		if ok && checkHeightConditions(c.heightInfo, event.height) {
-			event.hash = string(c.it.Value())
-			c.event, c.hasEvent = event, true
+			event.hash = string(it.Value())
+			c.buf = append(c.buf, event)
+			if len(c.buf) == cursorBatchSize {
+				lastKey = bytes.Clone(key)
+				break
+			}
 		}
 	}
-	if err := c.it.Error(); err != nil {
+	if err := it.Error(); err != nil {
 		panic(err)
 	}
-	return c.hasEvent
+	if ctx.Err() != nil || lastKey == nil {
+		c.done = true
+		return
+	}
+	c.nextStart = append(lastKey, 0)
+	if c.end != nil && bytes.Compare(c.nextStart, c.end) >= 0 {
+		c.done = true
+	}
+}
+
+// nextEvent reads the next matching entry. Canceling the context ends the scan.
+func (c *matchCursor) nextEvent(ctx context.Context) bool {
+	c.hasEvent = false
+	if ctx.Err() != nil {
+		return false
+	}
+	if c.pos >= len(c.buf) {
+		c.refill(ctx)
+		if c.pos >= len(c.buf) || ctx.Err() != nil {
+			return false
+		}
+	}
+	c.event = c.buf[c.pos]
+	c.pos++
+	c.hasEvent = true
+	return true
 }
 
 // nextTx reads the next position from an ordered scan. The caller must read the
@@ -133,12 +207,11 @@ func compareKeyOrder(a, b eventMatch) int {
 	return 0
 }
 
-// visitOrdered merges ordered scans and holds one position from each of them.
+// visitOrdered merges ordered scans and holds one batch of positions from each.
 func (txi *TxIndex) visitOrdered(ctx context.Context, scans []keyScan, heightInfo HeightInfo, visit func(eventMatch) error) error {
 	cursors := make([]*matchCursor, len(scans))
 	for i, scan := range scans {
 		cursors[i] = txi.openCursor(scan, heightInfo)
-		defer cursors[i].it.Close()
 		cursors[i].nextEvent(ctx)
 		if !cursors[i].nextTx(ctx) {
 			return nil
@@ -183,19 +256,16 @@ func (txi *TxIndex) visitUnordered(ctx context.Context, scans []keyScan, heightI
 	var matches map[eventMatch]struct{}
 	for i, scan := range scans {
 		found := make(map[eventMatch]struct{})
-		func() {
-			cursor := txi.openCursor(scan, heightInfo)
-			defer cursor.it.Close()
-			for cursor.nextEvent(ctx) {
-				match := cursor.event
-				if byTransaction {
-					match.eventSeq = ""
-				}
-				if _, ok := matches[match]; ok || i == 0 {
-					found[match] = struct{}{}
-				}
+		cursor := txi.openCursor(scan, heightInfo)
+		for cursor.nextEvent(ctx) {
+			match := cursor.event
+			if byTransaction {
+				match.eventSeq = ""
 			}
-		}()
+			if _, ok := matches[match]; ok || i == 0 {
+				found[match] = struct{}{}
+			}
+		}
 		matches = found
 		if len(matches) == 0 {
 			return nil

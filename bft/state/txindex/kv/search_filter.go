@@ -1,11 +1,11 @@
 package kv
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	dbm "github.com/cometbft/cometbft-db"
 	"strings"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -77,28 +77,56 @@ func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter, page 
 }
 
 func (txi *TxIndex) addSearchMatches(ctx context.Context, filter SearchFilter, prefix []byte, seen map[string]struct{}, matches *pageCollector) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	it, err := dbm.IteratePrefix(txi.store, prefix)
-	if err != nil {
-		return err
-	}
-	defer it.Close()
-	for ; it.Valid(); it.Next() {
+	nextStart, end := prefixRange(prefix)
+	batch := make([][]byte, 0, cursorBatchSize)
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		hash := it.Value()
-		if _, ok := seen[string(hash)]; ok {
-			continue
-		}
-		seen[string(hash)] = struct{}{}
-		if err := txi.addIfMatches(filter, hash, matches); err != nil {
+		batch = batch[:0]
+		var lastKey []byte
+		err := func() error {
+			it, err := txi.store.Iterator(nextStart, end)
+			if err != nil {
+				return err
+			}
+			defer it.Close()
+			for ; it.Valid(); it.Next() {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				hash := it.Value()
+				if _, ok := seen[string(hash)]; ok {
+					continue
+				}
+				seen[string(hash)] = struct{}{}
+				batch = append(batch, bytes.Clone(hash))
+				if len(batch) == cursorBatchSize {
+					lastKey = bytes.Clone(it.Key())
+					break
+				}
+			}
+			return it.Error()
+		}()
+		if err != nil {
 			return err
 		}
+		for _, hash := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := txi.addIfMatches(filter, hash, matches); err != nil {
+				return err
+			}
+		}
+		if lastKey == nil {
+			return nil
+		}
+		nextStart = append(lastKey, 0)
+		if end != nil && bytes.Compare(nextStart, end) >= 0 {
+			return nil
+		}
 	}
-	return it.Error()
 }
 
 // addIfMatches decodes the whole receipt only when the filter has event groups.
