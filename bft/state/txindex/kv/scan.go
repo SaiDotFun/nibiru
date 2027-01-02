@@ -48,7 +48,7 @@ type keyScan struct {
 }
 
 func conditionScan(c query.Condition, height int64) keyScan {
-	scan := keyScan{prefix: startKey(c.CompositeKey), ordered: c.CompositeKey == types.TxHeightKey}
+	scan := keyScan{prefix: startKey(c.CompositeKey)}
 	switch c.Op {
 	case query.OpEqual:
 		scan.ordered = true

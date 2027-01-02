@@ -2,6 +2,7 @@ package kv
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -60,12 +61,26 @@ func (c *pageCollector) trim() {
 }
 
 // loadPage reads the receipts of the collected page and returns them with the
-// total number of matches.
-func (txi *TxIndex) loadPage(c *pageCollector) ([]*abci.TxResult, int, error) {
+// total number of matches. When returnCancelErr is true (SearchFilter), a
+// canceled context returns the context error; otherwise (Search/SearchPage) it
+// stops early and returns any results loaded so far with nil error.
+func (txi *TxIndex) loadPage(ctx context.Context, c *pageCollector, returnCancelErr bool) ([]*abci.TxResult, int, error) {
+	if err := ctx.Err(); err != nil {
+		if returnCancelErr {
+			return nil, 0, err
+		}
+		return nil, c.total, nil
+	}
 	c.trim()
 	selected := c.matches[min(len(c.matches), max(0, c.keep-c.page.Size)):]
 	results := make([]*abci.TxResult, 0, len(selected))
 	for _, match := range selected {
+		if err := ctx.Err(); err != nil {
+			if returnCancelErr {
+				return nil, 0, err
+			}
+			return results, c.total, nil
+		}
 		result, err := txi.Get([]byte(match.hash))
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to get Tx{%X}: %w", match.hash, err)
@@ -73,6 +88,11 @@ func (txi *TxIndex) loadPage(c *pageCollector) ([]*abci.TxResult, int, error) {
 		// Indexing can move a repeated transaction after the match was counted.
 		if match.matchesReceipt(result) {
 			results = append(results, result)
+		}
+	}
+	if returnCancelErr {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
 		}
 	}
 	return results, c.total, nil
