@@ -17,6 +17,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/oldheights"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -74,7 +75,7 @@ func TestFirstFlatRetirement(t *testing.T) {
 	defer db.Close()
 	_, err = live.Import(t.Context(), source, db, live.Options{})
 	require.NoError(t, err)
-	_, err = multi.Adopt(db.DB(), 2, time.Unix(2, 0))
+	_, err = multi.Adopt(db.DB(), 2, info.Timestamp)
 	require.NoError(t, err)
 	opts[flags.FlagChainID] = "switch-test"
 	open := func(s *multi.Store) {
@@ -113,4 +114,8 @@ func TestFirstFlatRetirement(t *testing.T) {
 		}
 		require.NoError(t, s.Close())
 	}
+
+	report, err := oldheights.Check(t.Context(), db.DB(), source)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, report.Verified, "%+v", report)
 }

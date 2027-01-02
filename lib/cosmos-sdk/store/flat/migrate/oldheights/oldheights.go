@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
@@ -15,6 +17,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash/verify"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
@@ -39,8 +42,8 @@ func Check(ctx context.Context, db *pebble.DB, old dbm.DB) (Report, error) {
 		return r, err
 	}
 	last := rootmulti.GetLatestVersion(old)
-	ref := rootmulti.NewStore(old, log.NewNopLogger())
-	info, err := ref.GetCommitInfo(last)
+	ref := frozen{old, rootmulti.NewStore(old, log.NewNopLogger()), make(map[string]*iavl.Store)}
+	info, err := ref.commits.GetCommitInfo(last)
 	if err != nil {
 		return r, err
 	}
@@ -74,32 +77,19 @@ func Check(ctx context.Context, db *pebble.DB, old dbm.DB) (Report, error) {
 	r = Report{Tip: cov.Tip, LastIAVL: last, Promised: max(1, cutoff), Published: cov.Oldest,
 		ReadersAndWorkers: "external handles unknown", Recovery: "independent restore unverified",
 		Blockers: []string{"confirm reader and worker shutdown", "demonstrate recovery without application.db"}}
-	keys := map[string]*types.KVStoreKey{}
-	for _, s := range info.StoreInfos {
-		if s.Name == "" || keys[s.Name] != nil {
-			return r, errors.New("invalid frozen store layout")
-		}
-		keys[s.Name] = types.NewKVStoreKey(s.Name)
-	}
 	if r.Promised <= last {
 		r.ProofRange = []int64{r.Promised, last}
 		r.Blockers = append(r.Blockers, "resolve retained IAVL proof obligations")
-		if r.Published <= last {
-			ref.SetLazyLoading(true)
-			ref.SetIAVLDisableFastNode(true)
-			for _, key := range keys {
-				ref.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
-			}
-			if err := ref.LoadLatestVersion(); err != nil {
-				return r, err
-			}
-		}
+	}
+	stores, err := recordStores(db)
+	if err != nil {
+		return r, err
 	}
 	for h := r.Tip; h >= r.Published; h-- {
 		if err := ctx.Err(); err != nil {
 			return r, err
 		}
-		if err := verify(db, ref, keys, h, last); err != nil {
+		if err := ref.checkHeight(ctx, db, h, last, r.Tip, stores); err != nil {
 			r.Blockers = append(r.Blockers, fmt.Sprintf("height %d: %v", h, err))
 			break
 		}
@@ -116,39 +106,54 @@ func Check(ctx context.Context, db *pebble.DB, old dbm.DB) (Report, error) {
 	return r, nil
 }
 
-func verify(db *pebble.DB, ref *rootmulti.Store, keys map[string]*types.KVStoreKey, h, last int64) (err error) {
+type frozen struct {
+	db      dbm.DB
+	commits *rootmulti.Store
+	trees   map[string]*iavl.Store
+}
+
+func readCommit(db pebble.Reader, h int64) (types.CommitInfo, error) {
+	var info types.CommitInfo
 	raw, c, err := db.Get(history.CommitInfoKey(h))
 	if err != nil {
-		return err
+		return info, err
 	}
-	var info types.CommitInfo
-	err = info.Unmarshal(raw)
-	c.Close()
+	defer c.Close()
+	if err := info.Unmarshal(raw); err != nil {
+		return info, err
+	}
+	if info.Version != h || len(info.StoreInfos) == 0 {
+		return info, errors.New("invalid commit metadata")
+	}
+	return info, nil
+}
+
+func (f frozen) checkHeight(ctx context.Context, db *pebble.DB, h, last, tip int64, stores []string) (err error) {
+	info, err := readCommit(db, h)
 	if err != nil {
 		return err
 	}
-	if info.Version != h || len(info.StoreInfos) == 0 {
-		return errors.New("invalid commit metadata")
+	names := make(map[string]bool, len(info.StoreInfos))
+	for _, s := range info.StoreInfos {
+		if h < last && s.CommitId.Version == 0 && len(s.CommitId.Hash) == 0 {
+			continue
+		}
+		if s.Name == "" || names[s.Name] || s.CommitId.Version != h {
+			return errors.New("invalid store layout")
+		}
+		names[s.Name] = true
+	}
+	if h == tip {
+		// A scan of just the listed stores would miss live records omitted
+		// from a damaged tip commit. Check the complete live namespace.
+		_, err := verify.Check(ctx, db, 1)
+		return err
 	}
 	reader, err := history.NewReader(db, h)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, reader.Close()) }()
-	// This rehearsal has no store upgrades after import. A changed layout
-	// needs a separate reference before the audit can cover it.
-	if h >= last {
-		seen := make(map[string]bool, len(keys))
-		for _, s := range info.StoreInfos {
-			if keys[s.Name] == nil || seen[s.Name] {
-				return errors.New("unexpected or duplicate flat store")
-			}
-			seen[s.Name] = true
-		}
-		if len(seen) != len(keys) {
-			return errors.New("incomplete flat store layout")
-		}
-	}
 	if h > last {
 		for _, s := range info.StoreInfos {
 			sum, err := lthash.Scan(reader, s.Name)
@@ -160,26 +165,95 @@ func verify(db *pebble.DB, ref *rootmulti.Store, keys map[string]*types.KVStoreK
 				return fmt.Errorf("%s checksum mismatch", s.Name)
 			}
 		}
-		return nil
+		return checkUnlisted(reader, stores, names)
 	}
-	source, err := ref.GetCommitInfo(h)
+	source, err := f.commits.GetCommitInfo(h)
 	if err != nil {
 		return err
 	}
-	if !source.Timestamp.Equal(info.Timestamp) || (h < last && !bytes.Equal(source.Hash(), info.Hash())) {
+	if source.Version != h || !source.Timestamp.Equal(info.Timestamp) || (h < last && !bytes.Equal(source.Hash(), info.Hash())) {
 		return errors.New("historical commit metadata mismatch")
 	}
+	seen := make(map[string]bool, len(names))
 	for _, s := range source.StoreInfos {
-		key := keys[s.Name]
-		if key == nil {
-			return fmt.Errorf("cannot verify retired store %s", s.Name)
+		// Older commits may include memory stores with no IAVL tree.
+		if s.CommitId.Version == 0 && len(s.CommitId.Hash) == 0 {
+			continue
 		}
-		view, err := ref.GetCommitKVStore(key).(*iavl.Store).GetImmutable(h)
+		if !names[s.Name] || seen[s.Name] || s.CommitId.Version != h {
+			return errors.New("historical store layout mismatch")
+		}
+		seen[s.Name] = true
+		// Open a tree at the newest height that still lists it. A store
+		// retired before the switch cannot be mounted at the import height.
+		tree := f.trees[s.Name]
+		if tree == nil {
+			store := rootmulti.NewStore(f.db, log.NewNopLogger())
+			store.SetLazyLoading(true)
+			store.SetIAVLDisableFastNode(true)
+			key := types.NewKVStoreKey(s.Name)
+			store.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
+			// LoadVersion requires the entire export layout.
+			if err := store.LoadVersionAndUpgrade(h, nil); err != nil {
+				return fmt.Errorf("%s: %w", s.Name, err)
+			}
+			tree = store.GetCommitKVStore(key).(*iavl.Store)
+			f.trees[s.Name] = tree
+		}
+		view, err := tree.GetImmutable(h)
 		if err != nil {
 			return err
 		}
 		if err := compare(reader, s.Name, view); err != nil {
 			return fmt.Errorf("%s: %w", s.Name, err)
+		}
+	}
+	if len(seen) != len(names) {
+		return errors.New("historical store layout mismatch")
+	}
+	return checkUnlisted(reader, stores, names)
+}
+
+// recordStores visits one key per store in each of the adjacent live and
+// history namespaces. Retired stores may have only history records left.
+func recordStores(db pebble.Reader) (_ []string, err error) {
+	it, err := db.NewIter(&pebble.IterOptions{
+		LowerBound: []byte{flat.NSLive}, UpperBound: []byte{flat.NSHistory + 1},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, it.Error(), it.Close()) }()
+	names := map[string]bool{}
+	for it.First(); it.Valid(); {
+		key := it.Key()
+		name, rest, err := flat.CutEscaped(key[1:])
+		if err != nil {
+			return nil, err
+		}
+		names[string(name)] = true
+		end := bytes.Clone(key[:len(key)-len(rest)])
+		end[len(end)-1]++ // the escaped store name ends in 0x01
+		it.SeekGE(end)
+	}
+	return slices.Sorted(maps.Keys(names)), nil
+}
+
+func checkUnlisted(reader *history.Reader, stores []string, listed map[string]bool) error {
+	for _, name := range stores {
+		if listed[name] {
+			continue
+		}
+		it, err := reader.Iterator(name, nil, nil, false)
+		if err != nil {
+			return err
+		}
+		found := it.Valid()
+		if err := errors.Join(it.Error(), it.Close()); err != nil {
+			return err
+		}
+		if found {
+			return fmt.Errorf("%s: unlisted store has records", name)
 		}
 	}
 	return nil

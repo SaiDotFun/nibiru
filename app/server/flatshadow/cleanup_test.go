@@ -3,6 +3,7 @@
 package flatshadow
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -15,7 +16,15 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlprune"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/router"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
 // openRaw opens a flat.db that only holds release records.
@@ -348,5 +357,70 @@ func TestMixedTableNeedsLiveCheck(t *testing.T) {
 		n, err := readTable(t.Context(), filepath.Join(dir, "flat.db", name), nil)
 		require.NoError(t, err)
 		require.Positive(t, n)
+	}
+}
+
+// A fresh import after retirement cannot backfill past the missing range.
+// The archive still needs its earlier IAVL state.
+func TestCleanupReportsHistoryGapOnce(t *testing.T) {
+	for _, backend := range []dbm.BackendType{dbm.PebbleDBBackend, dbm.GoLevelDBBackend} {
+		t.Run(string(backend), func(t *testing.T) {
+			ctx := t.Context()
+			logger := log.NewNopLogger()
+			dir := t.TempDir()
+			db, err := dbm.NewDB("application", backend, dir)
+			require.NoError(t, err)
+			old := &oldDB{db: db, dataDir: dir}
+			defer old.Close()
+			bank := types.NewKVStoreKey("bank")
+			source := rootmulti.NewStore(db, logger)
+			source.MountStoreWithDB(bank, types.StoreTypeIAVL, nil)
+			source.SetPruning(pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+			require.NoError(t, source.LoadLatestVersion())
+			for h := 1; h <= 51; h++ {
+				source.GetKVStore(bank).Set([]byte("key"), []byte{byte(h)})
+				source.Commit()
+			}
+			require.NoError(t, router.RecordSourceRetirement(db, 1))
+			require.NoError(t, (iavlprune.Releaser{DB: db}).Between(ctx, 1, 51))
+
+			dst, err := dbm.NewPebbleDB("flat", dir)
+			require.NoError(t, err)
+			defer dst.Close()
+			raw := dst.DB()
+			res, err := live.Import(ctx, db, dst, live.Options{})
+			require.NoError(t, err)
+			_, err = multi.Adopt(raw, res.Height, res.Timestamp)
+			require.NoError(t, err)
+			require.NoError(t, prune.HoldComparison(raw, 51))
+			hash, counts, err := live.Audit(ctx, db, raw, 51)
+			require.NoError(t, err)
+			require.NoError(t, prune.FinishComparison(raw, 51, hash, counts))
+			require.ErrorIs(t, backfill.Run(ctx, backfill.Config{Dest: raw, Source: db, Workers: 1, VerifyBeforePublish: true}), backfill.ErrSourcePruned)
+			store, err := router.NewStore(multi.NewStore(raw, logger), raw, old, logger)
+			require.NoError(t, err)
+			defer store.Close()
+			store.MountStoreWithDB(bank, types.StoreTypeIAVL, nil)
+			require.NoError(t, store.LoadLatestVersion())
+			for _, h := range []int64{1, 51} {
+				view, err := store.CacheMultiStoreWithVersion(h)
+				require.NoError(t, err)
+				require.Equal(t, []byte{byte(h)}, view.GetKVStore(bank).Get([]byte("key")))
+			}
+			_, err = store.CacheMultiStoreWithVersion(50)
+			require.ErrorIs(t, err, flat.ErrPruned)
+			var logs bytes.Buffer
+			c := cleanup{worker: &historyWorker{}, store: store, raw: raw, source: old, last: 51, hash: hash, logger: log.NewTMJSONLoggerNoTS(&logs)}
+			for range 3 {
+				done, err := c.unneeded(51)
+				require.NoError(t, err)
+				require.False(t, done)
+			}
+			require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("\n")), logs.String())
+			require.Contains(t, logs.String(), "history gap")
+			require.Contains(t, logs.String(), `"oldest_iavl":1`)
+			require.Contains(t, logs.String(), `"oldest_flat":51`)
+			t.Log(logs.String())
+		})
 	}
 }
