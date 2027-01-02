@@ -51,6 +51,13 @@ func TestCompileOriginAllowlist(t *testing.T) {
 			want:     true,
 		},
 		{
+			name:     "wildcard in a mixed list allows null origin",
+			patterns: []string{"https://app.example.com", "*"},
+			origin:   "null",
+			host:     "cosmoguard.local",
+			want:     true,
+		},
+		{
 			name:     "exact match",
 			patterns: []string{"https://app.example.com"},
 			origin:   "https://app.example.com",
@@ -101,16 +108,31 @@ func TestCompileOriginAllowlist(t *testing.T) {
 		},
 		{
 			name:     "malformed origin denied",
-			patterns: []string{"*"},
+			patterns: []string{"https://app.example.com"},
 			origin:   "not a url",
 			host:     "cosmoguard.local",
 			want:     false,
 		},
 		{
-			// "null" Origin (sandboxed iframes, file://, data: URIs) must
-			// never match. url.Parse("null") returns Host="" → denied.
-			name:     "null origin denied even with wildcard",
+			name:     "malformed origin allowed with wildcard",
 			patterns: []string{"*"},
+			origin:   "not a url",
+			host:     "cosmoguard.local",
+			want:     true,
+		},
+		{
+			// "null" Origin (sandboxed iframes, file://, data: URIs) has no
+			// host, so a specific allowlist can never match it. With "*"
+			// every site is allowed already, so "null" is allowed too.
+			name:     "null origin allowed with wildcard",
+			patterns: []string{"*"},
+			origin:   "null",
+			host:     "cosmoguard.local",
+			want:     true,
+		},
+		{
+			name:     "null origin denied with specific origins",
+			patterns: []string{"https://app.example.com"},
 			origin:   "null",
 			host:     "cosmoguard.local",
 			want:     false,
@@ -146,7 +168,7 @@ func TestCompileOriginAllowlist(t *testing.T) {
 			// Scheme-less Origin (just "example.com") parses with empty
 			// Host → denied. Browsers don't send this shape, but pinned.
 			name:     "scheme-less origin denied",
-			patterns: []string{"*"},
+			patterns: []string{"https://app.example.com"},
 			origin:   "example.com",
 			host:     "cosmoguard.local",
 			want:     false,

@@ -21,16 +21,23 @@ import (
 //  1. The request has no Origin header. Non-browser clients (curl, native
 //     code, server-to-server gRPC bridges) don't send one and are always
 //     allowed.
-//  2. The Origin's host matches the request's Host header (same-origin).
-//  3. The Origin matches at least one allowlist entry.
+//  2. The allowlist contains "*": every Origin is accepted, including the
+//     literal "null" browsers send for sandboxed documents, file:// and
+//     data: pages, and origins that do not parse as URLs. Any listed site
+//     could already connect, so refusing those values adds no protection.
+//     This differs from upstream CosmoGuard (issue #3415).
+//  3. The Origin's host matches the request's Host header (same-origin).
+//  4. The Origin matches at least one allowlist entry.
 //
-// On any URL-parse error the upgrade is denied — a malformed Origin is the
-// caller's problem, not ours. Comparisons are case-insensitive (host names
-// are per RFC 3986).
+// Without a "*" entry, on any URL-parse error the upgrade is denied — a
+// malformed Origin is the caller's problem, not ours. Comparisons are
+// case-insensitive (host names are per RFC 3986).
 //
 // Globs use `/` and `.` as separators so `*` cannot cross hostname-label
 // boundaries or path slashes. That stops the classic `https://*.example.com`
 // bypass where an attacker hosts a file at `https://evil.com/x.example.com`.
+// Only the literal `*` is the universal allowlist entry; every other
+// pattern, `**` included, is a glob.
 //
 // Returns an error if any pattern fails to compile, so callers can surface
 // config mistakes at load time instead of permitting every connection.
@@ -67,6 +74,9 @@ func compileOriginAllowlist(patterns []string) (func(*http.Request) bool, error)
 		if origin == "" {
 			return true
 		}
+		if wildcardAll {
+			return true
+		}
 		u, err := url.Parse(origin)
 		if err != nil || u.Host == "" {
 			return false
@@ -74,9 +84,6 @@ func compileOriginAllowlist(patterns []string) (func(*http.Request) bool, error)
 		// Same-origin: Origin host equals request Host header.
 		// Hosts are case-insensitive per RFC 3986.
 		if strings.EqualFold(u.Host, r.Host) {
-			return true
-		}
-		if wildcardAll {
 			return true
 		}
 		originLower := strings.ToLower(origin)

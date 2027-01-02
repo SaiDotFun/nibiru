@@ -76,7 +76,7 @@ server:
     - 10.0.0.0/8
 ```
 
-**Breaking from v3:** `wsAllowedOrigins` defaults to empty — cross-origin WS upgrades are denied unless explicitly allowed. To restore v3 behavior, set `wsAllowedOrigins: ["*"]`.
+**Breaking from v3:** `wsAllowedOrigins` defaults to empty — cross-origin WS upgrades are denied unless explicitly allowed. To restore v3 behavior, set `wsAllowedOrigins: ["*"]`. A `*` entry accepts every `Origin`, including the literal `null` that browsers send for sandboxed documents and local files; an explicit list keeps refusing it.
 
 `trustedProxies` must contain only load balancers and ingress proxies under your control. CosmoGuard walks `X-Forwarded-For` from right to left across those trusted hops and selects the first untrusted address as the client, so prefixes supplied by the client are ignored. `X-Real-IP` is used only when no `X-Forwarded-For` header is present; a proxy relying on it must overwrite any client-supplied value. Leave the list empty when CosmoGuard is exposed directly, and never use `0.0.0.0/0` or `::/0` in production.
 
@@ -849,6 +849,8 @@ cors:
 ```
 
 Preflight (`OPTIONS` + `Access-Control-Request-Method`) is handled directly by cosmoguard — never forwarded upstream.
+
+`allowedOrigins: ["*"]` accepts every `Origin`, including the literal `null` that browsers send for sandboxed documents and local files. An explicit list refuses `null` and any origin without a host, the same rule as `server.wsAllowedOrigins`.
 
 ---
 

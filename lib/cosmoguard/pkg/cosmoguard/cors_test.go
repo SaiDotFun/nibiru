@@ -47,6 +47,24 @@ func TestCORSApplyToResponseVary(t *testing.T) {
 		}
 	})
 
+	t.Run("wildcard accepts a null origin", func(t *testing.T) {
+		c := mustCompile(&CORSConfig{Enable: true, AllowedOrigins: []string{"*"}})
+		h := http.Header{}
+		c.ApplyToResponse(h, "null")
+		if got := h.Get("Access-Control-Allow-Origin"); got != "*" {
+			t.Fatalf("ACAO = %q, want *", got)
+		}
+	})
+
+	t.Run("specific list refuses a null origin", func(t *testing.T) {
+		c := mustCompile(&CORSConfig{Enable: true, AllowedOrigins: []string{"https://app.example.com"}})
+		h := http.Header{}
+		c.ApplyToResponse(h, "null")
+		if got := h.Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("ACAO = %q, want no header for a refused origin", got)
+		}
+	})
+
 	t.Run("specific origin echoes origin and keeps Vary: Origin", func(t *testing.T) {
 		c := mustCompile(&CORSConfig{Enable: true, AllowedOrigins: []string{"https://app.example.com"}})
 		h := http.Header{}

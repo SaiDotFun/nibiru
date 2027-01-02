@@ -27,3 +27,12 @@ git -C /tmp/cosmoguard-upstream diff v6.1.2 vNEW -- pkg internal cmd
 
 Apply the changes that matter by hand. The Go module path differs from
 upstream, so upstream patches need their import lines rewritten.
+
+## Known Divergences
+
+- With a `*` entry, `compileOriginAllowlist` accepts every `Origin`,
+  including the literal `null` and origins without a host. Upstream v6.1.2
+  refuses those even with `*` (test "null origin denied even with wildcard").
+  Nibiru deliberately accepts them so `wsAllowedOrigins: ["*"]` and
+  `cors.allowedOrigins: ["*"]` match the v3 behavior documented in CONFIG.md
+  (issue #3415).
