@@ -13,7 +13,6 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	govv1types "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
@@ -42,8 +41,6 @@ func (app *NibiruApp) setupUpgrades(chainID string) {
 			subspace.WithKeyTable(slashingtypes.ParamKeyTable()) //nolint:staticcheck
 		case govtypes.ModuleName:
 			subspace.WithKeyTable(govv1types.ParamKeyTable()) //nolint:staticcheck
-		case crisistypes.ModuleName:
-			subspace.WithKeyTable(crisistypes.ParamKeyTable()) //nolint:staticcheck
 		}
 	}
 

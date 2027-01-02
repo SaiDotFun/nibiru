@@ -39,7 +39,6 @@ type Suite struct {
 	anteHandler sdk.AnteHandler
 	ctx         sdk.Context
 	clientCtx   client.Context
-	txBuilder   client.TxBuilder
 }
 
 const chainId = "test-chain-id"
@@ -79,7 +78,6 @@ func (s *Suite) SetupTest() {
 		ante.NewValidateBasicDecorator(),
 		ante.NewTxTimeoutHeightDecorator(),
 		ante.NewValidateMemoDecorator(s.app.AccountKeeper),
-		nibiruante.AnteDecEnsureSinglePostPriceMessage{},
 		nibiruante.AnteDecoratorStakingCommission{},
 		ante.NewConsumeGasForTxSizeDecorator(s.app.AccountKeeper),
 		nibiruante.NewDeductFeeDecorator(s.app.AccountKeeper, s.app.BankKeeper, nil),

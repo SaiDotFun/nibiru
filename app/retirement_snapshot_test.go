@@ -83,7 +83,7 @@ func rehearseRetirement(t *testing.T, sourceDB tmdb.DB, sourceHome string) (*app
 	require.Equal(t, upgrade.ContractWasmSHA256, hex.EncodeToString(src.WasmKeeper.GetCodeInfo(ctx, original.CodeID).CodeHash))
 	versions := k.GetModuleVersionMap(ctx)
 	versions["authz"], versions["devgas"], versions["feeibc"], versions["feegrant"] = 2, 1, 1, 2
-	for _, name := range []string{"08-wasm", "capability", "ibc", "interchainaccounts", "transfer"} {
+	for _, name := range []string{"08-wasm", "capability", "ibc", "interchainaccounts", "transfer", "crisis", "oracle"} {
 		versions[name] = 1
 	}
 	versions["unrelated-history"] = 17

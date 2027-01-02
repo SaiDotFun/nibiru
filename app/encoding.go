@@ -9,8 +9,10 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
+	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
 
 // EncodingConfig specifies the concrete encoding types to use for a given app.
@@ -55,4 +57,8 @@ func RegisterRetiredTypes(registry types.InterfaceRegistry, amino *codec.LegacyA
 	feegrant.RegisterLegacyAminoCodec(amino)
 	devgastypes.RegisterInterfaces(registry)
 	devgastypes.RegisterLegacyAminoCodec(amino)
+	crisistypes.RegisterInterfaces(registry)
+	crisistypes.RegisterLegacyAminoCodec(amino)
+	oracletypes.RegisterInterfaces(registry)
+	oracletypes.RegisterLegacyAminoCodec(amino)
 }

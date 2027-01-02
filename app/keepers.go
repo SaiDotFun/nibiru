@@ -17,8 +17,6 @@ import (
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	crisiskeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/keeper"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	evidencekeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
@@ -49,8 +47,6 @@ import (
 	epochskeeper "github.com/NibiruChain/nibiru/v2/x/epochs/keeper"
 	inflationtypes "github.com/NibiruChain/nibiru/v2/x/mint"
 	inflationkeeper "github.com/NibiruChain/nibiru/v2/x/mint/keeper"
-	oraclekeeper "github.com/NibiruChain/nibiru/v2/x/oracle/keeper"
-	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 	tokenfactorykeeper "github.com/NibiruChain/nibiru/v2/x/tokenfactory/keeper"
 	tokenfactorytypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 )
@@ -61,7 +57,6 @@ type AppKeepers struct {
 	keepers.PublicKeepers
 
 	slashingKeeper slashingkeeper.Keeper
-	crisisKeeper   *crisiskeeper.Keeper
 	paramsKeeper   paramskeeper.Keeper
 
 	/* evidenceKeeper manages persistence, state transitions and queries for
@@ -111,11 +106,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	homePath := cast.ToString(appOpts.Get(flags.FlagHome))
 
 	// ---------------------------------- Nibiru Chain x/ keepers
-	app.OracleKeeper = oraclekeeper.NewKeeper(
-		app.appCodec,
-		app.keys[oracletypes.StoreKey],
-		app.AccountKeeper,
-	)
 	app.InflationKeeper = inflationkeeper.NewKeeper(
 		app.appCodec,
 		app.keys[inflationtypes.StoreKey],
@@ -279,7 +269,6 @@ func initSubspace(
 	paramsKeeper.Subspace(distrtypes.ModuleName)
 	paramsKeeper.Subspace(slashingtypes.ModuleName)
 	paramsKeeper.Subspace(govtypes.ModuleName)
-	paramsKeeper.Subspace(crisistypes.ModuleName)
 
 	// wasm params keepers
 	paramsKeeper.Subspace(wasmtypes.ModuleName)

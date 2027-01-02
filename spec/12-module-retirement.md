@@ -3,14 +3,33 @@
 The [v3.0.0 upgrade](../app/upgrades/v3_0_0.go) combines the switch to flat
 storage and module retirement at one scheduled height. On `cataclysm-1`
 and `nibiru-testnet-2`, the node imports all 28 stores from the last IAVL
-block. This candidate retires `authz`, `devgas`, `feeibc` and `feegrant`
-alongside the six [IBC stores](./15-ibc-retirement.md). The first flat
-block keeps 18 stores. The handler removes nine module versions because
+block. This candidate retires `authz`, `crisis`, `devgas`, `feeibc`, `feegrant`
+and the native `oracle` alongside the six [IBC stores](./15-ibc-retirement.md). The first flat
+block keeps 16 stores. The handler removes eleven module versions because
 interchain accounts owns two stores.
 
 The [first rehearsal](https://github.com/SaiDotFun/nibiru/pull/3284)
 covered only `authz`, `devgas` and `feeibc`. The examples below use that
 smaller set to show why a store and a module version need separate checks.
+
+The native oracle supplied validator votes before v2.12.0. The Sai oracle
+uses a Wasm adapter, which still serves the EVM precompile at `0x0801`.
+The old oracle module address stays blocked in the bank. Crisis messages
+can no longer trigger invariant checks. A zero-height export still checks
+all registered invariants before changing state. The node retains the
+protobuf and Amino registrations for historical messages.
+
+## Operator Changes at v3
+
+Remove `--inv-check-period` and `--x-crisis-skip-assert-invariants` from
+the v3 start command. Earlier binaries still accept these flags. The v3
+node no longer runs the crisis checks at genesis or at block intervals.
+A zero-height export still runs the checks.
+
+The optional Rosetta HTTP server and the `[rosetta]` section of
+`app.toml` are gone. Move clients that use that listener to another
+integration before switching binaries. The Cosmos REST and gRPC servers
+use separate listeners.
 
 ## What an Empty Store Contributes
 
@@ -127,5 +146,5 @@ a node. A preflight check cannot make two independent writes atomic.
 After the switch, new blocks advance while the node indexes older heights
 backward from H−1. [Background cleanup](../app/server/flatshadow/cleanup.go)
 releases expired or verified ranges once readers finish. It retains the data
-needed for H−1 until the second comparison passes. The ten stores disappear
+needed for H−1 until the second comparison passes. The twelve stores disappear
 from the live commitment at H even while their old IAVL data remains on disk.

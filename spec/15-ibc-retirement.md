@@ -7,7 +7,7 @@ upgrade would change consensus behavior. No height is set here.
 
 The loader imports all 28 source stores. At the transition it detaches
 `ibc`, `transfer`, `icahost`, `icacontroller`, `08-wasm` and `capability`
-alongside the four stores already scheduled for removal. The two ICA
+alongside the six stores already scheduled for removal. The two ICA
 stores belong to a single module named `interchainaccounts`. The handler
 removes that version record once. Only the obsolete fee middleware
 store `feeibc` must be empty.

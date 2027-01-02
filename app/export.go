@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -49,6 +50,15 @@ func (app *NibiruApp) ExportAppStateAndValidators(
 	}, err
 }
 
+// Export checks each invariant against the current state before resetting heights.
+type exportInvariants struct{ ctx sdk.Context }
+
+func (e exportInvariants) RegisterRoute(module, route string, check sdk.Invariant) {
+	if detail, broken := check(e.ctx); broken {
+		panic(fmt.Errorf("invariant %s/%s broken: %s", module, route, detail))
+	}
+}
+
 // prepare for fresh start at zero height
 // NOTE zero height genesis is a temporary feature which will be deprecated
 //
@@ -69,7 +79,7 @@ func (app *NibiruApp) prepForZeroHeightGenesis(ctx sdk.Context, jailAllowedAddrs
 	}
 
 	/* Just to be safe, assert the invariants on current state. */
-	app.crisisKeeper.AssertInvariants(ctx)
+	app.ModuleManager.RegisterInvariants(exportInvariants{ctx})
 
 	/* Handle fee distribution state. */
 
