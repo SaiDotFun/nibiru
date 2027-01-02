@@ -11,26 +11,18 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/testutil"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	govcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/simulation"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 )
 
@@ -331,36 +323,12 @@ type suite struct {
 	BankKeeper    bankkeeper.Keeper
 	GovKeeper     *keeper.Keeper
 	StakingKeeper *stakingkeeper.Keeper
-	App           *runtime.App
+	App           *sdkapp.App
 }
 
-// createTestSuite registers governance before loading the SDK test app, using
-// the injected account, bank, staking, and codec dependencies. Simulation
-// operations then exercise the explicitly constructed keeper and its services.
 func createTestSuite(t *testing.T, isCheckTx bool) (suite, sdk.Context) {
-	res := suite{}
-	startup := simtestutil.DefaultStartUpConfig()
-	startup.InitApp = func(app *runtime.App) error {
-		var err error
-		res.GovKeeper, err = configurator.RegisterGovModule(app, res.cdc, res.AccountKeeper, res.BankKeeper, res.StakingKeeper)
-		return err
-	}
-
-	app, err := simtestutil.SetupWithConfiguration(configurator.NewAppConfig(
-		configurator.AuthModule(),
-		configurator.TxModule(),
-		configurator.ParamsModule(),
-		configurator.BankModule(),
-		configurator.StakingModule(),
-		configurator.ConsensusModule(),
-		configurator.GovModule(),
-	), startup, &res.AccountKeeper, &res.BankKeeper, &res.StakingKeeper, &res.cdc)
-	require.NoError(t, err)
-
-	ctx := app.NewContext(isCheckTx, tmproto.Header{})
-
-	res.App = app
-	return res, ctx
+	app := sdkapp.New(t)
+	return suite{App: app, AccountKeeper: app.AccountKeeper, BankKeeper: app.BankKeeper, GovKeeper: app.GovKeeper, StakingKeeper: app.StakingKeeper, cdc: app.Codec}, app.NewContext(isCheckTx, tmproto.Header{})
 }
 
 func getTestingAccounts(

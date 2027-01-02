@@ -781,6 +781,53 @@ func TestClientReplacesPrimaryWithWitnessIfPrimaryIsUnavailable(t *testing.T) {
 	assert.Equal(t, 2, len(c.Witnesses()))
 }
 
+// changingProvider serves first once at its height and the mock's block after that.
+type changingProvider struct {
+	*mockp.Mock
+	first *types.LightBlock
+}
+
+func (p *changingProvider) LightBlock(ctx context.Context, height int64) (*types.LightBlock, error) {
+	if p.first != nil && height == p.first.Height {
+		block := p.first
+		p.first = nil
+		return block, nil
+	}
+	return p.Mock.LightBlock(ctx, height)
+}
+
+// The header that backwards verification checks must be the one that is saved.
+func TestClient_BackwardsVerificationChecksReturnedHeader(t *testing.T) {
+	for _, height := range []int64{2, 1} { // one step and two steps below the trusted header
+		other := &types.LightBlock{
+			SignedHeader: keys.GenSignedHeader(chainID, height, bTime, nil, vals, vals,
+				hash("other_app_hash"), hash("cons_hash"), hash("results_hash"), 0, len(keys)),
+			ValidatorSet: vals,
+		}
+		primary := &changingProvider{Mock: fullNode, first: other}
+		c, err := light.NewClient(
+			ctx,
+			chainID,
+			light.TrustOptions{Period: trustPeriod, Height: 3, Hash: h3.Hash()},
+			primary,
+			[]provider.Provider{fullNode},
+			dbs.New(dbm.NewMemDB(), chainID),
+			light.Logger(log.TestingLogger()),
+		)
+		require.NoError(t, err)
+
+		_, err = c.VerifyLightBlockAtHeight(ctx, height, bTime.Add(2*time.Hour))
+		assert.ErrorAs(t, err, &light.ErrInvalidHeader{}, "height %d", height)
+		_, err = c.TrustedLightBlock(height)
+		assert.Error(t, err, "height %d was saved", height)
+
+		// The same height verifies once the provider returns the matching block.
+		block, err := c.VerifyLightBlockAtHeight(ctx, height, bTime.Add(2*time.Hour))
+		require.NoError(t, err)
+		assert.Equal(t, headerSet[height].Hash(), block.Hash())
+	}
+}
+
 func TestClient_BackwardsVerification(t *testing.T) {
 	{
 		trustHeader, _ := largeFullNode.LightBlock(ctx, 6)

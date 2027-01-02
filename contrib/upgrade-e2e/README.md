@@ -117,3 +117,16 @@ This mode reuses the baseline's database and event indexes. It reserves two
 extra loopback ports for the EVM endpoint and WebSocket, at `--port-base + 9`
 and `--port-base + 10` respectively. The runner retains evidence under
 `evidence/`; the run directory also contains disposable signing keys.
+
+## Time a Replayed Upgrade
+
+From this directory, run `python3 clock_blocks.py watch node.log samples.jsonl`
+on an empty log. Wait for the ready row, then append both binaries' text logs
+to that file on the same host. After the commit at U+10, touch `samples.end`
+and wait for the watcher to exit.
+
+Save the three block RPC responses for U through U+2 as `blocks/HEIGHT.json`
+using decimal heights. Run `python3 clock_blocks.py measure samples.jsonl blocks U`
+with the upgrade height. The clock reports elapsed time from the last old commit
+at U−1 to handshake completion after replaying U and to the first live commit
+at U+1. Bounds cover log observation only. Buffering can delay log writes.

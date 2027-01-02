@@ -140,6 +140,18 @@ Use a Go version that satisfies the selected release's `go.mod` requirement.
 
 ### Compile the source code
 
+On Linux, a build with glibc may succeed with these warnings from the static
+WasmVM archive.
+
+```text
+warning: Using 'getaddrinfo' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+warning: Using 'getpwuid_r' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+```
+
+The Rust standard library references both functions. The Go binary handles host
+and user lookups without glibc. Linux releases use musl. Please report linker
+warnings for other functions.
+
 Clone the repository, select the release, and install `nibiru` and the `nibid` symlink:
 
 ```bash
@@ -172,9 +184,9 @@ the host toolchain, set `NIBIRU_WASMVM_NATIVE=true` and install Rust 1.95.0
 with the corresponding `*-unknown-linux-musl` target. A musl C toolchain
 supports `NIBID_STATIC_PIE=true`.
 
-macOS builds use the pinned universal Singlepass archive for development.
-Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` to compile Singlepass locally
-on macOS.
+macOS development builds compile Singlepass locally. Binary module reads
+require WasmVM ABI 1.6.0 on both platforms. Leave
+`NIBIRU_WASMVM_BUILD_FROM_SOURCE` unset to build from this checkout.
 
 ### How Releases Link libwasmvm
 
@@ -191,7 +203,7 @@ independent `lib/wasmvm/vX.Y.Z` tag publishes reusable libraries.
 Singlepass assets have digests in `checksums.txt`. The Cranelift libraries
 and `checksums-cranelift.txt` are added after the Cranelift checks pass.
 
-See the [v2.26.0 validator procedure](../../run-nodes/validators/cranelift-upgrade.md)
+See the [v3.0.0 validator procedure](../../run-nodes/validators/cranelift-upgrade.md)
 for the release order, supported hosts, and automatic mainnet observer mode.
 
 ## Post-installation

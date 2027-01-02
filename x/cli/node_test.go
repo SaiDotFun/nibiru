@@ -168,7 +168,6 @@ var legacyInvocations = [][]string{
 	{"genesis", "collect-gentxs", "--home", "H"},
 	{"genesis", "validate-genesis", "--home", "H"},
 	{"genesis", "add-sudo-root-account", "A"},
-	{"genesis", "migrate", "v1", "file.json"},
 	{"--home", "H", "init", "M"},
 	{"--home", "H", "genesis", "gentx", "K", "1unibi"},
 	{"--home", "H", "tendermint", "show-node-id"},
@@ -247,6 +246,18 @@ func TestLegacyNodeInvocations(t *testing.T) {
 			require.Equal(t, want,
 				strings.TrimPrefix(moved.CommandPath(), rootCmd.Name()+" node "), withNode)
 		})
+	}
+}
+
+func TestGenesisMigrateRemoved(t *testing.T) {
+	root, _ := nibid.NewRootCmd()
+	for _, path := range [][]string{{"genesis"}, {"node", "genesis"}} {
+		cmd, _, err := root.Find(path)
+		require.NoError(t, err)
+		require.Equal(t, "genesis", cmd.Name())
+		for _, sub := range cmd.Commands() {
+			require.NotEqual(t, "migrate", sub.Name())
+		}
 	}
 }
 

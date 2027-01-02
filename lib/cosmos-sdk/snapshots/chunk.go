@@ -105,6 +105,7 @@ func (w *ChunkWriter) Write(data []byte) (int, error) {
 
 // ChunkReader reads chunks from a channel of io.ReadClosers and outputs them as an io.Reader
 type ChunkReader struct {
+	opened uint32
 	ch     <-chan io.ReadCloser
 	reader io.ReadCloser
 }
@@ -121,6 +122,7 @@ func (r *ChunkReader) next() error {
 		return io.EOF
 	}
 	r.reader = reader
+	r.opened++
 	return nil
 }
 

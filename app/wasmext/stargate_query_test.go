@@ -12,7 +12,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/x/nutil/set"
 
-	devgas "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	epochs "github.com/NibiruChain/nibiru/v2/x/epochs"
 	inflation "github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
@@ -39,7 +38,6 @@ func (s *Suite) TestWasmAcceptedStargateQueries() {
 	t.Log("stargateQueryPaths: Add nibiru query paths from GRPC service descriptions")
 	queryServiceDescriptions := []grpc.ServiceDesc{
 		epochs.GrpcQueryServiceDesc(),
-		devgas.GrpcQueryServiceDesc(),
 		inflation.GrpcQueryServiceDesc(),
 		sudo.GrpcQueryServiceDesc(),
 		tokenfactory.GrpcQueryServiceDesc(),

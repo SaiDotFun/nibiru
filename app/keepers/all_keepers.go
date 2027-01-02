@@ -3,19 +3,13 @@ package keepers
 import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
-	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
-	feegrantkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/keeper"
 	govkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/keeper"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
-
-	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
 
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 
 	// ---------------------------------------------------------------
-	// IBC imports
-	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
 
 	// ---------------------------------------------------------------
 	// Nibiru Custom Modules
@@ -25,10 +19,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/wasmext"
 	evmstate "github.com/NibiruChain/nibiru/v2/evm/evmstate"
 	consensuskeeper "github.com/NibiruChain/nibiru/v2/x/consensus/keeper"
-	devgaskeeper "github.com/NibiruChain/nibiru/v2/x/devgas/v1/keeper"
 	epochskeeper "github.com/NibiruChain/nibiru/v2/x/epochs/keeper"
 	inflationkeeper "github.com/NibiruChain/nibiru/v2/x/mint/keeper"
-	oraclekeeper "github.com/NibiruChain/nibiru/v2/x/oracle/keeper"
 	sudokeeper "github.com/NibiruChain/nibiru/v2/x/sudo/keeper"
 	tokenfactorykeeper "github.com/NibiruChain/nibiru/v2/x/tokenfactory/keeper"
 )
@@ -40,29 +32,16 @@ type PublicKeepers struct {
 	BankKeeper    *evmstate.NibiruBankKeeper
 	StakingKeeper *stakingkeeper.Keeper
 	/* DistrKeeper is the keeper of the distribution store */
-	DistrKeeper    distrkeeper.Keeper
-	GovKeeper      *govkeeper.Keeper
-	FeeGrantKeeper feegrantkeeper.Keeper
-	UpgradeKeeper  *upgradekeeper.Keeper
-
-	// make scoped keepers public for test purposes
-	ScopedIBCKeeper           capabilitykeeper.ScopedKeeper
-	ScopedICAControllerKeeper capabilitykeeper.ScopedKeeper
-	ScopedICAHostKeeper       capabilitykeeper.ScopedKeeper
-	ScopedTransferKeeper      capabilitykeeper.ScopedKeeper
-
-	/* IbcKeeper defines each ICS keeper for IBC. IbcKeeper must be a pointer in
-	   the app, so we can SetRouter on it correctly. */
-	IbcKeeper *ibckeeper.Keeper
+	DistrKeeper   distrkeeper.Keeper
+	GovKeeper     *govkeeper.Keeper
+	UpgradeKeeper *upgradekeeper.Keeper
 
 	// ---------------
 	// Nibiru keepers
 	// ---------------
 	EpochsKeeper       *epochskeeper.Keeper
-	OracleKeeper       oraclekeeper.Keeper
 	InflationKeeper    inflationkeeper.Keeper
 	SudoKeeper         sudokeeper.Keeper
-	DevGasKeeper       devgaskeeper.Keeper
 	TokenFactoryKeeper tokenfactorykeeper.Keeper
 	EvmKeeper          *evmstate.Keeper
 
@@ -75,7 +54,4 @@ type PublicKeepers struct {
 	// WASM keepers
 	WasmKeeper         wasmkeeper.Keeper
 	WasmMsgHandlerArgs wasmext.MsgHandlerArgs
-
-	ScopedWasmKeeper capabilitykeeper.ScopedKeeper
-	WasmClientKeeper ibcwasmkeeper.Keeper
 }

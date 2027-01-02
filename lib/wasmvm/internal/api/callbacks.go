@@ -34,6 +34,7 @@ GoError cHumanAddress_cgo(api_t *ptr, U8SliceView src, UnmanagedVector *dest, Un
 GoError cCanonicalAddress_cgo(api_t *ptr, U8SliceView src, UnmanagedVector *dest, UnmanagedVector *errOut, uint64_t *used_gas);
 // and querier
 GoError cQueryExternal_cgo(querier_t *ptr, uint64_t gas_limit, uint64_t *used_gas, U8SliceView request, UnmanagedVector *result, UnmanagedVector *errOut);
+GoError cModuleKVRead_cgo(querier_t *ptr, uint64_t gas_limit, uint64_t *used_gas, U8SliceView request, UnmanagedVector *result, UnmanagedVector *errOut);
 
 
 */
@@ -435,6 +436,7 @@ func cCanonicalAddress(ptr *C.api_t, src C.U8SliceView, dest *C.UnmanagedVector,
 
 var querier_vtable = C.Querier_vtable{
 	query_external: (C.query_external_fn)(C.cQueryExternal_cgo),
+	module_kv_read: (C.query_external_fn)(C.cModuleKVRead_cgo),
 }
 
 // contract: original pointer/struct referenced must live longer than C.GoQuerier struct
@@ -474,5 +476,32 @@ func cQueryExternal(ptr *C.querier_t, gasLimit cu64, usedGas *cu64, request C.U8
 		return C.GoError_CannotSerialize
 	}
 	*result = newUnmanagedVector(bz)
+	return C.GoError_None
+}
+
+type moduleKVReader interface {
+	ModuleKVRead(request []byte, gasLimit uint64) ([]byte, error)
+}
+
+//export cModuleKVRead
+func cModuleKVRead(ptr *C.querier_t, gasLimit cu64, usedGas *cu64, request C.U8SliceView, result *C.UnmanagedVector, errOut *C.UnmanagedVector) (ret C.GoError) {
+	defer recoverPanic(&ret)
+	if ptr == nil || usedGas == nil || result == nil || errOut == nil || !(*result).is_none || !(*errOut).is_none {
+		return C.GoError_BadArgument
+	}
+	querier := *(*Querier)(unsafe.Pointer(ptr))
+	reader, ok := querier.(moduleKVReader)
+	if !ok {
+		*errOut = newUnmanagedVector([]byte("module KV reads disabled"))
+		return C.GoError_User
+	}
+	before := querier.GasConsumed()
+	defer func() { *usedGas = cu64(querier.GasConsumed() - before) }()
+	data, err := reader.ModuleKVRead(copyU8Slice(request), uint64(gasLimit))
+	if err != nil || len(data) > 1<<20 {
+		*errOut = newUnmanagedVector([]byte("module KV read failed"))
+		return C.GoError_User
+	}
+	*result = newUnmanagedVector(data)
 	return C.GoError_None
 }

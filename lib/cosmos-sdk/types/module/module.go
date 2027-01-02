@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"sort"
 
-	"cosmossdk.io/core/appmodule"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 	"github.com/spf13/cobra"
 	"golang.org/x/exp/maps"
@@ -59,9 +58,7 @@ type AppModuleBasic interface {
 	GetQueryCmd() *cobra.Command
 }
 
-// HasName allows the module to provide its own name for legacy purposes.
-// Newer apps should specify the name for their modules using a map
-// using NewManagerFromMap.
+// HasName identifies a module in its manager.
 type HasName interface {
 	Name() string
 }
@@ -218,12 +215,6 @@ func NewGenesisOnlyAppModule(amg AppModuleGenesis) GenesisOnlyAppModule {
 	}
 }
 
-// IsOnePerModuleType implements the depinject.OnePerModuleType interface.
-func (GenesisOnlyAppModule) IsOnePerModuleType() {}
-
-// IsAppModule implements the appmodule.AppModule interface.
-func (GenesisOnlyAppModule) IsAppModule() {}
-
 // RegisterInvariants is a placeholder function register no invariants
 func (GenesisOnlyAppModule) RegisterInvariants(_ sdk.InvariantRegistry) {}
 
@@ -247,12 +238,11 @@ func (GenesisOnlyAppModule) EndBlock(_ sdk.Context, _ sdk.RequestEndBlock) []abc
 // Manager defines a module manager that provides the high level utility for managing and executing
 // operations for a group of modules
 type Manager struct {
-	Modules            map[string]interface{} // interface{} is used now to support the legacy AppModule as well as new core appmodule.AppModule.
+	Modules            map[string]interface{}
 	OrderInitGenesis   []string
 	OrderExportGenesis []string
 	OrderBeginBlockers []string
 	OrderEndBlockers   []string
-	OrderMigrations    []string
 }
 
 // NewManager creates a new Manager object.
@@ -266,25 +256,6 @@ func NewManager(modules ...AppModule) *Manager {
 
 	return &Manager{
 		Modules:            moduleMap,
-		OrderInitGenesis:   modulesStr,
-		OrderExportGenesis: modulesStr,
-		OrderBeginBlockers: modulesStr,
-		OrderEndBlockers:   modulesStr,
-	}
-}
-
-// NewManagerFromMap creates a new Manager object from a map of module names to module implementations.
-// This method should be used for apps and modules which have migrated to the cosmossdk.io/core.appmodule.AppModule API.
-func NewManagerFromMap(moduleMap map[string]appmodule.AppModule) *Manager {
-	simpleModuleMap := make(map[string]interface{})
-	modulesStr := make([]string, 0, len(simpleModuleMap))
-	for name, module := range moduleMap {
-		simpleModuleMap[name] = module
-		modulesStr = append(modulesStr, name)
-	}
-
-	return &Manager{
-		Modules:            simpleModuleMap,
 		OrderInitGenesis:   modulesStr,
 		OrderExportGenesis: modulesStr,
 		OrderBeginBlockers: modulesStr,
@@ -314,13 +285,6 @@ func (m *Manager) SetOrderBeginBlockers(moduleNames ...string) {
 func (m *Manager) SetOrderEndBlockers(moduleNames ...string) {
 	m.assertNoForgottenModules("SetOrderEndBlockers", moduleNames)
 	m.OrderEndBlockers = moduleNames
-}
-
-// SetOrderMigrations sets the order of migrations to be run. If not set
-// then migrations will be run with an order defined in `DefaultMigrationsOrder`.
-func (m *Manager) SetOrderMigrations(moduleNames ...string) {
-	m.assertNoForgottenModules("SetOrderMigrations", moduleNames)
-	m.OrderMigrations = moduleNames
 }
 
 // RegisterInvariants registers all module invariants
@@ -476,8 +440,7 @@ type VersionMap map[string]uint64
 //
 // - return the `updatedVM` to be persisted in the x/upgrade's store.
 //
-// Migrations are run in an order defined by `Manager.OrderMigrations` or (if not set) defined by
-// `DefaultMigrationsOrder` function.
+// Migrations run in the order defined by the `DefaultMigrationsOrder` function.
 //
 // As an app developer, if you wish to skip running InitGenesis for your new
 // module "foo", you need to manually pass a `fromVM` argument to this function
@@ -506,10 +469,7 @@ func (m Manager) RunMigrations(ctx sdk.Context, cfg Configurator, fromVM Version
 	if !ok {
 		return nil, sdkerrors.Wrapf(sdkerrors.ErrInvalidType, "expected %T, got %T", configurator{}, cfg)
 	}
-	modules := m.OrderMigrations
-	if modules == nil {
-		modules = DefaultMigrationsOrder(m.ModuleNames())
-	}
+	modules := DefaultMigrationsOrder(m.ModuleNames())
 
 	updatedVM := VersionMap{}
 	for _, moduleName := range modules {

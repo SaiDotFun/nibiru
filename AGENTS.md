@@ -16,7 +16,7 @@ Important Directories:
 - `eth/` - Shared Ethereum account, crypto, and encoding helpers
 - `x/gosdk/` - Go SDK client package
 - `lib/cosmos-sdk/` - Nibiru's in-tree Cosmos SDK packages
-- `lib/ibc-go/` - Nibiru's in-tree IBC packages
+- `app/ibclegacy/` - Frozen types for historical IBC data
 - `proto/` - Protobuf definitions
 - `x/` - Custom Cosmos SDK modules
 
@@ -81,6 +81,15 @@ just go-fmt      # gofumpt
 3. Make code changes in the relevant package directories.
 4. Run relevant tests (`go test ./<pkg>/...`, command `just test-fast`, and/or command `just test-e2e`).
 5. Run command `just tidy` before opening a PR.
+
+## Notes for Block Execution
+
+- An error that only one node can have, such as a failed disk read, must not
+  become a transaction result. Read
+  [Keep Machine Failures out of Transaction Results](spec/16-machine-failures.md)
+  before you add a `recover()` or wrap an error in code that runs during a
+  block.
+- Shared terms are in file `LEXICON.md`.
 
 ## Notes for EVM Work
 

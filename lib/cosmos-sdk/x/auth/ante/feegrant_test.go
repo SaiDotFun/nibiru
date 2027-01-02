@@ -23,7 +23,6 @@ import (
 	authsign "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 )
 
 func TestDeductFeesNoDelegation(t *testing.T) {
@@ -87,55 +86,19 @@ func TestDeductFeesNoDelegation(t *testing.T) {
 				}, nil
 			},
 		},
-		"valid fee grant": {
-			// note: the original test said "valid fee grant with no account".
-			// this is impossible given that feegrant.GrantAllowance calls
-			// SetAccount for the grantee.
-			fee:   50,
-			valid: true,
+		"fee granter rejected": {
+			fee: 50,
+			err: sdkerrors.ErrInvalidRequest,
 			malleate: func(suite *AnteTestSuite) (TestAccount, sdk.AccAddress) {
 				accs := suite.CreateTestAccounts(2)
-				suite.feeGrantKeeper.EXPECT().UseGrantedFees(gomock.Any(), accs[1].acc.GetAddress(), accs[0].acc.GetAddress(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
-				suite.bankKeeper.EXPECT().SendCoinsFromAccountToModule(gomock.Any(), accs[1].acc.GetAddress(), authtypes.FeeCollectorName, gomock.Any()).Return(nil).Times(2)
-
 				return accs[0], accs[1].acc.GetAddress()
 			},
 		},
-		"no fee grant": {
-			fee:   2,
-			valid: false,
-			err:   sdkerrors.ErrNotFound,
+		"payer named as granter with zero fee": {
+			err: sdkerrors.ErrInvalidRequest,
 			malleate: func(suite *AnteTestSuite) (TestAccount, sdk.AccAddress) {
-				accs := suite.CreateTestAccounts(2)
-				suite.feeGrantKeeper.EXPECT().
-					UseGrantedFees(gomock.Any(), accs[1].acc.GetAddress(), accs[0].acc.GetAddress(), gomock.Any(), gomock.Any()).
-					Return(sdkerrors.ErrNotFound.Wrap("fee-grant not found")).
-					Times(2)
-				return accs[0], accs[1].acc.GetAddress()
-			},
-		},
-		"allowance smaller than requested fee": {
-			fee:   50,
-			valid: false,
-			err:   feegrant.ErrFeeLimitExceeded,
-			malleate: func(suite *AnteTestSuite) (TestAccount, sdk.AccAddress) {
-				accs := suite.CreateTestAccounts(2)
-				suite.feeGrantKeeper.EXPECT().
-					UseGrantedFees(gomock.Any(), accs[1].acc.GetAddress(), accs[0].acc.GetAddress(), gomock.Any(), gomock.Any()).
-					Return(feegrant.ErrFeeLimitExceeded.Wrap("basic allowance")).
-					Times(2)
-				return accs[0], accs[1].acc.GetAddress()
-			},
-		},
-		"granter cannot cover allowed fee grant": {
-			fee:   50,
-			valid: false,
-			err:   sdkerrors.ErrInsufficientFunds,
-			malleate: func(suite *AnteTestSuite) (TestAccount, sdk.AccAddress) {
-				accs := suite.CreateTestAccounts(2)
-				suite.feeGrantKeeper.EXPECT().UseGrantedFees(gomock.Any(), accs[1].acc.GetAddress(), accs[0].acc.GetAddress(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
-				suite.bankKeeper.EXPECT().SendCoinsFromAccountToModule(gomock.Any(), accs[1].acc.GetAddress(), authtypes.FeeCollectorName, gomock.Any()).Return(sdkerrors.ErrInsufficientFunds).Times(2)
-				return accs[0], accs[1].acc.GetAddress()
+				acc := suite.CreateTestAccounts(1)[0]
+				return acc, acc.acc.GetAddress()
 			},
 		},
 	}
@@ -146,7 +109,7 @@ func TestDeductFeesNoDelegation(t *testing.T) {
 			suite := SetupTestSuite(t, false)
 			protoTxCfg := tx.NewTxConfig(codec.NewProtoCodec(suite.encCfg.InterfaceRegistry), tx.DefaultSignModes)
 			// this just tests our handler
-			dfd := ante.NewDeductFeeDecorator(suite.accountKeeper, suite.bankKeeper, suite.feeGrantKeeper, nil)
+			dfd := ante.NewDeductFeeDecorator(suite.accountKeeper, suite.bankKeeper, nil)
 			feeAnteHandler := sdk.ChainAnteDecorators(dfd)
 
 			// this tests the whole stack
@@ -166,14 +129,14 @@ func TestDeductFeesNoDelegation(t *testing.T) {
 			var defaultGenTxGas uint64 = 10000000
 			tx, err := genTxWithFeeGranter(protoTxCfg, msgs, fee, defaultGenTxGas, suite.ctx.ChainID(), accNums, seqs, feeAcc, privs...)
 			require.NoError(t, err)
-			_, err = feeAnteHandler(suite.ctx, tx, false) // tests only feegrant ante
+			_, err = feeAnteHandler(suite.ctx, tx, false)
 			if tc.valid {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, tc.err)
 			}
 
-			_, err = anteHandlerStack(suite.ctx, tx, false) // tests while stack
+			_, err = anteHandlerStack(suite.ctx, tx, false)
 			if tc.valid {
 				require.NoError(t, err)
 			} else {

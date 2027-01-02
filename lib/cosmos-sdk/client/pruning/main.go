@@ -16,20 +16,10 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
 const FlagAppDBBackend = "app-db-backend"
-
-// PruningCmd prunes the sdk root multi store history versions based on the pruning options
-// specified by command flags.
-// Deprecated: Use Cmd instead.
-func PruningCmd(appCreator servertypes.AppCreator) *cobra.Command {
-	cmd := Cmd(appCreator, "")
-	cmd.Flags().String(server.FlagPruning, pruningtypes.PruningOptionDefault, "Pruning strategy (default|nothing|everything|custom)")
-
-	return cmd
-}
 
 // Cmd prunes the sdk root multi store history versions based on the pruning options
 // specified by command flags.
@@ -86,11 +76,11 @@ Supported app-db-backend types include 'goleveldb', 'rocksdb', 'pebbledb'.`,
 			app := appCreator(logger, db, nil, vp)
 			cms := app.CommitMultiStore()
 
-			rootMultiStore, ok := cms.(*rootmulti.Store)
+			pruner, ok := cms.(storetypes.HeightPruner)
 			if !ok {
-				return fmt.Errorf("currently only support the pruning of rootmulti.Store type")
+				return fmt.Errorf("store %T does not support pruning chosen heights", cms)
 			}
-			latestHeight := rootmulti.GetLatestVersion(db)
+			latestHeight := cms.LatestVersion()
 			// valid heights should be greater than 0.
 			if latestHeight <= 0 {
 				return fmt.Errorf("the database has no valid heights to prune, the latest height: %v", latestHeight)
@@ -108,7 +98,7 @@ Supported app-db-backend types include 'goleveldb', 'rocksdb', 'pebbledb'.`,
 			}
 			cmd.Printf("pruning heights start from %v, end at %v\n", pruningHeights[0], pruningHeights[len(pruningHeights)-1])
 
-			if err = rootMultiStore.PruneStores(false, pruningHeights); err != nil {
+			if err = pruner.PruneStores(false, pruningHeights); err != nil {
 				return err
 			}
 

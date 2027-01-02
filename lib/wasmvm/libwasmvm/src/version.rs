@@ -16,7 +16,7 @@ pub extern "C" fn version_str() -> *const c_char {
                 cosmwasm_vm::internals::compiler_info();
             let target = hex::encode(env!("WASMVM_TARGET"));
             CString::new(format!(
-                "{}+nibiru-wasmvm.{compiler}.{compiler_version}.{target}",
+                "{}+wasmvm.{compiler}.{compiler_version}.{target}",
                 env!("CARGO_PKG_VERSION"),
             ))
             .expect("version metadata contains no NULs")
@@ -40,8 +40,7 @@ mod tests {
         let version_ptr = version_str();
         let version_str =
             unsafe { CStr::from_ptr(version_ptr) }.to_str().unwrap();
-        let (version, metadata) =
-            version_str.split_once("+nibiru-wasmvm.").unwrap();
+        let (version, metadata) = version_str.split_once("+wasmvm.").unwrap();
         let (compiler, compiler_version) =
             cosmwasm_vm::internals::compiler_info();
         assert_eq!(
@@ -52,30 +51,11 @@ mod tests {
             )
         );
 
-        let mut parts = version.split('-');
-        let version_core = parts.next().unwrap();
-        let components = version_core.split('.').collect::<Vec<_>>();
+        let components: Vec<_> = version.split('.').collect();
         assert_eq!(components.len(), 3);
-        assert!(
-            components[0].chars().all(|c| c.is_ascii_digit()),
-            "Invalid major component: '{}'",
-            components[0]
-        );
-        assert!(
-            components[1].chars().all(|c| c.is_ascii_digit()),
-            "Invalid minor component: '{}'",
-            components[1]
-        );
-        assert!(
-            components[2].chars().all(|c| c.is_ascii_digit()),
-            "Invalid patch component: '{}'",
-            components[2]
-        );
-        if let Some(prerelease) = parts.next() {
-            assert!(prerelease
-                .chars()
-                .all(|c| c == '.' || c.is_ascii_alphanumeric()));
+        for component in components {
+            assert!(!component.is_empty());
+            assert!(component.chars().all(|c| c.is_ascii_digit()));
         }
-        assert_eq!(parts.next(), None);
     }
 }

@@ -150,6 +150,39 @@ fn test_execute_withdraw_funds() -> TestResult {
 }
 
 #[test]
+fn only_owner_unlocks_and_withdraws() -> TestResult {
+    let (mut deps, mut env, _info) = setup_contract()?;
+    execute(
+        deps.as_mut(),
+        env.clone(),
+        mock_info(USER, &coins(100, DENOM)),
+        ExecuteMsg::Lock { blocks: 100 },
+    )?;
+
+    // Each message would succeed for the owner at its height.
+    for (blocks, msg) in [
+        (0, ExecuteMsg::InitiateUnlock { id: 1 }),
+        (100, ExecuteMsg::WithdrawFunds { id: 1 }),
+    ] {
+        env.block.height += blocks;
+        let before = locks().load(&deps.storage, 1)?;
+        let err = execute(
+            deps.as_mut(),
+            env.clone(),
+            mock_info("other", &[]),
+            msg.clone(),
+        )
+        .unwrap_err();
+        assert_eq!(err, ContractError::Unauthorized);
+        assert_eq!(locks().load(&deps.storage, 1)?, before);
+
+        execute(deps.as_mut(), env.clone(), mock_info(USER, &[]), msg)?;
+        assert_ne!(locks().load(&deps.storage, 1)?, before);
+    }
+    Ok(())
+}
+
+#[test]
 fn test_lock_state() -> TestResult {
     let (mut _deps, env, _info) = setup_contract()?;
 

@@ -29,6 +29,9 @@ jobs:
       - name: Test release compatibility checks
         run: go test ./contrib/scripts
 
+      - name: Check flat activation against the committed application layout
+        run: go test -tags pebbledb ./app/server/flatshadow -run '^TestFlatReleaseLayout$'
+
       - name: Run Upgrade Handler Checker
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}

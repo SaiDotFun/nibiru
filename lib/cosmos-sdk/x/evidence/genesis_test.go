@@ -5,18 +5,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/exported"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 )
 
@@ -28,13 +26,9 @@ type GenesisTestSuite struct {
 }
 
 func (suite *GenesisTestSuite) SetupTest() {
-	var evidenceKeeper keeper.Keeper
-
-	app, err := simtestutil.Setup(testutil.AppConfig, &evidenceKeeper)
-	require.NoError(suite.T(), err)
-
+	app := sdkapp.New(suite.T())
 	suite.ctx = app.NewContext(false, tmproto.Header{Height: 1})
-	suite.keeper = evidenceKeeper
+	suite.keeper = app.EvidenceKeeper
 }
 
 func (suite *GenesisTestSuite) TestInitGenesis() {

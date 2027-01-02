@@ -9,25 +9,17 @@ import (
 	sdkmath "cosmossdk.io/math"
 	"github.com/stretchr/testify/require"
 
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
@@ -104,36 +96,10 @@ type suite struct {
 	BankKeeper    bankkeeper.Keeper
 	GovKeeper     *keeper.Keeper
 	StakingKeeper *stakingkeeper.Keeper
-	App           *runtime.App
+	App           *sdkapp.App
 }
 
-// createTestSuite wires governance explicitly while the SDK test runtime
-// supplies its account, bank, staking, and codec dependencies. Registering the
-// module before Load preserves its lifecycle ordering and genesis behavior.
 func createTestSuite(t *testing.T) suite {
-	res := suite{}
-	var cdc codec.Codec
-	startup := simtestutil.DefaultStartUpConfig()
-	startup.InitApp = func(app *runtime.App) error {
-		var err error
-		res.GovKeeper, err = configurator.RegisterGovModule(app, cdc, res.AccountKeeper, res.BankKeeper, res.StakingKeeper)
-		return err
-	}
-
-	app, err := simtestutil.SetupWithConfiguration(
-		configurator.NewAppConfig(
-			configurator.ParamsModule(),
-			configurator.AuthModule(),
-			configurator.StakingModule(),
-			configurator.BankModule(),
-			configurator.GovModule(),
-			configurator.ConsensusModule(),
-		),
-		startup,
-		&res.AccountKeeper, &res.BankKeeper, &res.StakingKeeper, &cdc,
-	)
-	require.NoError(t, err)
-
-	res.App = app
-	return res
+	app := sdkapp.New(t)
+	return suite{App: app, AccountKeeper: app.AccountKeeper, BankKeeper: app.BankKeeper, GovKeeper: app.GovKeeper, StakingKeeper: app.StakingKeeper}
 }

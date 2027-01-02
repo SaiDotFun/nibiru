@@ -13,7 +13,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
-	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keyring"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/multisig"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
@@ -41,10 +40,8 @@ type Factory struct {
 	memo               string
 	fees               sdk.Coins
 	tip                *tx.Tip
-	feeGranter         sdk.AccAddress
 	feePayer           sdk.AccAddress
 	gasPrices          sdk.DecCoins
-	extOptions         []*codectypes.Any
 	signMode           signing.SignMode
 	simulateAndExecute bool
 	preprocessTxHook   client.PreprocessTxFn
@@ -99,7 +96,6 @@ func NewFactoryCLI(clientCtx client.Context, flagSet *pflag.FlagSet) (Factory, e
 		gasAdjustment:      gasAdj,
 		memo:               memo,
 		signMode:           signMode,
-		feeGranter:         clientCtx.FeeGranter,
 		feePayer:           clientCtx.FeePayer,
 	}
 
@@ -135,7 +131,6 @@ func (f Factory) Fees() sdk.Coins                           { return f.fees }
 func (f Factory) GasPrices() sdk.DecCoins                   { return f.gasPrices }
 func (f Factory) AccountRetriever() client.AccountRetriever { return f.accountRetriever }
 func (f Factory) TimeoutHeight() uint64                     { return f.timeoutHeight }
-func (f Factory) FromName() string                          { return f.fromName }
 
 // SimulateAndExecute returns the option to simulate and then execute the transaction
 // using the gas from the simulation results
@@ -256,24 +251,6 @@ func (f Factory) WithSignMode(mode signing.SignMode) Factory {
 	return f
 }
 
-// WithTimeoutHeight returns a copy of the Factory with an updated timeout height.
-func (f Factory) WithTimeoutHeight(height uint64) Factory {
-	f.timeoutHeight = height
-	return f
-}
-
-// WithFeeGranter returns a copy of the Factory with an updated fee granter.
-func (f Factory) WithFeeGranter(fg sdk.AccAddress) Factory {
-	f.feeGranter = fg
-	return f
-}
-
-// WithFeePayer returns a copy of the Factory with an updated fee granter.
-func (f Factory) WithFeePayer(fp sdk.AccAddress) Factory {
-	f.feePayer = fp
-	return f
-}
-
 // WithPreprocessTxHook returns a copy of the Factory with an updated preprocess tx function,
 // allows for preprocessing of transaction data using the TxBuilder.
 func (f Factory) WithPreprocessTxHook(preprocessFn client.PreprocessTxFn) Factory {
@@ -295,28 +272,6 @@ func (f Factory) PreprocessTx(keyname string, builder client.TxBuilder) error {
 	}
 
 	return f.preprocessTxHook(f.chainID, key.GetType(), builder)
-}
-
-// WithExtensionOptions returns a Factory with given extension options added to the existing options,
-// Example to add dynamic fee extension options:
-//
-//	extOpt := ethermint.ExtensionOptionDynamicFeeTx{
-//		MaxPriorityPrice: sdk.NewInt(1000000),
-//	}
-//
-//	extBytes, _ := extOpt.Marshal()
-//
-//	extOpts := []*types.Any{
-//		{
-//			TypeUrl: "/ethermint.types.v1.ExtensionOptionDynamicFeeTx",
-//			Value:   extBytes,
-//		},
-//	}
-//
-// txf.WithExtensionOptions(extOpts...)
-func (f Factory) WithExtensionOptions(extOpts ...*codectypes.Any) Factory {
-	f.extOptions = extOpts
-	return f
 }
 
 // BuildUnsignedTx builds a transaction to be signed given a set of messages.
@@ -363,13 +318,8 @@ func (f Factory) BuildUnsignedTx(msgs ...sdk.Msg) (client.TxBuilder, error) {
 	tx.SetMemo(f.memo)
 	tx.SetFeeAmount(fees)
 	tx.SetGasLimit(f.gas)
-	tx.SetFeeGranter(f.feeGranter)
 	tx.SetFeePayer(f.feePayer)
 	tx.SetTimeoutHeight(f.TimeoutHeight())
-
-	if etx, ok := tx.(client.ExtendedTxBuilder); ok {
-		etx.SetExtensionOptions(f.extOptions...)
-	}
 
 	return tx, nil
 }
@@ -397,7 +347,7 @@ func (f Factory) PrintUnsignedTx(clientCtx client.Context, msgs ...sdk.Msg) erro
 		}
 
 		f = f.WithGas(adjusted)
-		_, _ = fmt.Fprintf(os.Stderr, "%s\n", gasEstimateResponse(simRes, f, msgs...))
+		_, _ = fmt.Fprintf(os.Stderr, "%s\n", gasEstimateResponse(simRes, f))
 	}
 
 	unsignedTx, err := f.BuildUnsignedTx(msgs...)

@@ -13,18 +13,37 @@ import (
 )
 
 func (m QueryTraceTxRequest) UnpackInterfaces(unpacker codectypes.AnyUnpacker) error {
-	for _, msg := range m.Predecessors {
+	if err := unpackTraceMsgs(unpacker, m.Predecessors...); err != nil {
+		return err
+	}
+	return unpackTraceMsgs(unpacker, m.Msg)
+}
+
+func (m QueryTraceBlockRequest) UnpackInterfaces(unpacker codectypes.AnyUnpacker) error {
+	return unpackTraceMsgs(unpacker, m.Txs...)
+}
+
+// unpackTraceMsgs skips missing messages. Validate rejects them with a status
+// code that gRPC would replace if decoding failed here.
+func unpackTraceMsgs(unpacker codectypes.AnyUnpacker, msgs ...*MsgEthereumTx) error {
+	for _, msg := range msgs {
+		if msg == nil {
+			continue
+		}
 		if err := msg.UnpackInterfaces(unpacker); err != nil {
 			return err
 		}
 	}
-	return m.Msg.UnpackInterfaces(unpacker)
+	return nil
 }
 
-func (m QueryTraceBlockRequest) UnpackInterfaces(unpacker codectypes.AnyUnpacker) error {
-	for _, msg := range m.Txs {
-		if err := msg.UnpackInterfaces(unpacker); err != nil {
-			return err
+func validateTraceMsgs(msgs ...*MsgEthereumTx) error {
+	for _, msg := range msgs {
+		if msg == nil {
+			return status.Error(codes.InvalidArgument, "missing transaction message")
+		}
+		if _, err := UnpackTxData(msg.Data); err != nil {
+			return status.Errorf(codes.InvalidArgument, "transaction message: %s", err)
 		}
 	}
 	return nil
@@ -106,7 +125,10 @@ func (req *QueryTraceTxRequest) Validate() error {
 	if req.TraceConfig != nil && req.TraceConfig.Limit < 0 {
 		return status.Errorf(codes.InvalidArgument, "output limit cannot be negative, got %d", req.TraceConfig.Limit)
 	}
-	return nil
+	if err := validateTraceMsgs(req.Msg); err != nil {
+		return err
+	}
+	return validateTraceMsgs(req.Predecessors...)
 }
 
 func (req *QueryTraceBlockRequest) Validate() error {
@@ -117,5 +139,5 @@ func (req *QueryTraceBlockRequest) Validate() error {
 	if req.TraceConfig != nil && req.TraceConfig.Limit < 0 {
 		return status.Errorf(codes.InvalidArgument, "output limit cannot be negative, got %d", req.TraceConfig.Limit)
 	}
-	return nil
+	return validateTraceMsgs(req.Txs...)
 }
