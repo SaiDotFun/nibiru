@@ -61,7 +61,22 @@ func HoldComparison(db *pebble.DB, height int64) error {
 	if height < 1 {
 		return fmt.Errorf("invalid comparison height %d", height)
 	}
-	return db.Set(comparisonKey, binary.BigEndian.AppendUint64(nil, uint64(height)), pebble.Sync)
+	b := db.NewBatch()
+	defer b.Close()
+	if err := b.Set(comparisonKey, binary.BigEndian.AppendUint64(nil, uint64(height)), nil); err != nil {
+		return err
+	}
+	return commitComparison(b)
+}
+
+// AuditCursorKey holds partial work for the pending comparison only.
+func AuditCursorKey() []byte { return flat.MetaKey("switch/audit-cursor") }
+
+func commitComparison(b *pebble.Batch) error {
+	if err := b.Delete(AuditCursorKey(), nil); err != nil {
+		return err
+	}
+	return b.Commit(pebble.Sync)
 }
 
 // PendingComparison returns zero when no comparison is outstanding.
@@ -114,7 +129,7 @@ func RecordIncomplete(db *pebble.DB, height int64, cause error) error {
 	if err := b.Delete(comparisonKey, nil); err != nil {
 		return err
 	}
-	return b.Commit(pebble.Sync)
+	return commitComparison(b)
 }
 
 // FinishComparison publishes the store counts and releases the hold atomically.
@@ -141,7 +156,7 @@ func FinishComparison(db *pebble.DB, height int64, hash []byte, counts map[strin
 	if err := b.Delete(comparisonKey, nil); err != nil {
 		return err
 	}
-	return b.Commit(pebble.Sync)
+	return commitComparison(b)
 }
 
 // ComparisonPassed requires positive evidence for this specific IAVL root.

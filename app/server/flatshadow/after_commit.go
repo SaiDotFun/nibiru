@@ -124,7 +124,17 @@ func (w *historyWorker) startRetry(db *pebble.DB, now time.Time, key string) err
 		w.retryKey = key
 	}
 	raw := binary.BigEndian.AppendUint64(nil, uint64(deadline.UnixNano()))
-	return db.Set(prune.ComparisonDeadlineKey(), append(raw, w.retryKey...), pebble.Sync)
+	b := db.NewBatch()
+	defer b.Close()
+	if w.retryKey == retryFullAudit {
+		if err := b.Delete(prune.AuditCursorKey(), nil); err != nil {
+			return err
+		}
+	}
+	if err := b.Set(prune.ComparisonDeadlineKey(), append(raw, w.retryKey...), nil); err != nil {
+		return err
+	}
+	return b.Commit(pebble.Sync)
 }
 
 func (w *historyWorker) restoreRetry(db dbm.DB, store *pebble.DB) error {
@@ -315,7 +325,13 @@ func (s *historyStore) checkImport(ctx context.Context, source live.Source) erro
 			s.logger.Error("cannot save comparison retry", "err", saveErr)
 		}
 	}
-	hash, counts, err := live.AuditWithRetry(ctx, source, raw, last, retry)
+	var hash []byte
+	var counts map[string]int64
+	if w.retryKey == retryFullAudit {
+		hash, counts, err = live.AuditWithRetry(ctx, source, raw, last, retry)
+	} else {
+		hash, counts, err = live.ResumeAudit(ctx, source, raw, last, retry, s.logger)
+	}
 	// Audit already retries the frozen tree and its alternate path. Keep
 	// the replay hold on confirmed source damage until verified recovery.
 	if errors.Is(err, live.ErrCopyCorrupt) {

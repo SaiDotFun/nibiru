@@ -734,3 +734,29 @@ func TestComparisonIncompleteIsNotAPass(t *testing.T) {
 	require.Contains(t, string(raw), "height 3")
 	require.NoError(t, closer.Close())
 }
+
+func TestComparisonClearsProgress(t *testing.T) {
+	db, err := pebble.Open(t.TempDir(), nil)
+	require.NoError(t, err)
+	defer db.Close()
+	key := flat.MetaKey("switch/audit-cursor")
+	for _, action := range []string{"replace", "pass", "incomplete"} {
+		t.Run(action, func(t *testing.T) {
+			require.NoError(t, HoldComparison(db, 3))
+			require.NoError(t, db.Set(key, []byte("saved"), pebble.NoSync))
+			switch action {
+			case "replace":
+				require.NoError(t, HoldComparison(db, 3))
+			case "pass":
+				require.NoError(t, FinishComparison(db, 3, []byte("hash"), map[string]int64{"bank": 1}))
+			case "incomplete":
+				require.NoError(t, RecordIncomplete(db, 3, errors.New("missing")))
+			}
+			_, closer, err := db.Get(key)
+			if closer != nil {
+				require.NoError(t, closer.Close())
+			}
+			require.ErrorIs(t, err, pebble.ErrNotFound)
+		})
+	}
+}

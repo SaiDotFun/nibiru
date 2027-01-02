@@ -407,6 +407,9 @@ func (s *Store) rollBackBlock(height int64, summaries map[string]lthash.Summary)
 			}
 		}
 	}
+	if err := batch.Delete(prune.AuditCursorKey(), nil); err != nil {
+		return err
+	}
 	if err := batch.Delete(history.CommitInfoKey(height), nil); err != nil {
 		return err
 	}
