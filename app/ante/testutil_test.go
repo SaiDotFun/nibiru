@@ -10,8 +10,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 
-	ibcante "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/ante"
-
 	"github.com/stretchr/testify/suite"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -41,7 +39,6 @@ type Suite struct {
 	anteHandler sdk.AnteHandler
 	ctx         sdk.Context
 	clientCtx   client.Context
-	txBuilder   client.TxBuilder
 }
 
 const chainId = "test-chain-id"
@@ -81,7 +78,6 @@ func (s *Suite) SetupTest() {
 		ante.NewValidateBasicDecorator(),
 		ante.NewTxTimeoutHeightDecorator(),
 		ante.NewValidateMemoDecorator(s.app.AccountKeeper),
-		nibiruante.AnteDecEnsureSinglePostPriceMessage{},
 		nibiruante.AnteDecoratorStakingCommission{},
 		ante.NewConsumeGasForTxSizeDecorator(s.app.AccountKeeper),
 		nibiruante.NewDeductFeeDecorator(s.app.AccountKeeper, s.app.BankKeeper, nil),
@@ -92,7 +88,6 @@ func (s *Suite) SetupTest() {
 		ante.NewSigGasConsumeDecorator(s.app.AccountKeeper, ante.DefaultSigVerificationGasConsumer),
 		ante.NewSigVerificationDecorator(s.app.AccountKeeper, s.app.GetTxConfig().SignModeHandler()),
 		ante.NewIncrementSequenceDecorator(s.app.AccountKeeper),
-		ibcante.NewRedundantRelayDecorator(s.app.GetIBCKeeper()),
 	}
 
 	s.anteHandler = sdk.ChainAnteDecorators(anteDecorators...)

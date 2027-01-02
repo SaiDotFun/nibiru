@@ -2,7 +2,6 @@ package client
 
 import (
 	"fmt"
-	"net/url"
 	"unicode"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -12,16 +11,6 @@ import (
 func ValidatePromptNotEmpty(input string) error {
 	if input == "" {
 		return fmt.Errorf("input cannot be empty")
-	}
-
-	return nil
-}
-
-// ValidatePromptURL validates that the input is a valid URL.
-func ValidatePromptURL(input string) error {
-	_, err := url.ParseRequestURI(input)
-	if err != nil {
-		return fmt.Errorf("invalid URL: %w", err)
 	}
 
 	return nil

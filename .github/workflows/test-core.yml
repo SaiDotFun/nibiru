@@ -22,7 +22,7 @@ env:
 jobs:
   build-cranelift-test-library:
     needs: changes-nibiru-go
-    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' || needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       actions: read # Reuse a library that an earlier run uploaded.
@@ -35,6 +35,7 @@ jobs:
           name: core-test-libwasmvm-cranelift
           path: lib/wasmvm/internal/api/libwasmvm.x86_64.so
           if-no-files-found: error
+          retention-days: 3
 
   # Go packages whose tests need no localnet, in parallel groups.
   go-tests:
@@ -158,7 +159,7 @@ jobs:
 
   # The required check for every go-tests group.
   unit-tests:
-    needs: [changes-nibiru-go, go-tests, heavy-tests]
+    needs: [changes-nibiru-go, go-tests, heavy-tests, flat-store]
     # Not always(): a superseded run would wait for a runner and block the next one.
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
     runs-on: blacksmith-2vcpu-ubuntu-2604
@@ -168,9 +169,10 @@ jobs:
           CHANGES: ${{ needs.changes-nibiru-go.result }}
           LIVE: ${{ needs.heavy-tests.result }}
           GO_TESTS: ${{ needs.go-tests.result }}
+          FLAT: ${{ needs.flat-store.result }}
         run: |
-          echo "changes-nibiru-go: $CHANGES, go-tests: $GO_TESTS, heavy-tests: $LIVE"
-          [[ "$CHANGES" == success && "$GO_TESTS" == success && "$LIVE" == success ]]
+          echo "changes-nibiru-go: $CHANGES, go-tests: $GO_TESTS, heavy-tests: $LIVE, flat-store: $FLAT"
+          [[ "$CHANGES" == success && "$GO_TESTS" == success && "$LIVE" == success && "$FLAT" == success ]]
 
       - uses: actions/checkout@v7
 
@@ -249,7 +251,6 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
-      ibc-go: ${{ steps.decide.outputs.ibc-go }}
       cosmos-sdk: ${{ steps.decide.outputs.cosmos-sdk }}
       bft: ${{ steps.decide.outputs.bft }}
       all-builds: ${{ steps.decide.outputs.all-builds }}
@@ -272,12 +273,12 @@ jobs:
               - "x/**/*.go"
               # The Nibiru packages also compile from these.
               - "bft/**/*.go"
-              - "lib/cosmos-sdk/**/*.go"
-              - "lib/ibc-go/**/*.go"
+              - "lib/cosmos-sdk/**"
               - "internal/**/*.go"
               - "token-registry/**/*.go"
               - "token-registry/*.json"
               - "contrib/scripts/**/*.go"
+              - "contrib/flat-shadow/**"
               - "go_mod_test.go"
               # Files they embed or that tests read.
               - "app/server/*.html"
@@ -322,31 +323,8 @@ jobs:
               - "evm/e2e/**"
             # Each list names every repository path that the job's packages import.
             # Drafts: go.mod, go.sum and the justfile alone do not count.
-            ibc-go-draft: &ibc-go
-              - "lib/ibc-go/**"
-              - "lib/cosmos-sdk/**/*.go"
-              - "bft/**/*.go"
-              - "lib/wasmvm/**"
-              - "app/appconst/**"
-              - "eth/*.go"
-              - "internal/eventattrs/**"
-              - "x/collections/**"
-              - "x/consensus/**"
-              - "x/mint/**"
-              - "x/nutil/set/**"
-              - "x/sudo/**"
-              - "x/upgrade/**"
-              - "x/wasm/**"
-              - ".github/actions/setup-go/action.yml"
-              - ".github/workflows/test-core.yml"
-            ibc-go:
-              - *ibc-go
-              - "go.mod"
-              - "go.sum"
-              - "justfile"
             cosmos-sdk-draft: &cosmos-sdk
               - "lib/cosmos-sdk/**"
-              - "lib/ibc-go/**/*.go"
               - "bft/**/*.go"
               - "lib/wasmvm/**"
               - "app/appconst/**"
@@ -398,8 +376,6 @@ jobs:
         id: decide
         env:
           DRAFT: ${{ github.event.pull_request.draft }}
-          IBC_GO: ${{ steps.check_nibiru_go.outputs.ibc-go }}
-          IBC_GO_DRAFT: ${{ steps.check_nibiru_go.outputs.ibc-go-draft }}
           COSMOS_SDK: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
           COSMOS_SDK_DRAFT: ${{ steps.check_nibiru_go.outputs.cosmos-sdk-draft }}
           BFT: ${{ steps.check_nibiru_go.outputs.bft }}
@@ -408,13 +384,11 @@ jobs:
         run: |
           ALL_BUILDS=true
           if [[ "$DRAFT" == true ]]; then
-            IBC_GO="$IBC_GO_DRAFT"
             COSMOS_SDK="$COSMOS_SDK_DRAFT"
             BFT="$BFT_DRAFT"
             ALL_BUILDS="$ALL_BUILDS_DRAFT"
           fi
           {
-            echo "ibc-go=$IBC_GO"
             echo "cosmos-sdk=$COSMOS_SDK"
             echo "bft=$BFT"
             echo "all-builds=$ALL_BUILDS"
@@ -423,18 +397,16 @@ jobs:
       - name: Log change outputs
         env:
           NIBIRU_GO: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
-          IBC_GO: ${{ steps.decide.outputs.ibc-go }}
           COSMOS_SDK: ${{ steps.decide.outputs.cosmos-sdk }}
           BFT: ${{ steps.decide.outputs.bft }}
         run: |
           jq -cn \
             --arg event "$GITHUB_EVENT_NAME" \
             --arg nibiru_go "$NIBIRU_GO" \
-            --arg ibc_go "$IBC_GO" \
             --arg cosmos_sdk "$COSMOS_SDK" \
             --arg bft "$BFT" \
             '{log: "changes-nibiru-go.outputs", event: $event,
-              "nibiru-go": $nibiru_go, "ibc-go": $ibc_go,
+              "nibiru-go": $nibiru_go,
               "cosmos-sdk": $cosmos_sdk, "bft": $bft}'
 
       - name: skip-build
@@ -501,6 +473,7 @@ jobs:
           name: nibiru-linux-amd64
           path: build/nibiru
           if-no-files-found: error
+          retention-days: 3
 
   build:
     needs: changes-nibiru-go
@@ -830,32 +803,6 @@ jobs:
           overwrite: true
           retention-days: 1
 
-  test-ibc:
-    needs: changes-nibiru-go
-    if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
-    timeout-minutes: 30
-    steps:
-      - name: skip-test-ibc
-        if: needs.changes-nibiru-go.outputs.ibc-go != 'true'
-        run: |
-          echo "job: test-ibc was skipped since IBC Go files were not changed."
-
-      - uses: actions/checkout@v7
-        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-
-      - name: "Set up Go"
-        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-        uses: ./.github/actions/setup-go
-
-      - name: "Install just"
-        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-        uses: taiki-e/install-action@just
-
-      - name: "Run IBC tests"
-        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-        run: just test-ibc
-
   e2e-evm:
     name: EVM E2E tests
     needs: [changes-nibiru-go, build-linux-amd64]
@@ -985,11 +932,51 @@ jobs:
         run: |
           bash proto/buf.gen.rs.sh
 
+  flat-store:
+    needs: [changes-nibiru-go, build-cranelift-test-library]
+    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true' || needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2604
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [activation, staged, race, switch-race]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+      - uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
+      - name: Test flat storage and interrupted restores with Pebble
+        if: matrix.suite == 'activation'
+        run: go test -v -tags pebbledb ./lib/cosmos-sdk/store/flat/... ./lib/cosmos-sdk/store/rootmulti
+      - name: Test all tagged activation and server cases
+        if: matrix.suite == 'activation'
+        run: go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -v ./app/server ./app/server/flatshadow
+      - name: Check registered and unregistered chains at CLI startup
+        if: matrix.suite == 'activation'
+        run: go test -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -v -run '^TestPublicFlatStart$' ./x/cli
+      - name: Test staged localnet trials
+        if: matrix.suite == 'staged'
+        run: go test -v -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade,nibiru_flat_staged ./app ./app/server ./app/server/flatshadow
+      - name: Check flat storage for races
+        if: matrix.suite == 'race'
+        run: go test -v -tags pebbledb -race ./lib/cosmos-sdk/store/flat/... ./app/server/dbconvert
+      - name: Check scheduled switches and recovery for races
+        if: matrix.suite == 'switch-race'
+        run: go test -v -tags pebbledb,nibiru_upgrade_e2e_next,nibiru_flat_upgrade -race ./app/server/flatshadow
+
   cosmos-sdk:
-    needs: changes-nibiru-go
-    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+    needs: [changes-nibiru-go, build-cranelift-test-library]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.cosmos-sdk == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
+      # Without this, a failed library build skips the SDK tests without a failure.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-cranelift-test-library.result != 'success'
+        run: exit 1
+
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.cosmos-sdk != 'true'
         run: |
@@ -1008,10 +995,23 @@ jobs:
         # taiki-e/install-action: https://github.com/taiki-e/install-action
         uses: taiki-e/install-action@just
 
+      # Tests that start the app load the library from this directory.
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
+
       - name: Run tests for lib/cosmos-sdk
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
         run: |
           just csdk test
+
+      # This test finds a missing lock only with the race detector.
+      - name: Run the query context test with -race
+        if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
+        run: go test -race -count=1 -v -run '^TestCreateQueryContextDuringBlocks$' ./lib/cosmos-sdk/baseapp
 
   bft:
     needs: changes-nibiru-go

@@ -1,0 +1,21 @@
+[package]
+name = "x-sudo"
+version = "0.1.0"
+edition.workspace = true
+description = "Nibiru chain authority and system contract configuration"
+homepage.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+library = []
+
+[dependencies]
+bech32 = "0.9.1"
+nibiru-std.workspace = true
+hex = "0.4"
+schemars.workspace = true
+serde.workspace = true
+thiserror.workspace = true

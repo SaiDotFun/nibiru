@@ -5,8 +5,6 @@ import (
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 
-	ibcante "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/ante"
-
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 
 	authante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
@@ -75,7 +73,6 @@ func NewAnteHandlerNonEVM(
 		ante.AnteDecIncidentQuarantine{},
 		authante.NewTxTimeoutHeightDecorator(),
 		authante.NewValidateMemoDecorator(opts.AccountKeeper),
-		ante.AnteDecEnsureSinglePostPriceMessage{},
 		ante.AnteDecoratorStakingCommission{},
 		// ----------- Ante Handlers: Gas
 		authante.NewConsumeGasForTxSizeDecorator(opts.AccountKeeper),
@@ -89,7 +86,6 @@ func NewAnteHandlerNonEVM(
 		authante.NewSigGasConsumeDecorator(opts.AccountKeeper, opts.SigGasConsumer),
 		signatures,
 		authante.NewIncrementSequenceDecorator(opts.AccountKeeper),
-		ibcante.NewRedundantRelayDecorator(opts.IBCKeeper),
 		ante.AnteDecBlockGasWanted{},
 	)
 }

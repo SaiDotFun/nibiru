@@ -7,9 +7,8 @@
 // longer tracks Cosmos SDK compatibility for this module, and the store it
 // describes is owned by the Nibiru x/consensus module.
 //
-// The package must stay light. lib/cosmos-sdk imports it (baseapp tests, the
-// deprecated SDK consensus keeper and the depinject test app configs), so it
-// must not import x/wasm or anything else that would pull app code into lib.
+// The SDK test app imports this package through its consensus keeper.
+// Avoid importing x/wasm or other application code here.
 package types
 
 const (

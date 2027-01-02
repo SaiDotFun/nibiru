@@ -24,6 +24,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	"github.com/NibiruChain/nibiru/v2/bft/consensus"
+	"github.com/NibiruChain/nibiru/v2/bft/crypto"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"
 	"github.com/NibiruChain/nibiru/v2/bft/evidence"
 	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
@@ -87,6 +89,57 @@ func TestNodeStartStop(t *testing.T) {
 		fmt.Println(err)
 		t.Fatal("timed out waiting for shutdown")
 	}
+}
+
+type consensusSignerProbe struct {
+	types.PrivValidator
+	askedForKey bool
+}
+
+func (p *consensusSignerProbe) GetPubKey() (crypto.PubKey, error) {
+	p.askedForKey = true
+	return p.PrivValidator.GetPubKey()
+}
+
+func TestWithConsensusSigner(t *testing.T) {
+	pv := types.NewMockPV()
+	n := &Node{privValidator: &pv, consensusState: new(consensus.State)}
+	probe := &consensusSignerProbe{}
+	WithConsensusSigner(func(selected types.PrivValidator) types.PrivValidator {
+		require.Same(t, &pv, selected)
+		probe.PrivValidator = selected
+		return probe
+	})(n)
+	// Consensus asks its signer for the key when it installs it.
+	require.True(t, probe.askedForKey)
+	require.Same(t, &pv, n.PrivValidator())
+}
+
+// closerPV records whether the switch was still running when it was closed.
+type closerPV struct {
+	types.PrivValidator
+	sw             *p2p.Switch
+	closedBeforeSw bool
+}
+
+func (pv *closerPV) Close() error {
+	pv.closedBeforeSw = pv.sw.IsRunning()
+	return nil
+}
+
+// Stopping the switch waits for consensus, which may be waiting on the signer.
+func TestNodeStopClosesPrivValidatorBeforeSwitch(t *testing.T) {
+	config := test.ResetTestRoot("node_close_priv_val_test")
+	defer os.RemoveAll(config.RootDir)
+	config.RPC.GRPCListenAddress = ""
+
+	n, err := DefaultNewNode(config, log.TestingLogger())
+	require.NoError(t, err)
+	pv := &closerPV{PrivValidator: n.privValidator, sw: n.sw}
+	n.privValidator = pv
+	require.NoError(t, n.Start())
+	require.NoError(t, n.Stop())
+	require.True(t, pv.closedBeforeSw)
 }
 
 func TestNodeRPCWebSocketCompression(t *testing.T) {
@@ -320,8 +373,17 @@ func TestPprofServer(t *testing.T) {
 	}()
 	assert.NotNil(t, n.pprofSrv)
 
+	// Start does not wait until the pprof server listens.
+	require.Eventually(t, func() bool {
+		conn, err := net.Dial("tcp", config.RPC.PprofListenAddress)
+		if err != nil {
+			return false
+		}
+		return conn.Close() == nil
+	}, 10*time.Second, 5*time.Millisecond, "the pprof server listens")
+
 	resp, err := http.Get("http://" + config.RPC.PprofListenAddress + "/debug/pprof")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, 200, resp.StatusCode)
 }

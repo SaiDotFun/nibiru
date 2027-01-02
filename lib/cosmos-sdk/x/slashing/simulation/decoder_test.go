@@ -5,17 +5,16 @@ import (
 	"testing"
 	"time"
 
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
+
 	gogotypes "github.com/cosmos/gogoproto/types"
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/depinject"
-
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/kv"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/simulation"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 )
 
@@ -28,9 +27,7 @@ var (
 )
 
 func TestDecodeStore(t *testing.T) {
-	var cdc codec.Codec //nolint:errcheck
-	//nolint:errcheck
-	depinject.Inject(testutil.AppConfig, &cdc)
+	cdc := moduletestutil.MakeTestEncodingConfig(slashing.AppModuleBasic{}).Codec
 	dec := simulation.NewDecodeStore(cdc)
 
 	info := types.NewValidatorSigningInfo(consAddr1, 0, 1, time.Now().UTC(), false, 0)

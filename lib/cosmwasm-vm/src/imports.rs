@@ -520,8 +520,11 @@ pub fn do_ed25519_batch_verify<
     Ok(code)
 }
 
-/// Prints a debug message to console.
-/// This does not charge gas, so debug printing should be disabled when used in a blockchain module.
+/// Passes a debug message of the contract to the debug handler, if there is one.
+///
+/// Each node chooses whether to print these messages, so nothing in here may
+/// change the result of the call or its gas. A message that cannot be read is
+/// skipped, as it is on a node without a handler.
 pub fn do_debug<
     A: BackendApi + 'static,
     S: Storage + 'static,
@@ -533,8 +536,11 @@ pub fn do_debug<
     let (data, mut store) = env.data_and_store_mut();
 
     if let Some(debug_handler) = data.debug_handler() {
-        let message_data =
-            read_region(&data.memory(&store), message_ptr, MAX_LENGTH_DEBUG)?;
+        let Ok(message_data) =
+            read_region(&data.memory(&store), message_ptr, MAX_LENGTH_DEBUG)
+        else {
+            return Ok(());
+        };
         let msg = String::from_utf8_lossy(&message_data);
         let gas_remaining = data.get_gas_left(&mut store);
         debug_handler.borrow_mut()(
@@ -563,6 +569,33 @@ pub fn do_abort<
         read_region(&data.memory(&store), message_ptr, MAX_LENGTH_ABORT)?;
     let msg = String::from_utf8_lossy(&message_data);
     Err(VmError::aborted(msg))
+}
+
+pub fn do_module_kv_read<
+    A: BackendApi + 'static,
+    S: Storage + 'static,
+    Q: Querier + 'static,
+>(
+    mut env: FunctionEnvMut<Environment<A, S, Q>>,
+    request_ptr: u32,
+) -> VmResult<u32> {
+    let (data, mut store) = env.data_and_store_mut();
+    let request = read_region(&data.memory(&store), request_ptr, 64 * KI)?;
+    let gas_remaining = data.get_gas_left(&mut store);
+    let (result, gas_info) =
+        data.with_querier_from_context::<_, _>(|querier| {
+            Ok(querier.module_kv_read(&request, gas_remaining))
+        })?;
+    process_gas_info(data, &mut store, gas_info)?;
+    // A rejected query returns a null region. Backend faults and gas errors still trap.
+    if matches!(result, Err(BackendError::UserErr { .. })) {
+        return Ok(0);
+    }
+    let response = result?;
+    if response.len() > MI {
+        return Err(BackendError::unknown("module KV response too large").into());
+    }
+    write_to_contract(data, &mut store, &response)
 }
 
 pub fn do_query_chain<
@@ -2067,6 +2100,24 @@ mod tests {
             do_ed25519_verify(fe_mut, msg_ptr, sig_ptr, pubkey_ptr).unwrap(),
             1 // verification failure
         )
+    }
+
+    #[test]
+    fn do_module_kv_read_requires_opt_in_and_bounds_requests() {
+        let (fe, mut store, _instance) = make_instance(MockApi::default());
+        let mut env = fe.into_mut(&mut store);
+        let ptr = write_data(&mut env, &vec![1; 64 * KI]);
+        leave_default_data(&mut env);
+        let err = do_module_kv_read(env.as_mut(), ptr).unwrap_err();
+        assert!(err.to_string().contains("module KV reads disabled"));
+        let ptr = write_data(&mut env, &vec![1; 64 * KI + 1]);
+        assert!(matches!(
+            do_module_kv_read(env.as_mut(), ptr),
+            Err(VmError::CommunicationErr {
+                source: CommunicationError::RegionLengthTooBig { .. },
+                ..
+            })
+        ));
     }
 
     #[test]

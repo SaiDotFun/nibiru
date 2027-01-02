@@ -2,7 +2,7 @@
 
 - Status: active
 - Code scope: `bft/proto/`, `proto/`, `lib/cosmos-sdk/proto/`,
-  `lib/ibc-go/proto/`, and the generated `*.pb.go` files
+  and the generated `*.pb.go` files
 - Source of truth: the `.proto` files, the proto3 wire format, and the hashing
   code in `bft/types/block.go` and `bft/types/results.go`
 

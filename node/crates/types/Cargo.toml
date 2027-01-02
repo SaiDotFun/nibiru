@@ -1,0 +1,8 @@
+[package]
+name = "nibiru-node-types"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true

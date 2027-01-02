@@ -9,10 +9,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
-	ibctransfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
-	clienttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/types"
-	channeltypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/04-channel/types"
-
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -20,7 +16,6 @@ import (
 	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 
-	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmtesting"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
@@ -65,7 +60,6 @@ func TestEncoding(t *testing.T) {
 		sender             sdk.AccAddress
 		srcMsg             wvm.CosmosMsg
 		srcContractIBCPort string
-		transferPortSource types.ICS20TransferPortSource
 		// set if valid
 		output []sdk.Msg
 		// set if expect mapping fails
@@ -438,132 +432,20 @@ func TestEncoding(t *testing.T) {
 			},
 			expError: true,
 		},
-		"IBC transfer with block timeout": {
+		"IBC message is retired": {
 			sender:             addr1,
 			srcContractIBCPort: "myIBCPort",
 			srcMsg: wvm.CosmosMsg{
-				IBC: &wvm.IBCMsg{
-					Transfer: &wvm.TransferMsg{
-						ChannelID: "myChanID",
-						ToAddress: addr2.String(),
-						Amount: wvm.Coin{
-							Denom:  "ALX",
-							Amount: "1",
-						},
-						Timeout: wvm.IBCTimeout{
-							Block: &wvm.IBCTimeoutBlock{Revision: 1, Height: 2},
-						},
-					},
-				},
+				IBC: &wvm.IBCMsg{CloseChannel: &wvm.CloseChannelMsg{ChannelID: "channel-1"}},
 			},
-			transferPortSource: wasmtesting.MockIBCTransferKeeper{GetPortFn: func(ctx sdk.Context) string {
-				return "myTransferPort"
-			}},
-			output: []sdk.Msg{
-				&ibctransfertypes.MsgTransfer{
-					SourcePort:    "myTransferPort",
-					SourceChannel: "myChanID",
-					Token: sdk.Coin{
-						Denom:  "ALX",
-						Amount: sdk.NewInt(1),
-					},
-					Sender:        addr1.String(),
-					Receiver:      addr2.String(),
-					TimeoutHeight: clienttypes.Height{RevisionNumber: 1, RevisionHeight: 2},
-				},
-			},
-		},
-		"IBC transfer with time timeout": {
-			sender:             addr1,
-			srcContractIBCPort: "myIBCPort",
-			srcMsg: wvm.CosmosMsg{
-				IBC: &wvm.IBCMsg{
-					Transfer: &wvm.TransferMsg{
-						ChannelID: "myChanID",
-						ToAddress: addr2.String(),
-						Amount: wvm.Coin{
-							Denom:  "ALX",
-							Amount: "1",
-						},
-						Timeout: wvm.IBCTimeout{Timestamp: 100},
-					},
-				},
-			},
-			transferPortSource: wasmtesting.MockIBCTransferKeeper{GetPortFn: func(ctx sdk.Context) string {
-				return "transfer"
-			}},
-			output: []sdk.Msg{
-				&ibctransfertypes.MsgTransfer{
-					SourcePort:    "transfer",
-					SourceChannel: "myChanID",
-					Token: sdk.Coin{
-						Denom:  "ALX",
-						Amount: sdk.NewInt(1),
-					},
-					Sender:           addr1.String(),
-					Receiver:         addr2.String(),
-					TimeoutTimestamp: 100,
-				},
-			},
-		},
-		"IBC transfer with time and height timeout": {
-			sender:             addr1,
-			srcContractIBCPort: "myIBCPort",
-			srcMsg: wvm.CosmosMsg{
-				IBC: &wvm.IBCMsg{
-					Transfer: &wvm.TransferMsg{
-						ChannelID: "myChanID",
-						ToAddress: addr2.String(),
-						Amount: wvm.Coin{
-							Denom:  "ALX",
-							Amount: "1",
-						},
-						Timeout: wvm.IBCTimeout{Timestamp: 100, Block: &wvm.IBCTimeoutBlock{Height: 1, Revision: 2}},
-					},
-				},
-			},
-			transferPortSource: wasmtesting.MockIBCTransferKeeper{GetPortFn: func(ctx sdk.Context) string {
-				return "transfer"
-			}},
-			output: []sdk.Msg{
-				&ibctransfertypes.MsgTransfer{
-					SourcePort:    "transfer",
-					SourceChannel: "myChanID",
-					Token: sdk.Coin{
-						Denom:  "ALX",
-						Amount: sdk.NewInt(1),
-					},
-					Sender:           addr1.String(),
-					Receiver:         addr2.String(),
-					TimeoutTimestamp: 100,
-					TimeoutHeight:    clienttypes.NewHeight(2, 1),
-				},
-			},
-		},
-		"IBC close channel": {
-			sender:             addr1,
-			srcContractIBCPort: "myIBCPort",
-			srcMsg: wvm.CosmosMsg{
-				IBC: &wvm.IBCMsg{
-					CloseChannel: &wvm.CloseChannelMsg{
-						ChannelID: "channel-1",
-					},
-				},
-			},
-			output: []sdk.Msg{
-				&channeltypes.MsgChannelCloseInit{
-					PortId:    "wasm." + addr1.String(),
-					ChannelId: "channel-1",
-					Signer:    addr1.String(),
-				},
-			},
+			expError: true,
 		},
 	}
 	encodingConfig := MakeEncodingConfig(t)
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			var ctx sdk.Context
-			encoder := DefaultEncoders(encodingConfig.Codec, tc.transferPortSource)
+			encoder := DefaultEncoders(encodingConfig.Codec)
 			res, err := encoder.Encode(ctx, tc.sender, tc.srcContractIBCPort, tc.srcMsg)
 			if tc.expError {
 				assert.Error(t, err)
@@ -589,9 +471,8 @@ func TestEncodeGovMsg(t *testing.T) {
 	myAddr := RandomAccountAddress(t)
 
 	cases := map[string]struct {
-		sender             sdk.AccAddress
-		srcMsg             wvm.CosmosMsg
-		transferPortSource types.ICS20TransferPortSource
+		sender sdk.AccAddress
+		srcMsg wvm.CosmosMsg
 		// set if valid
 		output []sdk.Msg
 		// set if expect mapping fails
@@ -798,7 +679,7 @@ func TestEncodeGovMsg(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			var ctx sdk.Context
-			encoder := DefaultEncoders(encodingConfig.Codec, tc.transferPortSource)
+			encoder := DefaultEncoders(encodingConfig.Codec)
 			res, gotEncErr := encoder.Encode(ctx, tc.sender, "myIBCPort", tc.srcMsg)
 			if tc.expError {
 				assert.Error(t, gotEncErr)
