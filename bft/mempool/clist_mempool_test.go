@@ -1086,3 +1086,36 @@ func doUpdate(tb testing.TB, mp Mempool, height int64, txs []types.Tx) {
 	require.NoError(tb, err)
 	mp.Unlock()
 }
+
+// CheckTx holds the read lock while it adds a transaction. Flush resets the
+// size counter and the list, so it must wait for CheckTx to finish.
+func TestMempoolFlushWaitsForCheckTx(t *testing.T) {
+	mp, cleanup := newMempoolWithApp(proxy.NewLocalClientCreator(kvstore.NewInMemoryApplication()))
+	defer cleanup()
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	mp.preCheck = func(types.Tx) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	checked := make(chan error, 1)
+	go func() { checked <- mp.CheckTx(kvstore.NewRandomTx(20), nil, TxInfo{}) }()
+	<-entered
+
+	flushed := make(chan struct{})
+	go func() {
+		mp.Flush()
+		close(flushed)
+	}()
+	select {
+	case <-flushed:
+		t.Error("Flush ran while CheckTx was in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-checked)
+	<-flushed
+	require.Zero(t, mp.Size())
+	require.Zero(t, mp.SizeBytes())
+}

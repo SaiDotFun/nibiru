@@ -2,6 +2,7 @@ package privval
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"
@@ -15,18 +16,34 @@ type RetrySignerClient struct {
 	next    *SignerClient
 	retries int
 	timeout time.Duration
+
+	quitOnce sync.Once
+	quit     chan struct{} // closed by Close to end retry loops
 }
 
 // NewRetrySignerClient returns RetrySignerClient. If +retries+ is 0, the
 // client will be retrying each operation indefinitely.
 func NewRetrySignerClient(sc *SignerClient, retries int, timeout time.Duration) *RetrySignerClient {
-	return &RetrySignerClient{sc, retries, timeout}
+	return &RetrySignerClient{next: sc, retries: retries, timeout: timeout, quit: make(chan struct{})}
 }
 
 var _ types.PrivValidator = (*RetrySignerClient)(nil)
 
+// Close ends any retry loop in progress and closes the underlying connection.
+// It is safe to call more than once.
 func (sc *RetrySignerClient) Close() error {
+	sc.quitOnce.Do(func() { close(sc.quit) })
 	return sc.next.Close()
+}
+
+// wait sleeps between attempts. It returns false once Close has been called.
+func (sc *RetrySignerClient) wait() bool {
+	select {
+	case <-sc.quit:
+		return false
+	case <-time.After(sc.timeout):
+		return true
+	}
 }
 
 func (sc *RetrySignerClient) IsConnected() bool {
@@ -58,7 +75,9 @@ func (sc *RetrySignerClient) GetPubKey() (crypto.PubKey, error) {
 		if _, ok := err.(*RemoteSignerError); ok {
 			return nil, err
 		}
-		time.Sleep(sc.timeout)
+		if !sc.wait() {
+			return nil, fmt.Errorf("signer client closed while getting pubkey: %w", err)
+		}
 	}
 	return nil, fmt.Errorf("exhausted all attempts to get pubkey: %w", err)
 }
@@ -74,7 +93,9 @@ func (sc *RetrySignerClient) SignVote(chainID string, vote *cmtproto.Vote) error
 		if _, ok := err.(*RemoteSignerError); ok {
 			return err
 		}
-		time.Sleep(sc.timeout)
+		if !sc.wait() {
+			return fmt.Errorf("signer client closed while signing vote: %w", err)
+		}
 	}
 	return fmt.Errorf("exhausted all attempts to sign vote: %w", err)
 }
@@ -90,7 +111,9 @@ func (sc *RetrySignerClient) SignProposal(chainID string, proposal *cmtproto.Pro
 		if _, ok := err.(*RemoteSignerError); ok {
 			return err
 		}
-		time.Sleep(sc.timeout)
+		if !sc.wait() {
+			return fmt.Errorf("signer client closed while signing proposal: %w", err)
+		}
 	}
 	return fmt.Errorf("exhausted all attempts to sign proposal: %w", err)
 }

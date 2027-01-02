@@ -6,6 +6,7 @@ import (
 	"os"
 
 	dbm "github.com/cometbft/cometbft-db"
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -15,20 +16,19 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/pruning"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/rpc"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
 	genutilcli "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/client/cli"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/app/server"
 	srvconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/x/cli/debugcmd"
 	nibidcmd "github.com/NibiruChain/nibiru/v2/x/cli/impl"
 	nutilflags "github.com/NibiruChain/nibiru/v2/x/nutil/flags"
@@ -119,8 +119,7 @@ func NewRootCmdNamed(name string) (*cobra.Command, app.EncodingConfig) {
 
 /*
 'initRootCmd' adds keybase, auxiliary RPC, query, and transaction (tx) child
-commands, then builds the rosetta root command given a protocol buffers
-serializer/deserializer.
+commands using the app encoding configuration.
 
 Args:
 
@@ -140,7 +139,7 @@ func initRootCmd(rootCmd *cobra.Command, encodingConfig app.EncodingConfig) {
 		version.NewVersionCommand(),
 
 		// add keybase, auxiliary RPC, query, and tx child commands
-		rpc.StatusCommand(),
+		statusCommand(),
 		nibidcmd.QueryCmd(),
 		nibidcmd.TxCmd(),
 		keysCommand(app.DefaultNodeHome),
@@ -151,12 +150,6 @@ func initRootCmd(rootCmd *cobra.Command, encodingConfig app.EncodingConfig) {
 	})
 
 	setRootRowShorts(rootCmd)
-
-	// TODO add rosettaj
-	// add rosetta
-	// rootCmd.AddCommand(
-	//	server.RosettaCommand(
-	//		encodingConfig.InterfaceRegistry, encodingConfig.Codec))
 }
 
 // newNodeCommands builds a fresh copy of every command for operating a node.
@@ -173,7 +166,7 @@ func newNodeCommands(encodingConfig app.EncodingConfig) []*cobra.Command {
 	return append(cmds,
 		InitCmd(app.ModuleBasics, app.DefaultNodeHome),
 		testnetCmd(app.ModuleBasics, banktypes.GenesisBalancesIterator{}),
-		pruning.Cmd(a.newApp, app.DefaultNodeHome),
+		server.RefuseFlatStore(pruning.Cmd(a.newApp, app.DefaultNodeHome)),
 		genesisCommand(
 			encodingConfig,
 			cli.AddSudoRootAccountCmd(app.DefaultNodeHome),
@@ -184,9 +177,7 @@ func newNodeCommands(encodingConfig app.EncodingConfig) []*cobra.Command {
 }
 
 // Implements the servertypes.ModuleInitFlags interface
-func addModuleInitFlags(startCmd *cobra.Command) {
-	crisis.AddModuleInitFlags(startCmd)
-}
+func addModuleInitFlags(*cobra.Command) {}
 
 // genesisCommand builds genesis-related `simd genesis` command. Users may provide application specific commands as a parameter
 func genesisCommand(encodingConfig app.EncodingConfig, cmds ...*cobra.Command) *cobra.Command {
@@ -203,6 +194,9 @@ type appCreator struct{}
 // newApp is an appCreator
 func (a appCreator) newApp(logger log.Logger, db dbm.DB, traceStore io.Writer, appOpts servertypes.AppOptions) servertypes.Application {
 	baseappOptions := sdkserver.DefaultBaseappOptions(appOpts, logger)
+	if cast.ToBool(appOpts.Get(flatshadow.StoreFlag)) {
+		return newFlatApp(logger, db, traceStore, appOpts, baseappOptions)
+	}
 
 	return app.NewNibiruApp(
 		logger, db, traceStore, true,

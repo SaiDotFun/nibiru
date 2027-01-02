@@ -10,7 +10,7 @@ Here are some production-grade modules that can be used in Cosmos SDK applicatio
 * [Authz](./authz/README.md) - Authorization for accounts to perform actions on behalf of other accounts.
 * [Bank](./bank/README.md) - Token transfer functionalities.
 * [Capability](./capability/README.md) - Object capability implementation.
-* [Crisis](./crisis/README.md) - Halting the blockchain under certain circumstances (e.g. if an invariant is broken).
+* [Crisis](../../../docs/concepts/arch/advanced/cosmos-sdk/crisis.md) - Retired at v3. Historical transactions still decode.
 * [Distribution](./distribution/README.md) - Fee distribution, and staking token provision distribution.
 * [Evidence](./evidence/README.md) - Evidence handling for double signing, misbehaviour, etc.
 * [Governance](./gov/README.md) - On-chain proposals and voting.

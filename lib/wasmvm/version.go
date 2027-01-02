@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 )
 
 // ExpectedVersion is the version of the in-tree libwasmvm Rust crate.
@@ -12,9 +14,7 @@ import (
 // Keep this value in sync with libwasmvm/Cargo.toml. It is used by nibid at
 // startup to ensure that a dynamically linked libwasmvm matches the version
 // the binary was built against.
-const ExpectedVersion = "1.5.10-nibiru.1"
-
-const buildMetadataPrefix = "+nibiru-wasmvm."
+const ExpectedVersion = wvm.ExpectedVersion
 
 // ErrMissingBuildMetadata means the library exports only its package version.
 var ErrMissingBuildMetadata = errors.New("lacks compiler and target metadata")
@@ -22,7 +22,7 @@ var ErrMissingBuildMetadata = errors.New("lacks compiler and target metadata")
 // LibwasmvmVersion returns the package version of the loaded library.
 func LibwasmvmVersion() (string, error) {
 	raw, err := libwasmvmVersionImpl()
-	version, _, _ := strings.Cut(raw, buildMetadataPrefix)
+	version, _, _ := strings.Cut(raw, "+")
 	return version, err
 }
 
@@ -45,7 +45,7 @@ func LibwasmvmBuildInfo() (BuildInfo, error) {
 }
 
 func parseBuildInfo(raw string) (BuildInfo, error) {
-	version, metadata, ok := strings.Cut(raw, buildMetadataPrefix)
+	version, metadata, ok := strings.Cut(raw, wvm.BuildMetadataPrefix)
 	info := BuildInfo{Version: version}
 	if !ok {
 		return info, fmt.Errorf("libwasmvm %q %w", version, ErrMissingBuildMetadata)

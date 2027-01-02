@@ -41,9 +41,9 @@ func GenesisFixture(mutators ...func(*GenesisState)) GenesisState {
 	for i := 0; i < numContracts; i++ {
 		fixture.Contracts[i] = ContractFixture()
 	}
-	for i := 0; i < numSequences; i++ {
+	for i, key := range [][]byte{KeySequenceCodeID, KeySequenceInstanceID} {
 		fixture.Sequences[i] = Sequence{
-			IDKey: randBytes(5),
+			IDKey: key,
 			Value: uint64(i),
 		}
 	}

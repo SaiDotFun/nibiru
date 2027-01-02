@@ -38,6 +38,15 @@ type Cache struct {
 type Querier = wvm.Querier
 
 func InitCache(dataDir string, supportedCapabilities string, cacheSize uint32, instanceMemoryLimit uint32) (Cache, error) {
+	// Querier_vtable is passed by value. Reject mismatched layouts before
+	// any calls can pass a GoQuerier across the ABI boundary.
+	version, err := LibwasmvmVersion()
+	if err != nil {
+		return Cache{}, err
+	}
+	if err := checkABI(version); err != nil {
+		return Cache{}, err
+	}
 	dataDirBytes := []byte(dataDir)
 	supportedCapabilitiesBytes := []byte(supportedCapabilities)
 

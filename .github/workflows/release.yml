@@ -119,6 +119,7 @@ jobs:
             ${{ env.FINAL_NAME }}.tar.gz
             ${{ env.FINAL_NAME }}_*.txt
           if-no-files-found: error
+          retention-days: 7
 
   build-darwin-universal:
     name: Build Darwin Universal Binary
@@ -169,6 +170,7 @@ jobs:
         with:
           name: ${{ env.DARWIN_NAME_ALL }}
           path: ${{ env.DARWIN_NAME_ALL }}.tar.gz
+          retention-days: 7
 
   build-push-docker:
     name: Build and Push Nibiru Image

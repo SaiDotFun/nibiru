@@ -7,14 +7,13 @@ import (
 	gogotypes "github.com/cosmos/gogoproto/types"
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/depinject"
-
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/kv"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/simulation"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/testutil"
 
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 
@@ -27,12 +26,11 @@ var (
 )
 
 func TestDecodeStore(t *testing.T) {
-	var (
-		cdc           codec.Codec
-		accountKeeper authkeeper.AccountKeeper
+	cdc := moduletestutil.MakeTestEncodingConfig(auth.AppModuleBasic{}).Codec
+	accountKeeper := authkeeper.NewAccountKeeper(
+		cdc, storetypes.NewKVStoreKey(types.StoreKey), types.ProtoBaseAccount,
+		nil, "cosmos", types.NewModuleAddress("gov").String(),
 	)
-	err := depinject.Inject(testutil.AppConfig, &cdc, &accountKeeper)
-	require.NoError(t, err)
 
 	acc := types.NewBaseAccountWithAddress(delAddr1)
 	dec := simulation.NewDecodeStore(accountKeeper)

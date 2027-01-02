@@ -8,18 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/network"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 )
 
 // A network that fails to start must not block the next one on the lock.
 func TestNewReleasesLockOnError(t *testing.T) {
-	cfg, err := network.DefaultConfigWithAppConfig(network.MinimumAppConfig())
-	require.NoError(t, err)
+	cfg := sdkapp.NetworkConfig()
 	cfg.NumValidators = 1
 	cfg.TimeoutCommit = 100 * time.Millisecond
 	cfg.SkipREST = true

@@ -92,18 +92,12 @@ Add the following section to file `config/app.toml`:
 [wasm]
 # Maximum SDK gas (wasm and storage) allowed for x/wasm smart queries
 query_gas_limit = 300000
-# Memory cache size for Wasm modules kept in memory to speed up instantiation (MiB, not bytes)
+# Memory cache size for Wasm modules kept in memory to speed up instantiation (MiB, not bytes).
+# Default 100. 0 turns the cache off. The node uses 100 for values from 1 to 99.
 memory_cache_size = 300
 ```
 
-The same values can be set via CLI flags on command `start`:
-
-```bash
---wasm.memory_cache_size uint32   # MiB (NOT bytes); 0 disables cache (default 100)
---wasm.query_gas_limit uint       # Max gas for smart queries (default 3000000)
-```
-
-Note: the TOML example above uses `query_gas_limit = 300000`, while the CLI default is `3000000`. Set both explicitly if you need them to match.
+Command `start` has no flags for these values. Without the section, `query_gas_limit` is `3000000`.
 
 ## Events
 

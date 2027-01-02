@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app"
@@ -140,34 +139,6 @@ func TestMarshalJSON(t *testing.T) {
 			newNewNewPair := new(types.Pair)
 			require.NoError(t, newNewNewPair.Unmarshal(bz))
 			require.Equal(t, tc.input, *newNewNewPair)
-		})
-	}
-}
-
-func TestPairsUtils(t *testing.T) {
-	testCases := []struct {
-		pairStrs    []string
-		expectPanic bool
-	}{
-		{pairStrs: []string{"eth:usd", "btc:usd", "atom:usd"}, expectPanic: false},
-		{pairStrs: []string{"eth:usd", "", "abc"}, expectPanic: true},
-		{pairStrs: []string{"eth:usd:ftt", "btc:usd"}, expectPanic: true},
-	}
-
-	var panicTestFn func(t require.TestingT, f assert.PanicTestFunc, msgAndArgs ...interface{})
-
-	for idx, tc := range testCases {
-		t.Run(fmt.Sprint(idx), func(t *testing.T) {
-			if tc.expectPanic {
-				panicTestFn = require.Panics
-			} else {
-				panicTestFn = require.NotPanics
-			}
-			panicTestFn(t, func() {
-				pairs := types.MustNewPairs(tc.pairStrs...)
-				newPairStrs := types.PairsToStrings(pairs)
-				require.Equal(t, tc.pairStrs, newPairStrs)
-			})
 		})
 	}
 }

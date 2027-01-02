@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/eth/filters"
+	gethrpc "github.com/ethereum/go-ethereum/rpc"
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -97,12 +100,21 @@ func TestWebsocketShutdownCancelsForwardedCalls(t *testing.T) {
 func TestWebSocketSubscriptionGaugeDropsOnWorkerExit(t *testing.T) {
 	logger := log.NewNopLogger()
 	registry := prometheus.NewRegistry()
-	bus := pubsub.NewEventBus()
+	bus := pubsub.NewEventBus(logger)
 	logs := make(chan coretypes.ResultEvent)
 	heads := make(chan coretypes.ResultEvent)
 	defer close(heads)
 	require.NoError(t, bus.AddTopic(evmEventsQuery, logs))
 	require.NoError(t, bus.AddTopic(headerEventsQuery, heads))
+
+	events := &EventSubscriber{
+		EventBus: bus,
+		Index: FilterIndex{
+			filters.LogsSubscription:   make(map[gethrpc.ID]*Subscription),
+			filters.BlocksSubscription: make(map[gethrpc.ID]*Subscription),
+		},
+		IndexMux: new(sync.RWMutex),
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -111,7 +123,7 @@ func TestWebSocketSubscriptionGaugeDropsOnWorkerExit(t *testing.T) {
 		recorder:  rpcmetrics.New(registry),
 		lifecycle: ctx,
 		cancel:    cancel,
-		api:       &pubSubAPI{events: &EventSubscriber{EventBus: bus}, logger: logger},
+		api:       &pubSubAPI{events: events, logger: logger},
 	}
 	gateway := httptest.NewServer(server)
 	defer gateway.Close()

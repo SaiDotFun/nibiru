@@ -549,6 +549,22 @@ func TestLoadBlockPart(t *testing.T) {
 		"expecting successful retrieval of previously saved block")
 }
 
+// Observe the persisted store between pruning batches, before the final
+// write can hide a bad base height.
+type pruneBatchDB struct {
+	dbm.DB
+	batches int
+	check   func()
+}
+
+func (db *pruneBatchDB) NewBatch() dbm.Batch {
+	db.batches++
+	if db.batches == 2 {
+		db.check()
+	}
+	return db.DB.NewBatch()
+}
+
 func TestPruneBlocks(t *testing.T) {
 	config := test.ResetTestRoot("blockchain_reactor_test")
 	defer os.RemoveAll(config.RootDir)
@@ -590,8 +606,15 @@ func TestPruneBlocks(t *testing.T) {
 	state.ConsensusParams.Evidence.MaxAgeNumBlocks = 400
 	state.ConsensusParams.Evidence.MaxAgeDuration = 1 * time.Second
 
-	// Check that basic pruning works
+	pruning := &pruneBatchDB{DB: db, check: func() {
+		reopened := NewBlockStore(db)
+		require.EqualValues(t, 1001, reopened.Base())
+		require.NotNil(t, reopened.LoadBlock(reopened.Base()))
+	}}
+	bs.db = pruning
 	pruned, evidenceRetainHeight, err := bs.PruneBlocks(1200, state)
+	bs.db = db
+	require.Equal(t, 2, pruning.batches)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1199, pruned)
 	assert.EqualValues(t, 1200, bs.Base())

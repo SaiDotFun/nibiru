@@ -18,5 +18,3 @@ cd ..
 # move proto files to the right places
 cp -r github.com/cosmos/cosmos-sdk/* ./
 rm -rf github.com
-
-./contrib/scripts/protocgen-pulsar.sh

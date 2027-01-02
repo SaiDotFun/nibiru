@@ -9,21 +9,13 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
-	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sdkapp"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/simulation"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 )
 
 type SimTestSuite struct {
@@ -33,25 +25,13 @@ type SimTestSuite struct {
 	accountKeeper types.AccountKeeper
 	bankKeeper    keeper.Keeper
 	cdc           codec.Codec
-	app           *runtime.App
+	app           *sdkapp.App
 }
 
 func (suite *SimTestSuite) SetupTest() {
-	var (
-		appBuilder *runtime.AppBuilder
-		err        error
-	)
-	suite.app, err = simtestutil.Setup(configurator.NewAppConfig(
-		configurator.AuthModule(),
-		configurator.ParamsModule(),
-		configurator.BankModule(),
-		configurator.StakingModule(),
-		configurator.ConsensusModule(),
-		configurator.TxModule(),
-	), &suite.accountKeeper, &suite.bankKeeper, &suite.cdc, &appBuilder)
-
-	suite.NoError(err)
-
+	app := sdkapp.New(suite.T())
+	suite.app = app
+	suite.accountKeeper, suite.bankKeeper, suite.cdc = app.AccountKeeper, app.BankKeeper, app.Codec
 	suite.ctx = suite.app.NewContext(false, tmproto.Header{})
 }
 
