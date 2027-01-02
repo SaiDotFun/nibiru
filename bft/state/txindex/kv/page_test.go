@@ -582,12 +582,14 @@ func TestSearchRepeatedTxAcrossBatchBoundary(t *testing.T) {
 		var nextHeight atomic.Int64
 		nextHeight.Store(1600)
 		store.onIter = func(call int) {
-			// Inject a repeat on every second iterator open across retries.
+			// Inject a distinct first-batch repeat on every second iterator open
+			// across retries so the final deduplicating fallback sees a live
+			// cross-batch move of a hash it already counted in batch 1.
 			if call%3 == 2 {
 				h := nextHeight.Add(1)
 				require.NoError(t, idx.Index(&abci.TxResult{
 					Height: h,
-					Tx:     types.Tx("tx-1000"),
+					Tx:     types.Tx(fmt.Sprintf("tx-%d", 1000+call/3)),
 					Result: abci.ExecTxResult{Events: []abci.Event{{
 						Type:       "message",
 						Attributes: []abci.EventAttribute{{Key: "action", Value: "send", Index: true}},
